@@ -159,7 +159,7 @@ def my_app(_cfg: DictConfig) -> None:
             if item.startswith('model_epoch') and not item.endswith('txt'):
                 # Pull the starting epoch from the file name
                 print('Loading model from', item)
-                start_epoch, loaded_print_every = load_checkpoint(model, optimizer, os.path.join(basedir, _cfg.training.load, item), device)
+                start_epoch, loaded_print_every = load_checkpoint(model, optimizer, os.path.join(basedir, _cfg.training.load, item), device, scheduler=model_scheduler)
                 start_epoch += 1
                 # found a model, so stop looking in the folders
                 break
@@ -212,7 +212,7 @@ def my_app(_cfg: DictConfig) -> None:
         ### EVALUATION
         if ith_epoch % print_every == 0 and ith_epoch != start_epoch:
             with torch.no_grad():
-                ave_loss_eval, ave_rmse_eval, _ = compute_loss(model, val_loader, dataset_constants.DIVIDER,
+                ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(model, val_loader, dataset_constants.DIVIDER,
                                                                criterion_seq, _cfg, device)
 
                 logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
@@ -220,9 +220,24 @@ def my_app(_cfg: DictConfig) -> None:
                 logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / _cfg.training.epochs)} '
                              f'-- Completed: {(ith_epoch - start_epoch) / _cfg.training.epochs * 100:.1f}% \n')
 
-                file_output.writelines('%.6f %.6f %.6f %.6f %.4f \n' %
+                # Format per-keypoint loss as space-separated values
+                loss_per_kp_str = ' '.join([f'{val:.6f}' for val in ave_loss_per_kp.cpu().numpy()])
+                file_output.writelines('%.6f %.6f %.6f %.6f %.4f %s \n' %
                                        (ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
-                                        model_scheduler.get_last_lr()[0]))
+                                        model_scheduler.get_last_lr()[0], loss_per_kp_str))
+
+                # Log to TensorBoard
+                writer.add_scalar('Loss/train', ave_loss_train, global_step=ith_epoch)
+                writer.add_scalar('Loss/eval', ave_loss_eval, global_step=ith_epoch)
+                writer.add_scalar('RMSE/train', ave_rmse_train, global_step=ith_epoch)
+                writer.add_scalar('RMSE/eval', ave_rmse_eval, global_step=ith_epoch)
+                writer.add_scalar('LearningRate', model_scheduler.get_last_lr()[0], global_step=ith_epoch)
+                
+                # Log per-keypoint losses and RMSEs
+                for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
+                    writer.add_scalar(f'Loss_per_kp/kp_{kp_idx}', kp_loss, global_step=ith_epoch)
+                for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
+                    writer.add_scalar(f'RMSE_per_kp/kp_{kp_idx}', kp_rmse, global_step=ith_epoch)
 
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
@@ -239,7 +254,7 @@ def my_app(_cfg: DictConfig) -> None:
                                   'ave_rmse_eval': ave_rmse_eval,
                                   'lr': model_scheduler.get_last_lr()[0],
                                   'print_every': print_every}
-                    save_checkpoint(model, ith_epoch, optimizer, value_dict, path_model)
+                    save_checkpoint(model, ith_epoch, optimizer, value_dict, path_model, scheduler=model_scheduler)
 
         if ith_epoch % 50 == 0 or ith_epoch == start_epoch + _cfg.training.epochs - 1:  # to flush
             filename = file_output.name
@@ -247,12 +262,12 @@ def my_app(_cfg: DictConfig) -> None:
             file_output = open(filename, 'a')
 
     with torch.no_grad():
-        # ave_loss_train, ave_rmse_train, _ = compute_loss(model, train_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
-        ave_loss_eval, ave_rmse_eval, _ = compute_loss(model, val_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
+        # ave_loss_train, ave_rmse_train, _, _, _ = compute_loss(model, train_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
+        ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(model, val_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
         value_dict = {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train, 'ave_loss_eval': ave_loss_eval,
                   'ave_rmse_eval': ave_rmse_eval, 'lr': model_scheduler.get_last_lr()[0]}
         save_checkpoint(model, ith_epoch, optimizer, value_dict,
-                        os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')))
+                        os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')), scheduler=model_scheduler))
 
     file_output.close()
 
@@ -262,12 +277,16 @@ def my_app(_cfg: DictConfig) -> None:
         offset = 0
     else:
         offset = 10
+
+    plots_dir = os.path.join(outputdir, 'plots')
+    os.makedirs(plots_dir, exist_ok=True)
+
     with plt.style.context('dark_background'):
         plot_training(df, offset=offset, print_every=print_every)
-        plt.savefig(os.path.join(outputdir, f'loss_dark.svg'), transparent=True)
+        plt.savefig(os.path.join(plots_dir, f'loss_dark.svg'), transparent=True)
     with plt.style.context('seaborn'):
         plot_training(df, offset=offset, print_every=print_every)
-        plt.savefig(os.path.join(outputdir, f'loss.svg'))
+        plt.savefig(os.path.join(plots_dir, f'loss.svg'))
 
     return past_val_rmse
 

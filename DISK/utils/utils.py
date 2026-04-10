@@ -32,23 +32,29 @@ def plot_history(history, every):
     axes[1].set_title('Accuracy')
     axes[1].set_xlabel('Epochs')
 
-def save_checkpoint(model, epoch, optimizer, dict_, PATH):
-    torch.save({
+def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None):
+    checkpoint = {
       'epoch': epoch,
       'model_state_dict': model.state_dict(),
       'optimizer_state_dict': optimizer.state_dict(),
-      **dict_
-    }, PATH)
+    }
+    if scheduler is not None:
+        checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+    checkpoint.update(dict_)
+    torch.save(checkpoint, PATH)
 
 
-def load_checkpoint(model, optimizer, PATH, device):
+def load_checkpoint(model, optimizer, PATH, device, scheduler=None):
     data = torch.load(PATH, map_location=torch.device(device))
     model.load_state_dict(data['model_state_dict'])
     if optimizer is not None:
         optimizer.load_state_dict(data['optimizer_state_dict'])
         optimizer.__setattr__('lr', data['lr'])
+    if scheduler is not None and 'scheduler_state_dict' in data:
+        scheduler.load_state_dict(data['scheduler_state_dict'])
+        logging.info('Restored scheduler state')
     for key in data.keys():
-        if key in ['model_state_dict', 'optimizer_state_dict']:
+        if key in ['model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict']:
             continue
         logging.info(f'Loading with {key} = {data[key]}')
         if key == 'print_every':
