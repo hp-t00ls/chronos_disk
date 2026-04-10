@@ -106,7 +106,10 @@ def read_constant_file(constant_file):
 
 
 def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
-    with plt.style.context('seaborn'): #plt.style.context('dark_background'):
+    # Use seaborn style if available, otherwise use default
+    style_name = 'seaborn' if 'seaborn' in plt.style.available else 'seaborn-v0_8' if 'seaborn-v0_8' in plt.style.available else 'default'
+    
+    with plt.style.context(style_name):
         plot_fct()
         if save_bool:
             if only_png:
@@ -114,7 +117,7 @@ def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
             else:
                 plt.savefig(os.path.join(outputdir, title + '.svg'), transparent=True)
             plt.close()
-    with plt.style.context('seaborn'):
+    with plt.style.context(style_name):
         plot_fct()
         if save_bool:
             plt.savefig(os.path.join(outputdir, title + '.png'))

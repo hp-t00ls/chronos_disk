@@ -219,7 +219,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
 
         plot_save(hist_length_original_vs_fake, ~initial,
                   title=f'hist_length_original_vs_fake{suffix}',
-                  only_png=False, outputdir=outputdir)
+                  only_png=False, outputdir=plots_dir)
 
         def hist_length_per_keypoint():
             keypoints = df.loc[df['keypoint'] != 'non_missing', 'keypoint'].unique()
@@ -249,23 +249,29 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
 
         if not (no_original_missing and initial):
             plot_save(hist_length_per_keypoint, ~initial, title=f'hist_length_per_keypoint{suffix}', only_png=True,
-                          outputdir=outputdir)
+                          outputdir=plots_dir)
 
         def count_vs_keypoint():
+            import matplotlib.pyplot as plt
             keypoints = df['keypoint'].unique()
             pivot_df = df.sample(min(df.shape[0] - 1, 5000), replace=False).groupby(['keypoint', 'original'])['index_sample'].agg('count').reset_index().rename({'index_sample': 'count'}, axis=1)
+            # Convert count to float to avoid pandas type casting issues
+            pivot_df['count'] = pivot_df['count'].astype(float)
             if not no_original_missing:
                 pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
             pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
             print(pivot_df['count'])
-            sns.catplot(data=pivot_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
-                        height=max(5, len(keypoints) // 10))
+            # Use barplot instead of catplot to work with plot_save's figure management
+            fig, ax = plt.subplots(figsize=(10, max(4, len(keypoints) // 3)))
+            sns.barplot(data=pivot_df, x='keypoint', y='count', hue='original', ax=ax, alpha=0.9)
+            ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha='right')
             if no_original_missing:
-                plt.axvline(x=1 / len(keypoints), label='original')
+                ax.axhline(y=1 / len(keypoints), label='original', linestyle='--', color='gray')
+            plt.tight_layout()
 
         if not (no_original_missing and initial):
             plot_save(count_vs_keypoint, ~initial, title=f'count_vs_keypoint{suffix}', only_png=False,
-                      outputdir=outputdir)
+                      outputdir=plots_dir)
 
         def hist_n_missing_keypoints_original_vs_fake():
             """Plot probability distribution of number of missing keypoints per sequence"""
@@ -307,7 +313,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
 
         plot_save(hist_n_missing_keypoints_original_vs_fake, ~initial,
                   title=f'hist_n_missing_keypoints_original_vs_fake{suffix}',
-                  only_png=False, outputdir=outputdir)
+                  only_png=False, outputdir=plots_dir)
 
         def mean_length_per_keypoint_original_vs_fake():
             """Plot mean segment length per keypoint comparing original vs fake"""
@@ -366,7 +372,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
 
         plot_save(mean_length_per_keypoint_original_vs_fake, ~initial,
                   title=f'mean_length_per_keypoint_original_vs_fake{suffix}',
-                  only_png=False, outputdir=outputdir)
+                  only_png=False, outputdir=plots_dir)
 
         logging.info(f'Done with initial = {initial}')
 

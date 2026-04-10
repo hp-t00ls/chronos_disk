@@ -4,7 +4,7 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: test3
+dataset_name: inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean
 skeleton_file:
 indep_keypoints: True # if False, look at sets of simultaneous missing keypoints; if True, look at each keypoint independently
 merge_keypoints: False # if False then no merging

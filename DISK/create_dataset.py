@@ -9,8 +9,9 @@ import h5py
 
 import logging
 import hydra
+import subprocess
+import sys
 from omegaconf import DictConfig
-
 
 def chop_coordinates_in_timeseries(time_vect: np.array,
                                    coordinates: np.array,
@@ -503,6 +504,35 @@ def create_dataset(_cfg: DictConfig) -> None:
     # we copy the config file, because it might be overwritten by the create_proba_missing config files
     # and we need the original one for imputation later
     shutil.copy(os.path.join('.hydra', 'config.yaml'), os.path.join('.hydra', 'config_create_dataset.yaml'))
+
+    ### AUTO PROBA MISSING FILES GENERATION
+    auto_create_proba = _cfg.get('auto_create_proba_missing_files', True)
+    if auto_create_proba:
+        logging.info("==================================================")
+        logging.info("Starting automatic probability missing files generation...")
+        
+        script_path = os.path.join(basedir, "DISK", "create_proba_missing_files.py")
+        
+        # Build the command with Hydra overrides
+        cmd = [
+            sys.executable,
+            script_path,
+            f"dataset_name={_cfg.dataset_name}",
+            "indep_keypoints=True",
+            "merge_keypoints=False",
+            "hydra.run.dir=.hydra_proba_temp",  # Prevent chdir to avoid nested directory issues
+            f"hydra.job.chdir=False",  # Don't change directory
+        ]
+        
+        logging.info(f"Running command: {' '.join(cmd)}")
+        
+        try:
+            # Run from the original basedir to avoid path confusion
+            subprocess.run(cmd, cwd=basedir, check=True)
+            logging.info("Probability missing files generation completed successfully.")
+        except subprocess.CalledProcessError as e:
+            logging.error(f"[ERROR][CREATE_DATASET] create_proba_missing_files subprocess failed with exit code {e.returncode}")
+            logging.warning("You can still run create_proba_missing_files manually later if needed.")
 
     print('______ End of create_dataset ______')
 
