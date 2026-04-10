@@ -4,7 +4,6 @@ from pathlib import Path
 import logging
 import json
 
-
 import tqdm
 from scipy.stats import pearsonr
 import numpy as np
@@ -18,9 +17,8 @@ import gc
 import hydra
 from omegaconf import DictConfig, OmegaConf
 
-
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint, handle_individual_test
+from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
 from DISK.utils.coordinates_utils import plot_sequence
@@ -34,12 +32,6 @@ from torch.utils.data import DataLoader
 def evaluate(_cfg: DictConfig) -> None:
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
-    
-    # Handle individual_test orchestration if enabled
-    if handle_individual_test(_cfg, basedir):
-        # Individual runs were executed, exit
-        return
-    
     logging.info(f'[BASEDIR] {basedir}')
     logging.info(f'[OUTPUT DIR] {outputdir}')
     """ LOGGING AND PATHS """
@@ -57,7 +49,7 @@ def evaluate(_cfg: DictConfig) -> None:
         skeleton_file_path = None
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info("Device: {}".format(device))
+    logger.info("Device: {}".format(device))
 
     paths_to_models = []
     model_configs = []
@@ -121,7 +113,7 @@ def evaluate(_cfg: DictConfig) -> None:
     transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
                                  dataset_constants.SEQ_LENGTH, basedir, outputdir)
 
-    logging.info('Loading datasets...')
+    logger.info('Loading datasets...')
     train_dataset, val_dataset, test_dataset = load_datasets(dataset_name=_cfg.dataset.name,
                                                              dataset_constants=dataset_constants,
                                                              transform=transforms,
@@ -181,10 +173,10 @@ def evaluate(_cfg: DictConfig) -> None:
                 assert not torch.any(torch.isnan(data_with_holes))
                 assert not torch.any(torch.isnan(data_full))
 
-                de_outs, uncertainty_estimates, _, _, _ = feed_forward_list(data_with_holes, mask_holes,
-                                                                             dataset_constants.DIVIDER, models,
-                                                                             model_configs, data_full=data_full,
-                                                                             criterion_seq=criterion_seq)
+                de_outs, uncertainty_estimates, _, _ = feed_forward_list(data_with_holes, mask_holes,
+                                                                         dataset_constants.DIVIDER, models,
+                                                                         model_configs, data_full=data_full,
+                                                                         criterion_seq=criterion_seq)
 
                 full_data_np = data_full.detach().cpu().clone().numpy()
                 data_with_holes_np = data_with_holes.detach().cpu().numpy()

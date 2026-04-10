@@ -1,7 +1,6 @@
 import numpy as np
 import os
 import sys
-import subprocess
 import matplotlib
 
 matplotlib.use('Agg')
@@ -289,33 +288,46 @@ def my_app(_cfg: DictConfig) -> None:
         plot_training(df, offset=offset, print_every=print_every)
         plt.savefig(os.path.join(plots_dir, f'loss.svg'))
 
-    # Auto-test the trained model if enabled
-    if _cfg.training.auto_test:
-        logging.info('\n[AUTO-TEST] Testing trained model...')
-        # Find the best model checkpoint (latest one without _last_epoch)
-        best_model = None
-        for item in sorted(os.listdir(outputdir), reverse=True):
-            if item.startswith('model_epoch') and not item.endswith('txt') and 'last_epoch' not in item:
-                best_model = item
-                break
+    ### AUTO TEST TRIGGER
+    if _cfg.training.get('auto_test', False):
+        logging.info("==================================================")
+        logging.info("Starting automatic evaluation...")
+        import subprocess
         
-        if best_model:
-            model_path = os.path.join(outputdir, best_model)
-            logging.info(f'Testing model: {best_model}')
+        script_path = os.path.join(basedir, "test_fillmissing.py")
+        
+        # Build the command with Hydra overrides
+        cmd = [
+            sys.executable,
+            script_path,
+            # 1. The most critical override: point it to the model you just trained
+            f"evaluate.checkpoints=[{outputdir}]",
             
-            python_cmd = sys.executable
-            test_script = os.path.join(basedir, 'DISK', 'test_fillmissing.py')
-            cmd = [python_cmd, test_script,
-                   f'evaluate.checkpoints=[{model_path}]',
-                   'evaluate.individual_test=false']
+            # 2. Dataset & Padding Overrides
+            "dataset.stride=30", 
+            "feed_data.transforms.add_missing.pad=[1,1]", # Ensures linear interpolation works for comparison
             
-            result = subprocess.run(cmd, cwd=basedir, capture_output=False)
-            if result.returncode == 0:
-                logging.info('Auto-test completed successfully')
-            else:
-                logging.error(f'Auto-test failed with return code {result.returncode}')
-        else:
-            logging.warning('No trained model found for auto-testing')
+            # 3. Hardware & Batching
+            "evaluate.n_cpus=6",
+            "evaluate.batch_size=64",
+            
+            # 4. Evaluation specific settings
+            "evaluate.original_coordinates=true",
+            "evaluate.n_plots=5", 
+            
+            # Tip: For an auto-test, you might want to lower n_repeat to 1 to save time, 
+            # rather than running the full 5 repeats defined in your yaml.
+            "evaluate.n_repeat=1" 
+        ]
+        
+        logging.info(f"Running command: {' '.join(cmd)}")
+        
+        try:
+            # check=True ensures an exception is raised if the test script fails
+            subprocess.run(cmd, check=True)
+            logging.info("Automatic evaluation completed successfully.")
+        except subprocess.CalledProcessError as e:
+            logging.error(f"[ERROR][MAIN_FILLMISSING] Evaluation subprocess failed with exit code {e.returncode}")
 
     return past_val_rmse
 

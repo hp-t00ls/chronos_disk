@@ -10,9 +10,7 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    dir: 
-    #outputs/tests/${now:%H-%M-%S}_test_model_timon
-#    dir: ${evaluate.checkpoints[0]}/test_on_full_dataset
+    dir: outputs/2023-10-01_FL2_nmissingblock/eval_nmissing2_orig_coords
   job:
     chdir: True
 
@@ -55,13 +53,6 @@ evaluate:
   # batch_size can be changed: a higher batch size will speed up the script while using more memory
   # in the case of a memory error, lower the batch_size
   batch_size: 64
-  # individual_test: if true and multiple checkpoints are provided, will test each model individually
-  # and then test all together for comparison. If false, will only test all together.
-  individual_test: false
-  # comparison_name: custom folder name for comparison run output (optional)
-  # if empty, defaults to test_{timestamp}
-  comparison_name: ""
-
   checkpoints:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
