@@ -12,6 +12,7 @@ import logging
 import pandas as pd
 import hydra
 from omegaconf import DictConfig
+import json
 
 from DISK.utils.dataset_utils import load_datasets
 from DISK.utils.utils import read_constant_file, plot_training, timeSince, load_checkpoint, \
@@ -25,6 +26,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from torch import optim
 from torch.nn.utils import clip_grad_norm_
+from torch.utils.tensorboard import SummaryWriter
 
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
@@ -52,6 +54,12 @@ def my_app(_cfg: DictConfig) -> None:
     logging.info("Device: {}".format(device))
 
     print_every = _cfg.training.get('print_every', 1)
+
+    # set up TensorBoard logging
+    log_dir = os.path.join(outputdir, 'tensorboard')
+    os.makedirs(log_dir, exist_ok=True)
+    writer = SummaryWriter(log_dir=log_dir)
+    global_step = 0
 
     """ DATA """
     transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
@@ -86,8 +94,40 @@ def my_app(_cfg: DictConfig) -> None:
     # load model
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device)
 
-    logging.info(f'{model}')
-    logging.info(f'Nb of NN parameters: {np.sum([p.numel() for p in model.parameters() if p.requires_grad])}')
+    net_type = _cfg.network.type.lower()
+    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    
+    # break down the parameter counts for hierarchical models
+    if 'hierarchical' in net_type:
+        w0_params = sum(p.numel() for p in model.pk_encoder.parameters() if p.requires_grad)
+        w1_params = sum(p.numel() for p in model.transformer_model.parameters() if p.requires_grad)
+        param_stats = {
+            'Model_Type': 'Hierarchical',
+            'Params_W0': w0_params,
+            'Params_W1': w1_params,
+            'Params_Total': total_params
+        }
+    else:
+        param_stats = {
+            'Model_Type': _cfg.network.type,
+            'Params_Total': total_params
+        }
+
+    logging.info("="*50)
+    logging.info(f" ARCHITECTURE SUMMARY: {param_stats['Model_Type'].upper()}")
+    logging.info("="*50)
+    if 'Params_W0' in param_stats:
+        logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
+        logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
+    logging.info(f"  > TOTAL PARAMETERS:       {param_stats['Params_Total']:,} params")
+    logging.info("="*50)
+
+    stats_path = os.path.join(outputdir, 'model_params.json')
+    with open(stats_path, 'w') as f:
+        json.dump(param_stats, f, indent=4)
+
+    #logging.info(f'{model}')
+    #logging.info(f'Nb of NN parameters: {np.sum([p.numel() for p in model.parameters() if p.requires_grad])}')
 
     optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()),
                                  lr=_cfg.training.learning_rate)
