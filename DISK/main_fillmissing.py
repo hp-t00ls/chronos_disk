@@ -1,6 +1,7 @@
 import numpy as np
 import os
 import sys
+import subprocess
 import matplotlib
 
 matplotlib.use('Agg')
@@ -287,6 +288,34 @@ def my_app(_cfg: DictConfig) -> None:
     with plt.style.context('seaborn'):
         plot_training(df, offset=offset, print_every=print_every)
         plt.savefig(os.path.join(plots_dir, f'loss.svg'))
+
+    # Auto-test the trained model if enabled
+    if _cfg.training.auto_test:
+        logging.info('\n[AUTO-TEST] Testing trained model...')
+        # Find the best model checkpoint (latest one without _last_epoch)
+        best_model = None
+        for item in sorted(os.listdir(outputdir), reverse=True):
+            if item.startswith('model_epoch') and not item.endswith('txt') and 'last_epoch' not in item:
+                best_model = item
+                break
+        
+        if best_model:
+            model_path = os.path.join(outputdir, best_model)
+            logging.info(f'Testing model: {best_model}')
+            
+            python_cmd = sys.executable
+            test_script = os.path.join(basedir, 'DISK', 'test_fillmissing.py')
+            cmd = [python_cmd, test_script,
+                   f'evaluate.checkpoints=[{model_path}]',
+                   'evaluate.individual_test=false']
+            
+            result = subprocess.run(cmd, cwd=basedir, capture_output=False)
+            if result.returncode == 0:
+                logging.info('Auto-test completed successfully')
+            else:
+                logging.error(f'Auto-test failed with return code {result.returncode}')
+        else:
+            logging.warning('No trained model found for auto-testing')
 
     return past_val_rmse
 
