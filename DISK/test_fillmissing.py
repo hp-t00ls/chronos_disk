@@ -18,7 +18,7 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint
+from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint, create_model_ranking, compare_model_training
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
 from DISK.utils.coordinates_utils import plot_sequence
@@ -35,6 +35,10 @@ def evaluate(_cfg: DictConfig) -> None:
     logging.info(f'[BASEDIR] {basedir}')
     logging.info(f'[OUTPUT DIR] {outputdir}')
     """ LOGGING AND PATHS """
+    
+    # Set n_repeat to 1 if it's 0 (default minimum)
+    if _cfg.evaluate.n_repeat == 0:
+        _cfg.evaluate.n_repeat = 1
 
     logging.info(f'{_cfg}')
 
@@ -49,22 +53,24 @@ def evaluate(_cfg: DictConfig) -> None:
         skeleton_file_path = None
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logger.info("Device: {}".format(device))
+    logging.info("Device: {}".format(device))
 
     paths_to_models = []
     model_configs = []
     for cf in _cfg.evaluate.checkpoints:
-        config_file = os.path.join(cf, '.hydra', 'config.yaml')
+        # Make checkpoint path absolute using basedir if it's relative
+        cf_abs = cf if os.path.isabs(cf) else os.path.join(basedir, cf)
+        config_file = os.path.join(cf_abs, '.hydra', 'config.yaml')
         if os.path.exists(config_file):
             cfg_model = OmegaConf.load(config_file)
-            logging.info(f'Found model at path {cf}')
-            model_path = glob(os.path.join(cf, 'model_epoch*'))[0] # model_epoch to not take the model from the lastepoch
+            logging.info(f'Found model at path {cf_abs}')
+            model_path = glob(os.path.join(cf_abs, 'model_epoch*'))[0] # model_epoch to not take the model from the lastepoch
             paths_to_models.append(model_path)
             if not cfg_model.training.get('mu_sigma'):
                 cfg_model.training['mu_sigma'] = False
             model_configs.append(cfg_model)
         else:
-            for path in Path(os.path.join(basedir, cf)).rglob('model_epoch*'):
+            for path in Path(cf_abs).rglob('model_epoch*'):
                 logging.info(f'Found model at path {str(path)}')
                 paths_to_models.append(str(path))
                 config_file = os.path.join(os.path.dirname(path), '.hydra', 'config.yaml')
@@ -145,6 +151,10 @@ def evaluate(_cfg: DictConfig) -> None:
     visualize_val_outputdir = os.path.join(outputdir, 'visualize_prediction_val')
     if not os.path.isdir(visualize_val_outputdir):
         os.mkdir(visualize_val_outputdir)
+    
+    plots_dir = os.path.join(outputdir, 'plots')
+    if not os.path.isdir(plots_dir):
+        os.mkdir(plots_dir)
 
     mean_RMSE = []
     for i_repeat in range(_cfg.evaluate.n_repeat):
@@ -173,10 +183,10 @@ def evaluate(_cfg: DictConfig) -> None:
                 assert not torch.any(torch.isnan(data_with_holes))
                 assert not torch.any(torch.isnan(data_full))
 
-                de_outs, uncertainty_estimates, _, _ = feed_forward_list(data_with_holes, mask_holes,
-                                                                         dataset_constants.DIVIDER, models,
-                                                                         model_configs, data_full=data_full,
-                                                                         criterion_seq=criterion_seq)
+                de_outs, uncertainty_estimates, _, _, _ = feed_forward_list(data_with_holes, mask_holes,
+                                                                             dataset_constants.DIVIDER, models,
+                                                                             model_configs, data_full=data_full,
+                                                                             criterion_seq=criterion_seq)
 
                 full_data_np = data_full.detach().cpu().clone().numpy()
                 data_with_holes_np = data_with_holes.detach().cpu().numpy()
@@ -471,7 +481,7 @@ def evaluate(_cfg: DictConfig) -> None:
         for metric in [pck_name, 'RMSE', 'MPJPE']:
             plot_save(barplot_RMSE_keypoint,
                       title=f'barplot_comparison_{metric}{suffix}', only_png=False,
-                      outputdir=outputdir)
+                      outputdir=plots_dir)
             plt.close('all')
 
         def lineplot_length():
@@ -484,7 +494,7 @@ def evaluate(_cfg: DictConfig) -> None:
         for metric in [pck_name, 'RMSE', 'MPJPE']:
             plot_save(lineplot_length,
                   title=f'comparison_length_hole_kp_vs_{metric}{suffix}', only_png=False,
-                  outputdir=outputdir)
+                  outputdir=plots_dir)
         plt.close('all')
 
 
@@ -498,7 +508,7 @@ def evaluate(_cfg: DictConfig) -> None:
         for metric in [pck_name, 'RMSE', 'MPJPE']:
             plot_save(lineplot_all_length,
                       title=f'comparison_length_hole_all_vs_{metric}{suffix}', only_png=False,
-                      outputdir=outputdir)
+                      outputdir=plots_dir)
         plt.close('all')
 
         total_rmse.to_csv(os.path.join(outputdir, f'total_metrics{suffix}.csv'), index=False)
@@ -522,7 +532,7 @@ def evaluate(_cfg: DictConfig) -> None:
                 metric = 'RMSE'
                 plot_save(corr_plot,
                           title=f'corrplot-model-{metric}-{model_name[i_model]}{suffix}', only_png=False,
-                          outputdir=outputdir)
+                          outputdir=plots_dir)
                 plt.close('all')
 
                 th_vals = np.unique(total_rmse.loc[mask, 'mean_uncertainty'])[10:]
@@ -569,11 +579,59 @@ def evaluate(_cfg: DictConfig) -> None:
             for metric in [pck_name, 'RMSE', 'MPJPE']:
                 plot_save(plot_thresholding,
                           title=f'thresholding_curve_{metric}{suffix}', only_png=False,
-                          outputdir=outputdir)
+                          outputdir=plots_dir)
                 plt.close('all')
 
-    pd.concat(mean_RMSE).to_csv(os.path.join(outputdir, f'mean_metrics{_cfg.evaluate.suffix}.csv'), index=False)
-
+    mean_metrics_df = pd.concat(mean_RMSE)
+    mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics{_cfg.evaluate.suffix}.tsv'), sep='\t', index=False)
+    
+    # Create model ranking: rank by RMSE, show all 3 metrics, include per-keypoint RMSE and MPJPE
+    ranking_df = create_model_ranking(
+        mean_metrics_df, 
+        checkpoint_paths=_cfg.evaluate.checkpoints,
+        # could also rank according to keypoints metrics...
+        metric='RMSE',  # Rank by RMSE, change to 'PCK@0.01' or 'MPJPE' if desired
+        results_dir=outputdir,
+        keypoint_metrics=['RMSE']  # Which per-keypoint metrics to include, can be ['RMSE'], ['RMSE', 'MPJPE'], etc.
+    )
+    ranking_df.to_csv(os.path.join(outputdir, f'model_ranking{_cfg.evaluate.suffix}.tsv'), sep='\t', index=False)
+    # Log only non-keypoint columns
+    ranking_df_display = ranking_df[[c for c in ranking_df.columns if not c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]]
+    logging.info(f'\nModel Ranking (by {_cfg.evaluate.checkpoints if _cfg.evaluate.checkpoints else "default"}):\n{ranking_df_display.to_string(index=False)}')
+    
+    # Compare training metrics across models
+    logging.info('Creating training comparison plots...')
+    # Convert checkpoint paths to absolute paths
+    checkpoint_paths_abs = [cf if os.path.isabs(cf) else os.path.join(basedir, cf) for cf in _cfg.evaluate.checkpoints]
+    # Get print_every from first model config (already loaded)
+    print_every = model_configs[0].training.print_every if model_configs else 1
+    
+    # Create comparison plots with dark background style
+    with plt.style.context('dark_background'):
+        compare_model_training(
+            checkpoint_paths=checkpoint_paths_abs,
+            model_names=model_name,
+            outputdir=plots_dir,
+            offset=10,
+            plot_per_keypoint=True,
+            keypoints=dataset_constants.KEYPOINTS,
+            print_every=print_every,
+            suffix='_dark'
+        )
+    
+    # Create comparison plots with seaborn style
+    style_name = 'seaborn' if 'seaborn' in plt.style.available else 'seaborn-v0_8' if 'seaborn-v0_8' in plt.style.available else 'default'
+    with plt.style.context(style_name):
+        compare_model_training(
+            checkpoint_paths=checkpoint_paths_abs,
+            model_names=model_name,
+            outputdir=plots_dir,
+            offset=10,
+            plot_per_keypoint=True,
+            keypoints=dataset_constants.KEYPOINTS,
+            print_every=print_every,
+            suffix=''
+        )
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.DEBUG,

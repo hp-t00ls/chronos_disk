@@ -12,6 +12,7 @@ import hydra
 import subprocess
 import sys
 from omegaconf import DictConfig
+from DISK.utils.dataset_utils import create_dataset_summary
 
 def chop_coordinates_in_timeseries(time_vect: np.array,
                                    coordinates: np.array,
@@ -533,6 +534,10 @@ def create_dataset(_cfg: DictConfig) -> None:
         except subprocess.CalledProcessError as e:
             logging.error(f"[ERROR][CREATE_DATASET] create_proba_missing_files subprocess failed with exit code {e.returncode}")
             logging.warning("You can still run create_proba_missing_files manually later if needed.")
+
+    # Create dataset summary
+    logging.info("Creating dataset summary...")
+    create_dataset_summary(outputdir)
 
     print('______ End of create_dataset ______')
 

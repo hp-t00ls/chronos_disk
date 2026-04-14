@@ -4,7 +4,7 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean # output name for the created dataset
+dataset_name: INH_FL2_60_stride30 # output name for the created dataset
 
 # frequencies (in Hz):
 # original frequency of your data

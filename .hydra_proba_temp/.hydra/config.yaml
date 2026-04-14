@@ -1,4 +1,6 @@
-dataset_name: inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean
+dataset_name: INH_FL2_60_stride30
 skeleton_file: null
 indep_keypoints: true
 merge_keypoints: false
+add_missing:
+  n_distinct_missing: null

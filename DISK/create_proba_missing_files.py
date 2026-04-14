@@ -12,9 +12,8 @@ import hydra
 from omegaconf import DictConfig
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, find_holes
+from DISK.utils.utils import read_constant_file, plot_save, find_holes, plot_distinct_missing_keypoints
 from DISK.utils.transforms import AddMissing_LengthProba
-
 
 def create_uniform_proba(min_len, max_len, keypoints):
     assert 0 < min_len < max_len
@@ -56,10 +55,18 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                          f'merge_keypoints would be considered False')
             suffix += f'_merged'
     no_original_missing = False
+    
+    # Dataset information for plot titles - will be updated per iteration
+    dataset_type = ''
+    split_name = 'train'
 
     for initial in [True, False]:
 
         if not initial:
+            logging.info("=" * 80)
+            logging.info("ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities")
+            logging.info("=" * 80)
+            dataset_type = '_w-all-nans'
             length_proba_df = pd.read_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'))
             init_proba = pd.read_csv(os.path.join(outputdir, f'proba_missing{suffix}.csv'))
             logging.info("Proba files are generated,\n"
@@ -69,14 +76,20 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             # n_proba = pd.read_csv('/home/france/Mounted_dir/results_behavior/datasets/proba_n_missing_1_6.txt',
             #                       header=None)
 
+            n_distinct_missing = _cfg.add_missing.n_distinct_missing if 'n_distinct_missing' in _cfg.add_missing else None
+
             addmissing_transform = AddMissing_LengthProba(length_proba_df, dataset_constants.KEYPOINTS, init_proba,
-                                                          proba_n_missing=None,
-                                                          divider=dataset_constants.DIVIDER,
-                                                          indep_keypoints=_cfg.indep_keypoints,
-                                                          pad=(0, 0), verbose=0, proba=1)
+                                                        proba_n_missing=None,
+                                                        n_distinct_missing=n_distinct_missing,
+                                                        divider=dataset_constants.DIVIDER,
+                                                        indep_keypoints=_cfg.indep_keypoints,
+                                                        pad=(0, 0), verbose=0, proba=1)
             transform = [addmissing_transform]
         else:
-            logging.info("First iteration: we collect all original missing data from the dataset and record which keypoints are missing and for how long")
+            logging.info("=" * 80)
+            logging.info("ITERATION 1 (initial=True): Collecting ORIGINAL missing data only")
+            logging.info("=" * 80)
+            dataset_type = '_w-all-nans'
             transform = None
 
         train_dataset, val_dataset, test_dataset = load_datasets(dataset_name=_cfg.dataset_name,
@@ -131,6 +144,15 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
 
         logging.info(f'Done with the loop(s)')
         df = df.convert_dtypes()
+        
+        # Debug logging for distribution analysis
+        if initial:
+            logging.info(f'[ITERATION 1] Collected {len(df[df["original"]])} original missing entries')
+            logging.info(f'[ITERATION 1] Max missing keypoints in single sequence: {df.loc[df["original"] & (df["keypoint"] != "non_missing"), :].groupby("index_sample")["keypoint"].nunique().max()}')
+        else:
+            fake_data = len(df[~df['original']])
+            logging.info(f'[ITERATION 2] Collected {fake_data} artificially added missing entries')
+            logging.info(f'[ITERATION 2] Max missing keypoints in single sequence: {df.loc[~df["original"] & (df["keypoint"] != "non_missing"), :].groupby("index_sample")["keypoint"].nunique().max()}')
 
         if initial:
             if len(df[df['original']]) == 0:
@@ -215,6 +237,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             if not initial:
                 plt.hist(df.loc[~df['original'] * (df['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
                          label='fake', density=True, color='seagreen')
+            plt.title(f'Histogram of Missing Segment Length ({split_name}{dataset_type})')
             plt.legend()
 
         plot_save(hist_length_original_vs_fake, ~initial,
@@ -245,6 +268,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 axes[ikp].set_title(kp)
                 if ikp == 0:
                     axes[ikp].legend()
+            fig.suptitle(f'Histogram of Missing Segment Length per Keypoint ({split_name}{dataset_type})', fontsize=14, y=1.00)
             plt.tight_layout()
 
         if not (no_original_missing and initial):
@@ -265,6 +289,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             fig, ax = plt.subplots(figsize=(10, max(4, len(keypoints) // 3)))
             sns.barplot(data=pivot_df, x='keypoint', y='count', hue='original', ax=ax, alpha=0.9)
             ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha='right')
+            ax.set_title(f'Count vs Keypoint ({split_name}{dataset_type})')
             if no_original_missing:
                 ax.axhline(y=1 / len(keypoints), label='original', linestyle='--', color='gray')
             plt.tight_layout()
@@ -273,47 +298,11 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             plot_save(count_vs_keypoint, ~initial, title=f'count_vs_keypoint{suffix}', only_png=False,
                       outputdir=plots_dir)
 
-        def hist_n_missing_keypoints_original_vs_fake():
-            """Plot probability distribution of number of missing keypoints per sequence"""
-            plt.figure(figsize=(12, 5))
-            
-            # For each sample, count how many unique keypoints are missing
-            original_mask = df['original']
-            
-            # Get number of missing keypoints per sample for original data
-            n_missing_kp_original = df.loc[original_mask, :].groupby('index_sample')['keypoint'].nunique()
-            
-            # Get number of missing keypoints per sample for fake data (if available)
-            if not initial:
-                n_missing_kp_fake = df.loc[~original_mask, :].groupby('index_sample')['keypoint'].nunique()
-            
-            # Define bins: 0 to max_keypoints
-            max_keypoints = len(dataset_constants.KEYPOINTS)
-            bins = np.arange(0, max_keypoints + 2) - 0.5
-            
-            # Plot original distribution
-            if not no_original_missing:
-                plt.hist(n_missing_kp_original.values, bins=bins, alpha=0.5, label='original', 
-                         density=True, color='cornflowerblue')
-            else:
-                # Uniform distribution if no original missing
-                plt.bar((bins[1:] + bins[:-1]) / 2, [1 / (len(bins) - 1)] * (len(bins) - 1), 
-                        alpha=0.5, label='original', color='cornflowerblue')
-            
-            # Plot fake distribution (artificial)
-            if not initial:
-                plt.hist(n_missing_kp_fake.values, bins=bins, alpha=0.5, label='fake', 
-                         density=True, color='seagreen')
-            
-            plt.xlabel('Number of Missing Keypoints per Sequence')
-            plt.ylabel('Probability Density')
-            plt.title(f'Distribution of Missing Keypoints per Sequence')
-            plt.legend()
-            plt.grid(axis='y', alpha=0.3)
-
-        plot_save(hist_n_missing_keypoints_original_vs_fake, ~initial,
-                  title=f'hist_n_missing_keypoints_original_vs_fake{suffix}',
-                  only_png=False, outputdir=plots_dir)
+        # Plot distinct missing keypoints histogram for both indep and set-based keypoints
+        plot_distinct_missing_keypoints(df, dataset_constants, plots_dir, 
+                                       initial=initial, no_original_missing=no_original_missing,
+                                       split_name=split_name, dataset_type=dataset_type, 
+                                       suffix=suffix)
 
         def mean_length_per_keypoint_original_vs_fake():
             """Plot mean segment length per keypoint comparing original vs fake"""
@@ -363,16 +352,17 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             
             ax.set_xlabel('Keypoint')
             ax.set_ylabel('Mean Segment Length')
-            ax.set_title(f'Mean Missing Segment Length per Keypoint')
+            ax.set_title(f'Mean Missing Segment Length per Keypoint ({split_name}{dataset_type})')
             ax.set_xticks(x)
             ax.set_xticklabels(keypoints_list, rotation=45, ha='right')
             ax.legend()
             ax.grid(axis='y', alpha=0.3)
             plt.tight_layout()
-
-        plot_save(mean_length_per_keypoint_original_vs_fake, ~initial,
-                  title=f'mean_length_per_keypoint_original_vs_fake{suffix}',
-                  only_png=False, outputdir=plots_dir)
+        
+        if _cfg.indep_keypoints:
+            plot_save(mean_length_per_keypoint_original_vs_fake, ~initial,
+                    title=f'mean_length_per_keypoint_original_vs_fake{suffix}',
+                    only_png=False, outputdir=plots_dir)
 
         logging.info(f'Done with initial = {initial}')
 

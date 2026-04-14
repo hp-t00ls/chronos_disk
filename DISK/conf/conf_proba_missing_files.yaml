@@ -6,7 +6,9 @@ hydra:
 
 dataset_name: inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean
 skeleton_file:
-indep_keypoints: True # if False, look at sets of simultaneous missing keypoints; if True, look at each keypoint independently
+indep_keypoints: False # if False, look at sets of simultaneous missing keypoints; if True, look at each keypoint independently
 merge_keypoints: False # if False then no merging
+add_missing:
+  n_distinct_missing: null
 ## because each combination of keypoints may not have enough data points to estimate a good missing probability
 ## distribution

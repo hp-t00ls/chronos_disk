@@ -32,3 +32,289 @@
 [2026-04-10 17:23:23,703][root][INFO] - Starting to process train data with 9881 samples...
 [2026-04-10 17:23:39,526][root][INFO] - Done with the loop(s)
 [2026-04-10 17:23:39,538][root][INFO] - Computing the output proba files
+[2026-04-10 18:26:54,016][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-10 18:26:54,016][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False}
+[2026-04-10 18:26:54,016][root][INFO] - First iteration: we collect all original missing data from the dataset and record which keypoints are missing and for how long
+[2026-04-10 18:26:55,314][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:26:55,314][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:26:55,314][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:26:55,314][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:26:55,314][root][INFO] -   - Initial iteration: True
+[2026-04-10 18:26:55,314][root][INFO] -   - Transform applied: False
+[2026-04-10 18:26:55,314][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:27:11,136][root][INFO] - Done with the loop(s)
+[2026-04-10 18:27:11,148][root][INFO] - Computing the output proba files
+[2026-04-10 18:27:12,515][root][INFO] - Done with initial = True
+[2026-04-10 18:27:12,516][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-10 18:27:13,805][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:27:13,806][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:27:13,806][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:27:13,806][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:27:13,806][root][INFO] -   - Initial iteration: False
+[2026-04-10 18:27:13,806][root][INFO] -   - Transform applied: True
+[2026-04-10 18:27:13,806][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:27:37,149][root][INFO] - Done with the loop(s)
+[2026-04-10 18:27:38,616][root][INFO] - Done with initial = False
+[2026-04-10 18:30:55,141][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-10 18:30:55,141][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False}
+[2026-04-10 18:30:55,142][root][INFO] - First iteration: we collect all original missing data from the dataset and record which keypoints are missing and for how long
+[2026-04-10 18:30:56,426][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:30:56,427][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:30:56,427][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:30:56,427][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:30:56,427][root][INFO] -   - Initial iteration: True
+[2026-04-10 18:30:56,427][root][INFO] -   - Transform applied: False
+[2026-04-10 18:30:56,427][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:31:12,094][root][INFO] - Done with the loop(s)
+[2026-04-10 18:31:12,106][root][INFO] - Computing the output proba files
+[2026-04-10 18:31:13,456][root][INFO] - Done with initial = True
+[2026-04-10 18:31:13,457][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-10 18:31:14,732][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:31:14,732][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:31:14,732][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:31:14,732][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:31:14,732][root][INFO] -   - Initial iteration: False
+[2026-04-10 18:31:14,732][root][INFO] -   - Transform applied: True
+[2026-04-10 18:31:14,732][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:31:37,880][root][INFO] - Done with the loop(s)
+[2026-04-10 18:31:39,373][root][INFO] - Done with initial = False
+[2026-04-10 18:35:18,490][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-10 18:35:18,490][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False}
+[2026-04-10 18:35:18,490][root][INFO] - First iteration: we collect all original missing data from the dataset and record which keypoints are missing and for how long
+[2026-04-10 18:35:19,767][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:35:19,767][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:35:19,767][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:35:19,767][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:35:19,767][root][INFO] -   - Initial iteration: True
+[2026-04-10 18:35:19,767][root][INFO] -   - Transform applied: False
+[2026-04-10 18:35:19,767][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:35:35,076][root][INFO] - Done with the loop(s)
+[2026-04-10 18:35:35,089][root][INFO] - Computing the output proba files
+[2026-04-10 18:35:36,443][root][INFO] - Done with initial = True
+[2026-04-10 18:35:36,445][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-10 18:35:37,720][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:35:37,720][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:35:37,720][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:35:37,720][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:35:37,720][root][INFO] -   - Initial iteration: False
+[2026-04-10 18:35:37,720][root][INFO] -   - Transform applied: True
+[2026-04-10 18:35:37,720][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:36:00,977][root][INFO] - Done with the loop(s)
+[2026-04-10 18:36:02,468][root][INFO] - Done with initial = False
+[2026-04-10 18:43:05,013][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-10 18:43:05,013][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False}
+[2026-04-10 18:43:05,013][root][INFO] - First iteration: we collect all original missing data from the dataset and record which keypoints are missing and for how long
+[2026-04-10 18:43:06,273][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:43:06,273][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:43:06,273][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:43:06,273][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:43:06,274][root][INFO] -   - Initial iteration: True
+[2026-04-10 18:43:06,274][root][INFO] -   - Transform applied: False
+[2026-04-10 18:43:06,274][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:43:21,758][root][INFO] - Done with the loop(s)
+[2026-04-10 18:43:21,770][root][INFO] - Computing the output proba files
+[2026-04-10 18:43:23,146][root][INFO] - Done with initial = True
+[2026-04-10 18:43:23,147][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-10 18:43:24,425][root][INFO] - Datasets loaded successfully
+[2026-04-10 18:43:24,426][root][INFO] -   - Train dataset size: 9881
+[2026-04-10 18:43:24,426][root][INFO] -   - Val dataset size: 1280
+[2026-04-10 18:43:24,426][root][INFO] -   - Test dataset size: 1280
+[2026-04-10 18:43:24,426][root][INFO] -   - Initial iteration: False
+[2026-04-10 18:43:24,426][root][INFO] -   - Transform applied: True
+[2026-04-10 18:43:24,426][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-10 18:43:48,724][root][INFO] - Done with the loop(s)
+[2026-04-10 18:43:50,230][root][INFO] - Done with initial = False
+[2026-04-11 17:42:49,006][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-11 17:42:49,006][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': 'Famse', 'merge_keypoints': False}
+[2026-04-11 17:42:49,006][root][INFO] - ================================================================================
+[2026-04-11 17:42:49,006][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-11 17:42:49,006][root][INFO] - ================================================================================
+[2026-04-11 17:42:50,282][root][INFO] - Datasets loaded successfully
+[2026-04-11 17:42:50,282][root][INFO] -   - Train dataset size: 9881
+[2026-04-11 17:42:50,282][root][INFO] -   - Val dataset size: 1280
+[2026-04-11 17:42:50,282][root][INFO] -   - Test dataset size: 1280
+[2026-04-11 17:42:50,282][root][INFO] -   - Initial iteration: True
+[2026-04-11 17:42:50,282][root][INFO] -   - Transform applied: False
+[2026-04-11 17:42:50,282][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-11 17:43:05,348][root][INFO] - Done with the loop(s)
+[2026-04-11 17:43:05,353][root][INFO] - [ITERATION 1] Collected 37815 original missing entries
+[2026-04-11 17:43:05,356][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 11
+[2026-04-11 17:43:05,364][root][INFO] - Computing the output proba files
+[2026-04-11 17:43:06,738][root][INFO] - Done with initial = True
+[2026-04-11 17:43:06,738][root][INFO] - ================================================================================
+[2026-04-11 17:43:06,738][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-04-11 17:43:06,738][root][INFO] - ================================================================================
+[2026-04-11 17:43:06,739][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-11 17:43:08,013][root][INFO] - Datasets loaded successfully
+[2026-04-11 17:43:08,013][root][INFO] -   - Train dataset size: 9881
+[2026-04-11 17:43:08,013][root][INFO] -   - Val dataset size: 1280
+[2026-04-11 17:43:08,013][root][INFO] -   - Test dataset size: 1280
+[2026-04-11 17:43:08,013][root][INFO] -   - Initial iteration: False
+[2026-04-11 17:43:08,013][root][INFO] -   - Transform applied: True
+[2026-04-11 17:43:08,013][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-11 17:43:31,916][root][INFO] - Done with the loop(s)
+[2026-04-11 17:43:31,921][root][INFO] - [ITERATION 2] Collected 6632 artificially added missing entries
+[2026-04-11 17:43:31,922][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 7
+[2026-04-11 17:43:33,450][root][INFO] - Done with initial = False
+[2026-04-11 17:47:48,606][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-11 17:47:48,606][root][INFO] - {'dataset_name': 'inter_INH_FL2_60_stride30_300Hz_to_60Hz_clean', 'skeleton_file': None, 'indep_keypoints': False, 'merge_keypoints': False}
+[2026-04-11 17:47:48,606][root][INFO] - ================================================================================
+[2026-04-11 17:47:48,606][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-11 17:47:48,606][root][INFO] - ================================================================================
+[2026-04-11 17:47:49,887][root][INFO] - Datasets loaded successfully
+[2026-04-11 17:47:49,887][root][INFO] -   - Train dataset size: 9881
+[2026-04-11 17:47:49,887][root][INFO] -   - Val dataset size: 1280
+[2026-04-11 17:47:49,887][root][INFO] -   - Test dataset size: 1280
+[2026-04-11 17:47:49,887][root][INFO] -   - Initial iteration: True
+[2026-04-11 17:47:49,887][root][INFO] -   - Transform applied: False
+[2026-04-11 17:47:49,887][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-11 17:48:08,579][root][INFO] - Done with the loop(s)
+[2026-04-11 17:48:08,584][root][INFO] - [ITERATION 1] Collected 39389 original missing entries
+[2026-04-11 17:48:08,587][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 22
+[2026-04-11 17:48:08,601][root][INFO] - Computing the output proba files
+[2026-04-14 16:17:43,924][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-14 16:17:43,924][root][INFO] - {'dataset_name': 'INH_FL2_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-04-14 16:17:43,924][root][INFO] - ================================================================================
+[2026-04-14 16:17:43,925][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-14 16:17:43,925][root][INFO] - ================================================================================
+[2026-04-14 16:17:45,274][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:17:45,274][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:17:45,274][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:17:45,274][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:17:45,274][root][INFO] -   - Initial iteration: True
+[2026-04-14 16:17:45,274][root][INFO] -   - Transform applied: False
+[2026-04-14 16:17:45,274][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:18:01,574][root][INFO] - Done with the loop(s)
+[2026-04-14 16:18:01,579][root][INFO] - [ITERATION 1] Collected 37815 original missing entries
+[2026-04-14 16:18:01,582][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 10
+[2026-04-14 16:18:01,590][root][INFO] - Computing the output proba files
+[2026-04-14 16:18:03,006][root][INFO] - Done with initial = True
+[2026-04-14 16:18:03,006][root][INFO] - ================================================================================
+[2026-04-14 16:18:03,006][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-04-14 16:18:03,006][root][INFO] - ================================================================================
+[2026-04-14 16:18:03,007][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-14 16:18:04,354][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:18:04,354][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:18:04,354][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:18:04,354][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:18:04,354][root][INFO] -   - Initial iteration: False
+[2026-04-14 16:18:04,354][root][INFO] -   - Transform applied: True
+[2026-04-14 16:18:04,354][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:18:29,152][root][INFO] - Done with the loop(s)
+[2026-04-14 16:18:29,157][root][INFO] - [ITERATION 2] Collected 6665 artificially added missing entries
+[2026-04-14 16:18:29,159][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-04-14 16:18:30,701][root][INFO] - Done with initial = False
+[2026-04-14 16:19:10,636][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-14 16:19:10,636][root][INFO] - {'dataset_name': 'INH_FL2_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': False, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-04-14 16:19:10,636][root][INFO] - ================================================================================
+[2026-04-14 16:19:10,636][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-14 16:19:10,636][root][INFO] - ================================================================================
+[2026-04-14 16:19:11,968][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:19:11,968][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:19:11,968][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:19:11,968][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:19:11,968][root][INFO] -   - Initial iteration: True
+[2026-04-14 16:19:11,968][root][INFO] -   - Transform applied: False
+[2026-04-14 16:19:11,968][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:19:30,227][root][INFO] - Done with the loop(s)
+[2026-04-14 16:19:30,233][root][INFO] - [ITERATION 1] Collected 39389 original missing entries
+[2026-04-14 16:19:30,237][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 21
+[2026-04-14 16:19:30,250][root][INFO] - Computing the output proba files
+[2026-04-14 16:20:09,234][root][INFO] - Done with initial = True
+[2026-04-14 16:20:09,234][root][INFO] - ================================================================================
+[2026-04-14 16:20:09,234][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-04-14 16:20:09,234][root][INFO] - ================================================================================
+[2026-04-14 16:20:09,236][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-14 16:20:10,577][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:20:10,577][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:20:10,577][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:20:10,577][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:20:10,577][root][INFO] -   - Initial iteration: False
+[2026-04-14 16:20:10,577][root][INFO] -   - Transform applied: True
+[2026-04-14 16:20:10,577][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:20:41,613][root][INFO] - Done with the loop(s)
+[2026-04-14 16:20:41,620][root][INFO] - [ITERATION 2] Collected 10227 artificially added missing entries
+[2026-04-14 16:20:41,622][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 8
+[2026-04-14 16:21:26,649][root][INFO] - Done with initial = False
+[2026-04-14 16:29:43,452][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-14 16:29:43,452][root][INFO] - {'dataset_name': 'INH_FL2_60_stride30', 'skeleton_file': None, 'indep_keypoints': False, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-04-14 16:29:43,453][root][INFO] - ================================================================================
+[2026-04-14 16:29:43,453][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-14 16:29:43,453][root][INFO] - ================================================================================
+[2026-04-14 16:29:44,785][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:29:44,785][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:29:44,785][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:29:44,785][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:29:44,785][root][INFO] -   - Initial iteration: True
+[2026-04-14 16:29:44,785][root][INFO] -   - Transform applied: False
+[2026-04-14 16:29:44,785][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:30:03,349][root][INFO] - Done with the loop(s)
+[2026-04-14 16:30:03,354][root][INFO] - [ITERATION 1] Collected 39389 original missing entries
+[2026-04-14 16:30:03,358][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 21
+[2026-04-14 16:30:03,371][root][INFO] - Computing the output proba files
+[2026-04-14 16:30:42,886][root][INFO] - Done with initial = True
+[2026-04-14 16:30:42,886][root][INFO] - ================================================================================
+[2026-04-14 16:30:42,886][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-04-14 16:30:42,886][root][INFO] - ================================================================================
+[2026-04-14 16:30:42,889][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-14 16:30:44,245][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:30:44,245][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:30:44,245][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:30:44,245][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:30:44,245][root][INFO] -   - Initial iteration: False
+[2026-04-14 16:30:44,245][root][INFO] -   - Transform applied: True
+[2026-04-14 16:30:44,245][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:31:16,221][root][INFO] - Done with the loop(s)
+[2026-04-14 16:31:16,228][root][INFO] - [ITERATION 2] Collected 10201 artificially added missing entries
+[2026-04-14 16:31:16,230][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 9
+[2026-04-14 16:32:01,281][root][INFO] - Done with initial = False
+[2026-04-14 16:35:38,586][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-14 16:35:38,586][root][INFO] - {'dataset_name': 'INH_FL2_60_stride30', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-04-14 16:35:38,587][root][INFO] - ================================================================================
+[2026-04-14 16:35:38,587][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-04-14 16:35:38,587][root][INFO] - ================================================================================
+[2026-04-14 16:35:39,925][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:35:39,925][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:35:39,925][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:35:39,925][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:35:39,925][root][INFO] -   - Initial iteration: True
+[2026-04-14 16:35:39,925][root][INFO] -   - Transform applied: False
+[2026-04-14 16:35:39,925][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:35:56,040][root][INFO] - Done with the loop(s)
+[2026-04-14 16:35:56,045][root][INFO] - [ITERATION 1] Collected 37815 original missing entries
+[2026-04-14 16:35:56,048][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 10
+[2026-04-14 16:35:56,056][root][INFO] - Computing the output proba files
+[2026-04-14 16:35:57,442][root][INFO] - Done with initial = True
+[2026-04-14 16:35:57,442][root][INFO] - ================================================================================
+[2026-04-14 16:35:57,442][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-04-14 16:35:57,443][root][INFO] - ================================================================================
+[2026-04-14 16:35:57,444][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-04-14 16:35:58,793][root][INFO] - Datasets loaded successfully
+[2026-04-14 16:35:58,793][root][INFO] -   - Train dataset size: 9881
+[2026-04-14 16:35:58,793][root][INFO] -   - Val dataset size: 1280
+[2026-04-14 16:35:58,793][root][INFO] -   - Test dataset size: 1280
+[2026-04-14 16:35:58,793][root][INFO] -   - Initial iteration: False
+[2026-04-14 16:35:58,793][root][INFO] -   - Transform applied: True
+[2026-04-14 16:35:58,793][root][INFO] - Starting to process train data with 9881 samples...
+[2026-04-14 16:36:23,883][root][INFO] - Done with the loop(s)
+[2026-04-14 16:36:23,888][root][INFO] - [ITERATION 2] Collected 6754 artificially added missing entries
+[2026-04-14 16:36:23,890][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-04-14 16:36:25,403][root][INFO] - Done with initial = False

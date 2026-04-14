@@ -6,18 +6,95 @@ import math
 import logging
 import torch
 import time
+import json
+import pandas as pd
+from pathlib import Path as PathlibPath
 
-def plot_training(df, offset=10, print_every=1):
+def add_lr_background(ax, x, lr_vals, color='lightgray', linewidth=1.5, alpha=0.6):
+    ax_r = ax.twinx()
+    ax_r.plot(x, lr_vals, linewidth=linewidth, linestyle='--', color=color, alpha=alpha, zorder=1)
+    ax_r.set_ylabel('Learning Rate', fontsize=9, color='gray')
+    ax_r.tick_params(axis='y', labelcolor='gray')
+    ax_r.grid(False)
+    
+    # --- Push twin axis to background and preserve Seaborn styling ---
+    # 1. Bring the main axis to the front
+    ax.set_zorder(ax_r.get_zorder() + 1)
+    
+    # 2. Transfer the background color (the Seaborn grey) from ax to ax_r
+    ax_r.patch.set_visible(True)
+    ax_r.set_facecolor(ax.get_facecolor())
+    
+    # 3. Make the main axis background transparent so ax_r shows through
+    ax.patch.set_visible(False)
+    
+    return ax_r
+
+
+def plot_training(df, offset=10, print_every=1, plot_per_keypoint=False, keypoints=None):
     x = np.arange(df.shape[0]) * print_every
-    fig, axes = plt.subplots(2, 1, sharex='all')
-    axes[0].plot(x[offset:], df[0][offset:], label='train')
-    axes[0].plot(x[offset:], df[2][offset:], label='validation')
-    axes[0].legend()
-    axes[0].set_title('Loss')
-    axes[1].plot(x[offset:], df[1][offset:])
-    axes[1].plot(x[offset:], df[3][offset:])
-    axes[1].set_title('RMSE')
+    
+    BLUE   = '#1f77b4'  # train
+    ORANGE = '#ff7f0e'  # val
 
+    def plot_pair(axes, x, train_vals, val_vals, lr_vals, title_loss, title_rmse, offset):
+        for ax, train, val, title in zip(axes,
+                                          [train_vals[0], train_vals[1]],
+                                          [val_vals[0],   val_vals[1]],
+                                          [title_loss,    title_rmse]):
+            if lr_vals is not None:
+                add_lr_background(ax, x[offset:], lr_vals[offset:])
+            ax.plot(x[offset:], train[offset:], '-', lw=1.0, label='train', color=BLUE,   zorder=2)
+            ax.plot(x[offset:], val[offset:],   '-', lw=1.0, label='val',   color=ORANGE, zorder=2)
+            ax.set_title(title, fontsize=12, fontweight='bold')
+            ax.set_ylabel('Loss Value', fontsize=10)
+            ax.legend(loc='best', fontsize=10)
+            ax.grid(True, alpha=0.3)
+            ax.set_axisbelow(True)
+
+    lr_vals = df[4].values if df.shape[1] > 4 else None
+
+    # --- Main figure ---
+    fig, axes = plt.subplots(2, 1, sharex='all', figsize=(10, 8))
+    plot_pair(axes, x,
+              train_vals=[df[0].values, df[1].values],
+              val_vals  =[df[2].values, df[3].values],
+              lr_vals=lr_vals,
+              title_loss='Loss', title_rmse='RMSE',
+              offset=offset)
+    axes[0].set_ylabel('Loss Value', fontsize=10)
+    axes[1].set_ylabel('RMSE Value', fontsize=10)
+    axes[1].set_xlabel('Epoch', fontsize=10)
+    fig.tight_layout()
+
+    # --- Per-keypoint figures ---
+    figs_per_kp = []
+    if plot_per_keypoint and df.shape[1] > 5:
+        n_kp = (df.shape[1] - 5) // 4  # 4 columns per keypoint: loss_train, rmse_train, loss_eval, rmse_eval
+        if keypoints:
+            n_kp = min(n_kp, len(keypoints))
+
+        for i in range(n_kp):
+            loss_train_col = 5 + i
+            rmse_train_col = 5 + n_kp + i
+            loss_eval_col  = 5 + 2*n_kp + i
+            rmse_eval_col  = 5 + 3*n_kp + i
+            kp_name = keypoints[i] if keypoints and i < len(keypoints) else f'Keypoint {i}'
+
+            fig_kp, axes_kp = plt.subplots(2, 1, sharex='all', figsize=(10, 8))
+            plot_pair(axes_kp, x,
+                      train_vals=[df[loss_train_col].values, df[rmse_train_col].values],
+                      val_vals  =[df[loss_eval_col].values,  df[rmse_eval_col].values],
+                      lr_vals=lr_vals,
+                      title_loss=f'Loss - {kp_name}', title_rmse=f'RMSE - {kp_name}',
+                      offset=offset)
+            axes_kp[0].set_ylabel('Loss Value', fontsize=10)
+            axes_kp[1].set_ylabel('RMSE Value', fontsize=10)
+            axes_kp[1].set_xlabel('Epoch', fontsize=10)
+            fig_kp.tight_layout()
+            figs_per_kp.append(fig_kp)
+
+    return fig, figs_per_kp
 
 def plot_history(history, every):
     fig, axes = plt.subplots(2, 1, sharex='all')
@@ -214,3 +291,387 @@ def find_holes(mask, keypoints, target_val=1, indep=True):
                 start = start + index_start_nan + length_nan
 
     return out  # returns a list of tuples (start, length_nan, keypoint_name)
+
+def plot_distinct_missing_keypoints(df, dataset_constants, outputdir, initial=True, 
+                                    no_original_missing=False, split_name='train', 
+                                    dataset_type='', suffix=''):
+    """
+    Plot histogram of distinct missing keypoints per sequence - original vs fake.
+    
+    Args:
+        df: DataFrame with columns ['original', 'keypoint', 'index_sample']
+        dataset_constants: constants with KEYPOINTS list
+        outputdir: directory to save plot
+        initial: bool, if True only plot original, if False plot both original and fake
+        no_original_missing: bool, if True use uniform distribution for original
+        split_name: str, dataset split name (e.g., 'train', 'val')
+        dataset_type: str, additional dataset type suffix for plot title
+        suffix: str, file suffix for saved plots
+    """
+    original_mask = df['original']
+    
+    n_missing_kp_original = df.loc[original_mask & (df['keypoint'] != 'non_missing'), :].groupby('index_sample')['keypoint'].nunique()
+
+    if not initial:
+        n_missing_kp_fake = df.loc[~original_mask & (df['keypoint'] != 'non_missing'), :].groupby('index_sample')['keypoint'].nunique()
+    
+    # Define bins: 0 to max_keypoints
+    max_keypoints = len(dataset_constants.KEYPOINTS)
+    bins = np.arange(0, max_keypoints + 2) - 0.5
+    bin_centers = (bins[1:] + bins[:-1]) / 2
+    
+    # Calculate histograms
+    hist_original, _ = np.histogram(n_missing_kp_original.values, bins=bins, density=True)
+    if not initial:
+        hist_fake, _ = np.histogram(n_missing_kp_fake.values, bins=bins, density=True)
+    else:
+        hist_fake = None
+    
+    # Create bar plot with side-by-side bars
+    fig, ax = plt.subplots(figsize=(12, 5))
+    
+    x = np.arange(len(bin_centers))
+    width = 0.35
+    
+    if not no_original_missing:
+        ax.bar(x - width/2, hist_original, width, label='original', alpha=0.7, color='cornflowerblue')
+    else:
+        # Uniform distribution if no original missing
+        ax.bar(x - width/2, [1 / len(hist_original)] * len(hist_original), width, label='original', alpha=0.7, color='cornflowerblue')
+    
+    if not initial and hist_fake is not None:
+        ax.bar(x + width/2, hist_fake, width, label='fake', alpha=0.7, color='seagreen')
+    
+    ax.set_xlabel('Number of Missing Keypoints per Sequence')
+    ax.set_ylabel('Probability Density')
+    ax.set_title(f'Distribution of Missing Keypoints per Sequence ({split_name}{dataset_type})')
+    ax.set_xticks(x)
+    ax.set_xticklabels(bin_centers.astype(int))
+    ax.legend()
+    ax.grid(axis='y', alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(os.path.join(outputdir, f'hist_n_missing{suffix}.png'))
+    plt.close()
+
+
+def compare_model_training(checkpoint_paths, model_names=None, outputdir='', offset=10, 
+                          plot_per_keypoint=False, keypoints=None, print_every=1, suffix=''):
+    """
+    Compare training metrics (loss and RMSE) across multiple models.
+    Creates 1 main figure with 2 subplots (Loss, RMSE), each showing all models.
+    Optionally creates per-keypoint comparison figures.
+    
+    Parameters:
+    -----------
+    checkpoint_paths : list
+        List of checkpoint paths (one per model)
+    model_names : list, optional
+        Names of models for legend. If None, extracted from checkpoint paths.
+    outputdir : str
+        Directory to save comparison plots
+    offset : int
+        Skip first N epochs in plot
+    plot_per_keypoint : bool, default False
+        If True, create per-keypoint comparison plots
+    keypoints : list, optional
+        Keypoint names for per-keypoint plots. If None, auto-labeled as "Keypoint 0", etc.
+    print_every : int, default 1
+        Epoch interval for printing (for x-axis scaling)
+    suffix : str, default ''
+        Suffix to append to filenames (e.g., '_dark' for dark mode plots)
+    """
+    logging.info(f"compare_model_training called with {len(checkpoint_paths)} checkpoints, outputdir={outputdir}, suffix={suffix}")
+    COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b']
+    
+    # Extract model names from paths if not provided
+    if model_names is None:
+        model_names = [os.path.basename(cp).split('_')[0] for cp in checkpoint_paths]
+    
+    # Load training data
+    all_data = {}
+    
+    for i, checkpoint in enumerate(checkpoint_paths):
+        training_file = os.path.join(checkpoint, 'training_losses.txt')
+        logging.info(f"Looking for training file: {training_file}")
+        if os.path.exists(training_file) and os.path.getsize(training_file) > 0:
+            try:
+                # File is space-separated with no headers
+                df = pd.read_csv(training_file, sep=' ', header=None, skipinitialspace=True)
+                all_data[model_names[i]] = df
+                logging.info(f"Loaded training data for {model_names[i]}: {df.shape}")
+            except Exception as e:
+                logging.warning(f"Could not load {training_file}: {e}")
+        else:
+            logging.warning(f"Training file not found or empty: {training_file}")
+    
+    if not all_data:
+        logging.warning("No training data found for comparison")
+        return None
+    
+    logging.info(f"Loaded data for {len(all_data)} models: {list(all_data.keys())}")
+    
+    # Determine metric columns (file format: loss_train, rmse_train, loss_eval, rmse_eval, lr, loss_per_kp_train, rmse_per_kp_train, loss_per_kp_eval, rmse_per_kp_eval)
+    sample_df = list(all_data.values())[0]
+    # Columns: 0=loss_train, 1=rmse_train, 2=loss_eval, 3=rmse_eval, 4=lr, 5+=per-keypoint metrics
+    
+    # Create comparison plots
+    figs = []
+    max_len = max(len(df) for df in all_data.values())
+    
+    # Dynamically adjust offset based on data length (same as in main_fillmissing.py)
+    actual_offset = offset if max_len >= 100 else 0
+    if actual_offset != offset:
+        logging.info(f"Adjusted offset from {offset} to {actual_offset} (data length: {max_len})")
+    
+    x = np.arange(max_len) * print_every
+    
+    # Get LR from first model
+    first_df = list(all_data.values())[0]
+    lr_vals = first_df.iloc[:, 4].values if first_df.shape[1] > 4 else None
+    
+    # Choose LR color based on style (dark=light color, light=dark color)
+    lr_color = 'lightgray' if suffix == '_dark' else '#555555'
+    
+    # 4 separate plots: train_loss, val_loss, train_rmse, val_rmse
+    plots_config = [
+        ('Training Loss', [0]),  # column 0
+        ('Validation Loss', [2]),  # column 2
+        ('Training RMSE', [1]),  # column 1
+        ('Validation RMSE', [3]),  # column 3
+    ]
+    
+    for title, col_list in plots_config:
+        logging.info(f"Creating plot: {title}")
+        fig, ax = plt.subplots(figsize=(10, 6))
+        
+        # Add LR background (stronger for light versions)
+        if lr_vals is not None:
+            if suffix == '_dark':
+                add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+            else:
+                add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+        
+        # Plot all models for this metric
+        for idx, (model_name, df) in enumerate(all_data.items()):
+            values = df.iloc[:, col_list[0]].values
+            if len(values) > actual_offset:
+                ax.plot(x[actual_offset:len(values)], values[actual_offset:], 
+                       linewidth=1.0, 
+                       label=model_name, color=COLORS[idx % len(COLORS)], zorder=2)
+        
+        ax.set_title(title, fontsize=12, fontweight='bold')
+        ax.set_ylabel('Loss Value', fontsize=10)
+        ax.set_xlabel('Epoch', fontsize=10)
+        ax.legend(loc='best', fontsize=10)
+        ax.grid(True, alpha=0.3)
+        ax.set_axisbelow(True)
+        fig.tight_layout()
+        
+        # Save plot
+        if outputdir:
+            filename = title.lower().replace(' ', '_')
+            svg_path = os.path.join(outputdir, f'comparison_{filename}{suffix}.svg')
+            if suffix == '_dark':
+                fig.savefig(svg_path, transparent=True)
+            else:
+                fig.savefig(svg_path)
+            logging.info(f"Saved plot: {svg_path}")
+        
+        figs.append(fig)
+        plt.close(fig)
+    
+    # --- Per-keypoint comparison plots ---
+    if plot_per_keypoint and sample_df.shape[1] > 5:
+        n_kp = (sample_df.shape[1] - 5) // 4  # 4 columns per keypoint
+        if keypoints:
+            n_kp = min(n_kp, len(keypoints))
+        
+        for i in range(n_kp):
+            loss_train_col = 5 + i
+            rmse_train_col = 5 + n_kp + i
+            loss_eval_col = 5 + 2 * n_kp + i
+            rmse_eval_col = 5 + 3 * n_kp + i
+            kp_name = keypoints[i] if keypoints and i < len(keypoints) else f'Keypoint {i}'
+            
+            # 4 plots for this keypoint: train_loss, val_loss, train_rmse, val_rmse
+            kp_plots_config = [
+                ('Training Loss', loss_train_col),
+                ('Validation Loss', loss_eval_col),
+                ('Training RMSE', rmse_train_col),
+                ('Validation RMSE', rmse_eval_col),
+            ]
+            
+            for metric_title, col_idx in kp_plots_config:
+                logging.info(f"Creating per-keypoint plot: {metric_title} — {kp_name}")
+                fig, ax = plt.subplots(figsize=(10, 6))
+                
+                # Add LR background (stronger for light versions)
+                if lr_vals is not None:
+                    if suffix == '_dark':
+                        add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+                    else:
+                        add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+                
+                # Plot all models for this metric
+                for idx, (model_name, df) in enumerate(all_data.items()):
+                    if col_idx < len(df.columns):
+                        values = df.iloc[:, col_idx].values
+                        if len(values) > actual_offset:
+                            ax.plot(x[actual_offset:len(values)], values[actual_offset:],
+                                   linewidth=1.0,
+                                   label=model_name, color=COLORS[idx % len(COLORS)], zorder=2)
+                
+                ax.set_title(f'{metric_title} - {kp_name}', fontsize=12, fontweight='bold')
+                ax.set_ylabel('Loss Value', fontsize=10)
+                ax.set_xlabel('Epoch', fontsize=10)
+                ax.legend(loc='best', fontsize=10)
+                ax.grid(True, alpha=0.3)
+                ax.set_axisbelow(True)
+                fig.tight_layout()
+                
+                # Save plot
+                if outputdir:
+                    filename = metric_title.lower().replace(' ', '_')
+                    svg_path = os.path.join(outputdir, f'comparison_per_kp_{kp_name}_{filename}{suffix}.svg')
+                    if suffix == '_dark':
+                        fig.savefig(svg_path, transparent=True)
+                    else:
+                        fig.savefig(svg_path)
+                    logging.info(f"Saved per-keypoint plot: {svg_path}")
+                
+                figs.append(fig)
+                plt.close(fig)
+    
+    logging.info(f"compare_model_training completed: created {len(figs)} plots in {outputdir}")
+    return figs
+
+
+def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascending=None, results_dir=None, keypoint_metrics=None):
+    """
+    Create a ranking of models with parameter counts and performance weights.
+    
+    Parameters:
+    -----------
+    mean_metrics_df : pd.DataFrame
+        DataFrame with mean metrics (has columns: method, method_param, PCK@0.01, RMSE, MPJPE)
+    checkpoint_paths : list
+        List of checkpoint paths (from config.evaluate.checkpoints)
+    metric : str, default 'RMSE'
+        Metric to rank by: 'PCK@0.01', 'RMSE', or 'MPJPE'
+    ascending : bool, optional
+        If None, auto-determines: True for PCK@0.01 (higher is better), False for RMSE/MPJPE (lower is better)
+    results_dir : str, optional
+        Path to results directory to load per-keypoint metrics from total_metrics_repeat files
+    keypoint_metrics : list, optional
+        Which per-keypoint metrics to include (e.g., ['RMSE'], ['RMSE', 'MPJPE']). If None, no keypoint columns added.
+    
+    Returns:
+    --------
+    pd.DataFrame
+        Ranking dataframe with rank, model, PCK@0.01, RMSE, MPJPE, param_count, W0, W1
+        plus optional per-keypoint columns
+    """
+    # Auto-determine ascending based on metric
+    if ascending is None:
+        ascending = (metric != 'PCK@0.01')  # PCK: higher is better (sort desc), RMSE/MPJPE: lower is better (sort asc)
+    
+    # Group by method and aggregate ALL three metrics
+    ranking_data = []
+    
+    for model_name in mean_metrics_df['method'].unique():
+        subset = mean_metrics_df[mean_metrics_df['method'] == model_name]
+        
+        # Get mean values for all three metrics
+        pck_val = subset['PCK@0.01'].mean()
+        rmse_val = subset['RMSE'].mean()
+        mpjpe_val = subset['MPJPE'].mean()
+        
+        # Find corresponding checkpoint and load model_params
+        params_w0 = np.nan
+        params_w1 = np.nan
+        param_count = 0
+        for checkpoint in checkpoint_paths:
+            checkpoint_name = os.path.basename(checkpoint)
+            if model_name.lower() in checkpoint_name.lower() or checkpoint_name.lower().startswith(model_name.lower()):
+                model_params_path = os.path.join(checkpoint, 'model_params.json')
+                if os.path.exists(model_params_path):
+                    with open(model_params_path, 'r') as f:
+                        model_params = json.load(f)
+                    params_w0 = model_params.get('Params_W0', np.nan)
+                    params_w1 = model_params.get('Params_W1', np.nan)
+                    param_count = model_params.get('Params_Total', 0)
+                    break
+        
+        ranking_data.append({
+            'model': model_name,
+            'PCK@0.01': pck_val,
+            'RMSE': rmse_val,
+            'MPJPE': mpjpe_val,
+            'param_count': param_count,
+            'Params_W0': params_w0,
+            'Params_W1': params_w1
+        })
+    
+    df_ranking = pd.DataFrame(ranking_data)
+    
+    # Load per-keypoint metrics if requested
+    if keypoint_metrics and results_dir is not None:
+        total_metrics_files = sorted(PathlibPath(results_dir).glob('total_metrics_repeat-*.csv'))
+        
+        if total_metrics_files:
+            for metric_col in keypoint_metrics:
+                # Aggregate per-keypoint metrics across all repeats
+                all_kp_metrics = []
+                for metrics_file in total_metrics_files:
+                    df_total = pd.read_csv(metrics_file)
+                    # Group by method and keypoint
+                    kp_metrics = df_total.groupby(['method', 'keypoint'])[metric_col].mean().reset_index()
+                    all_kp_metrics.append(kp_metrics)
+                
+                if all_kp_metrics:
+                    # Concatenate all repeats and average
+                    df_all_kp = pd.concat(all_kp_metrics)
+                    # Filter out 'all' keypoint (it's redundant with main metric)
+                    df_all_kp = df_all_kp[df_all_kp['keypoint'] != 'all']
+                    df_kp_avg = df_all_kp.groupby(['method', 'keypoint'])[metric_col].mean().reset_index()
+                    
+                    # Pivot so each keypoint is a column
+                    df_kp_pivot = df_kp_avg.pivot(index='method', columns='keypoint', values=metric_col)
+                    df_kp_pivot = df_kp_pivot.reset_index()
+                    
+                    # Rename columns to include metric name
+                    kp_columns = [col for col in df_kp_pivot.columns if col != 'method']
+                    df_kp_pivot = df_kp_pivot.rename(columns={kp: f'{kp}_{metric_col}' for kp in kp_columns})
+                    
+                    # Merge with ranking
+                    df_ranking = df_ranking.merge(df_kp_pivot, left_on='model', right_on='method', how='left')
+                    # Drop duplicate method column
+                    if 'method' in df_ranking.columns:
+                        df_ranking = df_ranking.drop('method', axis=1)
+    
+    # Sort by chosen metric
+    df_ranking = df_ranking.sort_values(metric, ascending=ascending).reset_index(drop=True)
+    
+    # Round metrics to 3 decimal places
+    for col in ['PCK@0.01', 'RMSE', 'MPJPE']:
+        if col in df_ranking.columns:
+            try:
+                df_ranking[col] = pd.to_numeric(df_ranking[col], errors='coerce').round(3)
+            except:
+                pass  # Skip if conversion fails
+    
+    # Reorder columns: model, metrics, param counts (if hierarchical_disk present), then keypoint metrics
+    cols = ['model', 'PCK@0.01', 'RMSE', 'MPJPE', 'param_count']
+    
+    # Check if hierarchical_disk is in the checkpoint paths
+    has_hierarchical = any('hierarchical_disk' in str(cp).lower() for cp in checkpoint_paths)
+    if has_hierarchical:
+        cols.extend(['Params_W0', 'Params_W1'])
+    
+    # Add keypoint columns (sorted)
+    kp_cols = [c for c in df_ranking.columns if c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]
+    cols.extend(sorted(kp_cols))
+    # Keep only existing columns
+    cols = [c for c in cols if c in df_ranking.columns]
+    
+    return df_ranking[cols]

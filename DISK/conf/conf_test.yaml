@@ -10,13 +10,13 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    dir: outputs/2023-10-01_FL2_nmissingblock/eval_nmissing2_orig_coords
+    dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
   job:
     chdir: True
 
 
 dataset:
-  name: INH_FL2_keypoints_1_60_wresiduals_stride0.5
+  name: INH_FL2_60_stride30
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
   # a smaller stride will produce more segments and with a higher overlap
   stride: 30
@@ -38,9 +38,8 @@ feed_data:
         # TOCHANGE: proba missing files
         # order matters: first proba_missing, then proba_missing_length
         # the 3rd is optional and can precise how many simultaneous missing keypoints
-      - INH_FL2_keypoints_1_60_wresiduals_proba_missing.txt
-      - INH_FL2_keypoints_1_60_wresiduals_proba_missing_length.csv
-      - proba_n_missing_2.txt
+       - ${dataset.name}/proba_missing.csv
+       - ${dataset.name}/proba_missing_length.csv
     viewinvariant: true
     normalize: false
     normalizecube: true
@@ -49,7 +48,7 @@ feed_data:
 
 evaluate:
   # TOCHANGE n_cpus, to quicken the data loading is several cpus available, if not, then put 0
-  n_cpus: 6
+  n_cpus: 8
   # batch_size can be changed: a higher batch size will speed up the script while using more memory
   # in the case of a memory error, lower the batch_size
   batch_size: 64
@@ -57,9 +56,9 @@ evaluate:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
-  - outputs/2023-10-01_FL2_nmissingblock/20-18-20_nmissing2
-  - outputs/2023-10-01_FL2_nmissingblock/20-31-28_transformer_nmissing2
-  n_plots: 5
+    #- /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH_FL2_60_stride30_10_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH_FL2_60_stride30_1500_epochs
+  n_plots: 0
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
   size: 2.5
@@ -71,6 +70,6 @@ evaluate:
     - type
   - - training
     - mu_sigma
-  merge: true
+  merge: false
   merge_sets_file: ''
-  n_repeat: 5
+  n_repeat: 0

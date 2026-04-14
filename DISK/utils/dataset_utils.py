@@ -8,11 +8,101 @@ import os
 import importlib.util
 import logging
 from tqdm import tqdm
+import re
+import pandas as pd
+from pathlib import Path
 
 from DISK.utils.coordinates_utils import f2m, create_skeleton_plot, create_seq_plot
 from DISK.utils.transforms import transform_x
 from DISK.utils.utils import find_holes
 from DISK.models.graph import Graph
+
+
+def create_dataset_summary(dataset_path):
+    """
+    Generate and save a summary TSV file for a dataset.
+    
+    Args:
+        dataset_path: Path to directory containing NPZ files
+    """
+    dataset_path = Path(dataset_path)
+    dataset_name = dataset_path.name
+    data_list = []
+    filename_pattern = re.compile(r"^(.*)_dataset_(.*)\.npz$")
+    
+    if not dataset_path.exists():
+        print(f"Dataset path does not exist: {dataset_path}")
+        return
+    
+    # Load all NPZ files
+    for file_path in dataset_path.glob("*.npz"):
+        match = filename_pattern.match(file_path.name)
+        if not match:
+            continue
+
+        split_name = match.group(1)
+        variant = match.group(2)
+
+        try:
+            data = np.load(file_path)
+            X = data['X']
+
+            # Extract Lengths
+            if 'lengths' in data:
+                lengths = data['lengths']
+                mean_length = f"{lengths.mean():.2f}"
+            else:
+                mean_length = f"{X.shape[1]:.2f}" if X.ndim > 1 else "0.00"
+
+            data_list.append({
+                'Split': split_name,
+                'Variant': variant,
+                'Num_Samples': X.shape[0],
+                'Seq_Length': X.shape[1] if X.ndim > 1 else 0,
+                'Num_Features': X.shape[2] if X.ndim > 2 else 0,
+                'Mean_Length': mean_length,
+            })
+        except Exception as e:
+            print(f"Error reading {file_path.name}: {e}")
+
+    # Process dataframe
+    df = pd.DataFrame(data_list)
+
+    if df.empty:
+        print(f"No data found for dataset: {dataset_name}")
+        return
+
+    # Calculate Corruption Ratio
+    clean_counts = df[df['Variant'] == 'w-0-nans'].set_index('Split')['Num_Samples']
+    total_counts = df[df['Variant'] == 'w-all-nans'].set_index('Split')['Num_Samples']
+
+    def get_ratio(row):
+        split = row['Split']
+        if split in clean_counts.index and split in total_counts.index:
+            n_clean = clean_counts[split]
+            n_total = total_counts[split]
+            if n_total > 0:
+                return 1.0 - (n_clean / n_total)
+        return None
+
+    df['Corruption_Ratio'] = df.apply(get_ratio, axis=1)
+    df.sort_values(by=['Split', 'Variant'], inplace=True)
+
+    cols_to_use = ['Split', 'Variant', 'Num_Samples', 'Mean_Length', 'Corruption_Ratio']
+
+    # Print summary
+    print(f"Dataset: {dataset_name}")
+    print("=" * len(f"Dataset: {dataset_name}"))
+    print(df[cols_to_use].to_string(index=False))
+    print()
+
+    # Save TSV
+    output_path = dataset_path / f'{dataset_name}_SUMMARY.tsv'
+    with open(output_path, 'w') as f:
+        f.write(f"Dataset: {dataset_name}\n")
+        df[cols_to_use].to_csv(f, sep='\t', index=False)
+
+    print(f"Created: {output_path}")
 
 
 def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised', root_path='', **kwargs):

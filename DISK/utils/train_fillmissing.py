@@ -23,6 +23,25 @@ def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
     return rmse
 
 
+def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
+    """Compute RMSE per keypoint.
+    
+    Returns:
+        rmse_per_kp: tensor of shape (K,) with mean RMSE per keypoint
+    """
+    # Compute squared error per keypoint: (B, T, K, D)
+    sq_err = (de_out - data) ** 2
+    
+    # Mask and sum over batch, time, and dimensions: (K,)
+    # mask_holes_tensor shape: (B, T, K, D)
+    rmse_per_kp = torch.sum(sq_err * mask_holes_tensor, dim=(0, 1, 3))
+    n_missing_per_kp = torch.sum(mask_holes_tensor, dim=(0, 1, 3))
+    
+    # Avoid division by zero
+    rmse_per_kp = torch.sqrt(torch.clamp(rmse_per_kp / torch.clamp(n_missing_per_kp, min=1e-8), min=0))
+    
+    return rmse_per_kp
+
 def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor, criterion_seq, cfg):
     """
     Computes the loss given data and network output.
@@ -167,6 +186,20 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         else:
             de_out = de_out.view(
                     (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+    
+    elif cfg.network.type == 'hierarchical_disk':
+        de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
+        if cfg.training.mu_sigma:
+            de_out, uncertainty_estimate = de_out
+            uncertainty_estimate = uncertainty_estimate.view(
+                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+            de_out = de_out.view(
+                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+            out_distribution = model.distribution_output.distribution((de_out, uncertainty_estimate))
+        else:
+            de_out = de_out.view(
+                    (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+    
     else:
         raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood.')
 
@@ -177,11 +210,12 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
 
         rmse = _rmse(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
+        rmse_per_kp = _rmse_per_keypoint(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
 
         loss, loss_original, loss_per_kp = _loss(data_full, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor,
                                     criterion_seq, cfg)
 
-        return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp
+        return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp, rmse_per_kp
 
 
 def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_full=None, criterion_seq=None):
@@ -221,7 +255,7 @@ def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_fu
             if uncertainty_estimate:
                 uncertainty_out.append(uncertainty_estimate)
         else:
-            out, uncertainty_estimate, loss, _, list_rmse, loss_kp = feed_forward(data_with_holes, mask_holes, n_dim, m, cfg,
+            out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(data_with_holes, mask_holes, n_dim, m, cfg,
                                                    data_full=data_full, criterion_seq=criterion_seq)
             de_out.append(out)
             uncertainty_out.append(uncertainty_estimate)
@@ -275,13 +309,13 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
 
         return de_out, uncertainty_estimate
     else:
-        de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp = apply_model(model, input_tensor_with_holes,
+        de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp, rmse_per_kp = apply_model(model, input_tensor_with_holes,
                                                                                    mask_holes, n_dim, cfg,
                                                                                    data_full=data_full,
                                                                                    criterion_seq=criterion_seq,
                                                                                    **kwargs)
 
-        return de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp
+        return de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp, rmse_per_kp
 
 
 def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device):
@@ -311,19 +345,19 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device):
         data_with_holes = data_with_holes[:max_len]
         mask_holes = mask_holes[:max_len]
 
-        _, _, tl, lo, lr, loss_kp = feed_forward(data_with_holes, mask_holes, n_dim, model, cfg, data_full=data_full,
+        _, _, tl, lo, lr, loss_kp, rmse_kp = feed_forward(data_with_holes, mask_holes, n_dim, model, cfg, data_full=data_full,
                                         criterion_seq=criterion_seq)
         total_loss += tl.item()
         total_rmse += torch.mean(lr).item()
         loss_original += lo.item()
         
-        # Accumulate per-keypoint loss
+        # Accumulate per-keypoint loss and RMSE
         if accum_loss_per_kp is None:
             accum_loss_per_kp = loss_kp.detach().cpu()
-            accum_rmse_per_kp = lr.mean(dim=(0, 2)).detach().cpu()  # Mean over batch and time dims
+            accum_rmse_per_kp = rmse_kp.detach().cpu()
         else:
             accum_loss_per_kp += loss_kp.detach().cpu()
-            accum_rmse_per_kp += lr.mean(dim=(0, 2)).detach().cpu()
+            accum_rmse_per_kp += rmse_kp.detach().cpu()
 
     ave_loss = total_loss / (ind + 1)
     ave_rmse = total_rmse / (ind + 1)

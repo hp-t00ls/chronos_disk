@@ -36,9 +36,16 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         else:
             proba_n_missing = None
 
+        # Extract n_distinct_missing from config if present
+        if 'n_distinct_missing' in _cfg.feed_data.transforms.add_missing:
+            n_distinct_missing = _cfg.feed_data.transforms.add_missing.n_distinct_missing
+        else:
+            n_distinct_missing = None
+
         if add_missing:
             addmissing_transform = AddMissing_LengthProba(length_proba_df, keypoints, init_proba_df, divider=divider,
                                                           proba_n_missing=proba_n_missing,
+                                                          n_distinct_missing=n_distinct_missing,
                                                           indep_keypoints=indep_keypoints,
                                                           pad=_cfg.feed_data.transforms.add_missing.pad,
                                                           verbose=0, proba=1, outputdir=outputdir)
@@ -519,7 +526,7 @@ class AddMissing_LengthProba(Transform):
     ### - it needs to be applied first before other normlization to  not leak data through the normalization
     ### - it needs to be applied differently for each sample at each epoch
 
-    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True, proba_n_missing=None, pad=(0, 0),
+    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True, proba_n_missing=None, n_distinct_missing=None, pad=(0, 0),
                  **kwargs):
         self.length_proba_df = length_proba_df
         self.init_proba_df = init_proba_df
@@ -528,15 +535,16 @@ class AddMissing_LengthProba(Transform):
         self.pad_after = max(int(pad[1]), 0)  # if 0, means we can alter all time points, if > 0 gives the number of frames untouched at the beginning and end
         self.proba_n_missing = proba_n_missing
         self.indep_keypoints = indep_keypoints
-        self.cumsum_proba_n_missing = np.cumsum(self.proba_n_missing)
+        self.n_distinct_missing = n_distinct_missing
+        self.cumsum_proba_n_missing = np.cumsum(self.proba_n_missing) if self.proba_n_missing is not None else None
 
         super().__init__(**kwargs)
 
     def __call__(self, x, *args, verbose_sample=False, **kwargs):
         # x of shape (time points, keypoints, 3 or 4)
-        x_with_holes = np.array(x)
+        x_with_holes = np.array(x, dtype=np.float32)
 
-        if np.max(np.sum(np.any(np.isnan(x), axis=2), axis=1)) > 0:
+        if np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
             if self.verbose == 2 or verbose_sample:
                 print('[AddMissing Transform] There is already a missing keypoint in the sequence. Not adding more')
         else:
@@ -580,36 +588,51 @@ class AddMissing_LengthProba(Transform):
                         x_with_holes[start_missing: end_missing, self.list_keypoints.index(missing_kp_index), :] = missing_values_placeholder
 
             else:
-                # all the keypoints are considered independent
-
-                buffer = self.pad_before
-                while buffer < x.shape[0] - self.pad_after:
-
-                    ## choose id of missing keypoints
-                    rd_kp = np.random.choice(a=self.init_proba_df['keypoint'],
-                                             size=n_missing,
-                                             p=self.init_proba_df['proba'].values,
-                                             replace=False)  # shape: n_missing
-
-                    ## choose length per keypoint
-                    length_df = self.length_proba_df.groupby('keypoint').sample(n=1, weights='proba')
-                    length_input = np.random.choice(length_df.loc[length_df['keypoint'].isin(rd_kp), 'length'].values, 1)[0]
-                    ## verify it's not too long
-                    lengths = np.fmin(length_input, x.shape[0] - buffer - self.pad_after)  # shape: n_missing
-
-                    ## chosen first index indep per keypoint
-                    inter_lengths = np.fmin(length_df.loc[length_df['keypoint'] == 'non_missing', 'length'].values,
-                                            x.shape[0] - self.pad_after - buffer - lengths)[0]
-
-                    start_missing = buffer + inter_lengths
-                    end_missing = start_missing + lengths
-                    buffer = int(end_missing)
-
-                    if len(rd_kp) > 1:
-                        index_rd_kp = np.array([self.list_keypoints.index(k) for k in rd_kp])
-                    else:
-                        index_rd_kp = self.list_keypoints.index(rd_kp)
-                    x_with_holes[start_missing: end_missing, index_rd_kp, :] = missing_values_placeholder
+                if self.n_distinct_missing is None:
+                    # original behavior — shared buffer, draw keypoint fresh each step
+                    buffer = self.pad_before
+                    while buffer < x.shape[0] - self.pad_after:
+                        rd_kp = np.random.choice(a=self.init_proba_df['keypoint'],
+                                                size=n_missing,
+                                                p=self.init_proba_df['proba'].values,
+                                                replace=False)
+                        length_df = self.length_proba_df.groupby('keypoint').sample(n=1, weights='proba')
+                        length_input = np.random.choice(length_df.loc[length_df['keypoint'].isin(rd_kp), 'length'].values, 1)[0]
+                        lengths = np.fmin(length_input, x.shape[0] - buffer - self.pad_after)
+                        inter_lengths = np.fmin(length_df.loc[length_df['keypoint'] == 'non_missing', 'length'].values,
+                                                x.shape[0] - self.pad_after - buffer - lengths)[0]
+                        start_missing = buffer + inter_lengths
+                        end_missing = start_missing + lengths
+                        buffer = int(end_missing)
+                        if len(rd_kp) > 1:
+                            index_rd_kp = np.array([self.list_keypoints.index(k) for k in rd_kp])
+                        else:
+                            index_rd_kp = self.list_keypoints.index(rd_kp)
+                        x_with_holes[start_missing:end_missing, index_rd_kp, :] = missing_values_placeholder
+                else:
+                    # new behavior — pre-select n_distinct_missing keypoints, independent buffer per keypoint
+                    n_distinct = len(self.list_keypoints) if self.n_distinct_missing == 'all' else int(self.n_distinct_missing)
+                    init_proba_kp = self.init_proba_df.loc[self.init_proba_df['keypoint'] != 'non_missing']
+                    selected_kps = np.random.choice(
+                        a=init_proba_kp['keypoint'].values,
+                        size=min(n_distinct, len(init_proba_kp)),
+                        p=init_proba_kp['proba'].values / init_proba_kp['proba'].values.sum(),
+                        replace=False
+                    )
+                    for kp in selected_kps:
+                        buffer = self.pad_before
+                        while buffer < x.shape[0] - self.pad_after:
+                            length_df = self.length_proba_df.loc[self.length_proba_df['keypoint'] == kp]
+                            length_input = length_df.sample(n=1, weights='proba')['length'].values[0]
+                            lengths = np.fmin(length_input, x.shape[0] - buffer - self.pad_after)
+                            inter_lengths = np.fmin(
+                                self.length_proba_df.loc[self.length_proba_df['keypoint'] == 'non_missing'].sample(n=1, weights='proba')['length'].values[0],
+                                x.shape[0] - self.pad_after - buffer - lengths
+                            )
+                            start_missing = buffer + inter_lengths
+                            end_missing = start_missing + lengths
+                            buffer = int(end_missing)
+                            x_with_holes[start_missing:end_missing, self.list_keypoints.index(kp), :] = missing_values_placeholder
 
             if self.verbose == 2 or verbose_sample:
                 print("nb of missing kp:", np.sum(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=0) > 0))

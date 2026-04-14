@@ -86,12 +86,48 @@ class MultiHeadSelfAttention(nn.Module):
         super(MultiHeadSelfAttention, self).__init__()
         self.d_model = d_model
         self.num_heads = num_heads
-        self.attn = nn.MultiheadAttention(d_model, num_heads, batch_first=True)
+        self.head_dim = d_model // num_heads
+        assert d_model % num_heads == 0, "d_model must be divisible by num_heads"
+
+        # Separate Q/K/V projections to use F.scaled_dot_product_attention
+        # (Flash Attention on PyTorch >= 2.0 + CUDA) — O(N) memory vs O(N²).
+        # Mathematically identical to nn.MultiheadAttention; avoids materialising
+        # the full (B × H × S × S) attention weight matrix which OOMs at S=1680.
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.k_proj = nn.Linear(d_model, d_model)
+        self.v_proj = nn.Linear(d_model, d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
 
     def forward(self, x, attn_mask=None, key_padding_mask=None):
-        attn_out, attn_weights = self.attn(x, x, x, attn_mask=attn_mask, key_padding_mask=key_padding_mask)
-        return attn_out
+        B, S, D = x.shape
+        H, Hd = self.num_heads, self.head_dim
 
+        Q = self.q_proj(x).view(B, S, H, Hd).transpose(1, 2)  # (B, H, S, Hd)
+        K = self.k_proj(x).view(B, S, H, Hd).transpose(1, 2)
+        V = self.v_proj(x).view(B, S, H, Hd).transpose(1, 2)
+
+        # Convert key_padding_mask (B, S) bool → additive mask (B, 1, 1, S)
+        # True = padding = should be ignored → -inf so softmax → 0
+        sdpa_mask = None
+        if key_padding_mask is not None:
+            additive = torch.zeros(B, 1, 1, S, device=x.device, dtype=x.dtype)
+            additive = additive.masked_fill(key_padding_mask.unsqueeze(1).unsqueeze(2), float('-inf'))
+            sdpa_mask = additive
+        if attn_mask is not None:
+            sdpa_mask = sdpa_mask + attn_mask if sdpa_mask is not None else attn_mask
+
+        # Dispatches to Flash Attention kernel when available (PyTorch >= 2.0, CUDA)
+        attn_out = F.scaled_dot_product_attention(Q, K, V, attn_mask=sdpa_mask,
+                                                  dropout_p=0.0)  # (B, H, S, Hd)
+        attn_out = attn_out.transpose(1, 2).contiguous().view(B, S, D)
+        return self.out_proj(attn_out)
+
+#############################################################################################################
+### Each encoder layer contains:
+# normalization layers (LayerNorm or BatchNorm)
+# a self-attention block (MultiHeadSelfAttention)
+# a feed-forward network (FeedForward)
+#############################################################################################################
 
 class EncoderLayer(nn.Module):
     def __init__(self, d_model: int, dim_ff: int, num_heads: int,
@@ -184,8 +220,8 @@ class VanillaTransformer(nn.Module):  # is left here to compare with PyTorch imp
                 xavier_uniform_(param)
 
     def forward(self, input_tensor):
-        out = self.pos_encoder(input_tensor)
-        out = self.in_proj(out)
+        out = self.in_proj(input_tensor)  # project first
+        out = self.pos_encoder(out)        # then add positional encoding
         out = self.transformer_encoder(out)
-        out = self.linear(out)
+        out = self.out_linear(out)
         return out

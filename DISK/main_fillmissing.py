@@ -15,8 +15,8 @@ from omegaconf import DictConfig
 import json
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_training, timeSince, load_checkpoint, \
-    save_checkpoint
+from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
+    save_checkpoint, plot_distinct_missing_keypoints
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -86,8 +86,28 @@ def my_app(_cfg: DictConfig) -> None:
 
     train_loader = DataLoader(train_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
                               num_workers=_cfg.training.n_cpus)
-    val_loader = DataLoader(val_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
-                            num_workers=_cfg.training.n_cpus)
+    
+    # val always uses original hole behavior for consistent comparison across runs
+    val_transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
+                                        dataset_constants.SEQ_LENGTH, basedir, outputdir)
+    val_transforms[0].n_distinct_missing = None  # force fallback behavior
+
+    _, fixed_val_dataset, _ = load_datasets(dataset_name=_cfg.dataset.name,
+                                            dataset_constants=dataset_constants,
+                                            transform=val_transforms,
+                                            dataset_type='supervised',
+                                            suffix='_w-0-nans',
+                                            root_path=basedir,
+                                            outputdir=outputdir,
+                                            skeleton_file=skeleton_file_path,
+                                            label_type='all',
+                                            verbose=_cfg.feed_data.verbose)
+
+    logging.info('Caching fixed val samples...')
+    fixed_val_cache = [fixed_val_dataset[i] for i in range(len(fixed_val_dataset))]
+    val_loader = DataLoader(fixed_val_cache, batch_size=_cfg.training.batch_size,
+                            shuffle=False, num_workers=0)
+    logging.info('Val set cached with n_distinct_missing=None (original behavior)')
 
     """ MODEL INITIALIZATION """
     logging.info('Initializing prediction model...')
@@ -141,7 +161,7 @@ def my_app(_cfg: DictConfig) -> None:
                                   f'Given: {_cfg.training.loss.type}')
 
     start = time.time()
-    lambda1 = lambda ith_epoch: _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
+    lambda1 = lambda ith_epoch: _cfg.training.model_scheduler.rate ** (ith_epoch / _cfg.training.model_scheduler.steps_epoch)
     if _cfg.training.model_scheduler.type == 'lambdalr':
         model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
     elif _cfg.training.model_scheduler.type == 'transformer':
@@ -177,6 +197,8 @@ def my_app(_cfg: DictConfig) -> None:
 
 
     for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
+        ave_loss_per_kp_train = None 
+        ave_rmse_per_kp_train = None
         ave_loss_train = 0
         ave_rmse_train = 0
 
@@ -191,12 +213,14 @@ def my_app(_cfg: DictConfig) -> None:
             data_full = data_dict['x_supp'].to(device)
             mask_holes = data_dict['mask_holes'].to(device)
 
-            de_out, _, total_loss, loss_original, list_rmse = feed_forward(data_with_holes,
+            de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
                                                                            mask_holes, dataset_constants.DIVIDER,
                                                                            model, _cfg, data_full=data_full,
                                                                            criterion_seq=criterion_seq)
             ave_loss_train += total_loss.item()
             ave_rmse_train += list_rmse.mean().item()
+            ave_loss_per_kp_train = loss_per_kp.detach() if ave_loss_per_kp_train is None else ave_loss_per_kp_train + loss_per_kp.detach()
+            ave_rmse_per_kp_train = rmse_per_kp.detach() if ave_rmse_per_kp_train is None else ave_rmse_per_kp_train + rmse_per_kp.detach()
 
             total_loss.backward()
             clip_grad_norm_(model.parameters(), 25, norm_type=2)
@@ -208,6 +232,8 @@ def my_app(_cfg: DictConfig) -> None:
         model_scheduler.step()
         ave_loss_train /= len(train_loader)
         ave_rmse_train /= len(train_loader)
+        ave_loss_per_kp_train /= len(train_loader)
+        ave_rmse_per_kp_train /= len(train_loader)
 
         ### EVALUATION
         if ith_epoch % print_every == 0 and ith_epoch != start_epoch:
@@ -220,11 +246,18 @@ def my_app(_cfg: DictConfig) -> None:
                 logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / _cfg.training.epochs)} '
                              f'-- Completed: {(ith_epoch - start_epoch) / _cfg.training.epochs * 100:.1f}% \n')
 
-                # Format per-keypoint loss as space-separated values
-                loss_per_kp_str = ' '.join([f'{val:.6f}' for val in ave_loss_per_kp.cpu().numpy()])
-                file_output.writelines('%.6f %.6f %.6f %.6f %.4f %s \n' %
-                                       (ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
-                                        model_scheduler.get_last_lr()[0], loss_per_kp_str))
+                # Format per-keypoint loss and RMSE as space-separated values
+                loss_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp.cpu().numpy()])
+                rmse_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp.cpu().numpy()])
+                loss_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp_train.cpu().numpy()])  
+                rmse_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp_train.cpu().numpy()]) 
+
+                file_output.writelines('%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
+                    ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
+                    model_scheduler.get_last_lr()[0],
+                    loss_per_kp_train_str, rmse_per_kp_train_str, 
+                    loss_per_kp_eval_str,  rmse_per_kp_eval_str    
+                ))
 
                 # Log to TensorBoard
                 writer.add_scalar('Loss/train', ave_loss_train, global_step=ith_epoch)
@@ -235,9 +268,12 @@ def my_app(_cfg: DictConfig) -> None:
                 
                 # Log per-keypoint losses and RMSEs
                 for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
-                    writer.add_scalar(f'Loss_per_kp/kp_{kp_idx}', kp_loss, global_step=ith_epoch)
+                    kp_name = dataset_constants.KEYPOINTS[kp_idx] if kp_idx < len(dataset_constants.KEYPOINTS) else f'kp_{kp_idx}'
+                    writer.add_scalar(f'Loss_per_kp/{kp_name}', kp_loss, global_step=ith_epoch)
                 for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
-                    writer.add_scalar(f'RMSE_per_kp/kp_{kp_idx}', kp_rmse, global_step=ith_epoch)
+                    kp_name = dataset_constants.KEYPOINTS[kp_idx] if kp_idx < len(dataset_constants.KEYPOINTS) else f'kp_{kp_idx}'
+                    writer.add_scalar(f'RMSE_per_kp/{kp_name}', kp_rmse, global_step=ith_epoch)
+
 
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
@@ -267,7 +303,7 @@ def my_app(_cfg: DictConfig) -> None:
         value_dict = {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train, 'ave_loss_eval': ave_loss_eval,
                   'ave_rmse_eval': ave_rmse_eval, 'lr': model_scheduler.get_last_lr()[0]}
         save_checkpoint(model, ith_epoch, optimizer, value_dict,
-                        os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')), scheduler=model_scheduler))
+                        os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')), scheduler=model_scheduler)
 
     file_output.close()
 
@@ -282,11 +318,30 @@ def my_app(_cfg: DictConfig) -> None:
     os.makedirs(plots_dir, exist_ok=True)
 
     with plt.style.context('dark_background'):
-        plot_training(df, offset=offset, print_every=print_every)
-        plt.savefig(os.path.join(plots_dir, f'loss_dark.svg'), transparent=True)
-    with plt.style.context('seaborn'):
-        plot_training(df, offset=offset, print_every=print_every)
-        plt.savefig(os.path.join(plots_dir, f'loss.svg'))
+        fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every, 
+                                              plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
+                                              keypoints=dataset_constants.KEYPOINTS)
+        fig_main.savefig(os.path.join(plots_dir, f'loss_dark.svg'), transparent=True)
+        plt.close(fig_main)
+        # Save per-keypoint figures
+        for idx, fig_kp in enumerate(figs_per_kp):
+            kp_name = dataset_constants.KEYPOINTS[idx] if idx < len(dataset_constants.KEYPOINTS) else f'kp_{idx}'
+            fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}_dark.svg'), transparent=True)
+            plt.close(fig_kp)
+    
+    # Handle seaborn style availability across different matplotlib versions
+    style_name = 'seaborn' if 'seaborn' in plt.style.available else 'seaborn-v0_8' if 'seaborn-v0_8' in plt.style.available else 'default'
+    with plt.style.context(style_name):
+        fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every,
+                                              plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
+                                              keypoints=dataset_constants.KEYPOINTS)
+        fig_main.savefig(os.path.join(plots_dir, f'loss.svg'))
+        plt.close(fig_main)
+        # Save per-keypoint figures
+        for idx, fig_kp in enumerate(figs_per_kp):
+            kp_name = dataset_constants.KEYPOINTS[idx] if idx < len(dataset_constants.KEYPOINTS) else f'kp_{idx}'
+            fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}.svg'))
+            plt.close(fig_kp)
 
     ### AUTO TEST TRIGGER
     if _cfg.training.get('auto_test', False):
@@ -294,24 +349,34 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info("Starting automatic evaluation...")
         import subprocess
         
-        script_path = os.path.join(basedir, "test_fillmissing.py")
+        # Use relative path since we're running subprocess with cwd=basedir
+        script_path = os.path.join("DISK", "test_fillmissing.py")
+        
+        # Extract checkpoint directory name (last part of outputdir path)
+        checkpoint_name = os.path.basename(outputdir)
+        # Build the test output directory: results/models/{network_type}/test_{checkpoint_name}
+        test_output_dir = os.path.join("results", "models", _cfg.network.type, "test", f"test_{checkpoint_name}")
         
         # Build the command with Hydra overrides
         cmd = [
             sys.executable,
             script_path,
-            # 1. The most critical override: point it to the model you just trained
+            # 1. Output directory: use the proper format
+            f"hydra.run.dir={test_output_dir}",
+            
+            # 2. Checkpoint path: point it to the model you just trained
             f"evaluate.checkpoints=[{outputdir}]",
             
-            # 2. Dataset & Padding Overrides
+            # 3. Dataset & Padding Overrides
+            f"dataset.name={_cfg.dataset.name}",  # Match the training dataset
             "dataset.stride=30", 
             "feed_data.transforms.add_missing.pad=[1,1]", # Ensures linear interpolation works for comparison
             
-            # 3. Hardware & Batching
+            # 4. Hardware & Batching
             "evaluate.n_cpus=6",
             "evaluate.batch_size=64",
             
-            # 4. Evaluation specific settings
+            # 5. Evaluation specific settings
             "evaluate.original_coordinates=true",
             "evaluate.n_plots=5", 
             
@@ -324,7 +389,8 @@ def my_app(_cfg: DictConfig) -> None:
         
         try:
             # check=True ensures an exception is raised if the test script fails
-            subprocess.run(cmd, check=True)
+            # cwd=basedir ensures the subprocess runs from the project root
+            subprocess.run(cmd, check=True, cwd=basedir)
             logging.info("Automatic evaluation completed successfully.")
         except subprocess.CalledProcessError as e:
             logging.error(f"[ERROR][MAIN_FILLMISSING] Evaluation subprocess failed with exit code {e.returncode}")
