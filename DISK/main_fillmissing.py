@@ -86,28 +86,33 @@ def my_app(_cfg: DictConfig) -> None:
 
     train_loader = DataLoader(train_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
                               num_workers=_cfg.training.n_cpus)
+    val_loader = DataLoader(val_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
+                            num_workers=_cfg.training.n_cpus)
     
-    # val always uses original hole behavior for consistent comparison across runs
-    val_transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
-                                        dataset_constants.SEQ_LENGTH, basedir, outputdir)
-    val_transforms[0].n_distinct_missing = None  # force fallback behavior
+    # override val_loader with fixed holes if requested
+    fixed_val = _cfg.feed_data.transforms.add_missing.get('fixed_val', False)
 
-    _, fixed_val_dataset, _ = load_datasets(dataset_name=_cfg.dataset.name,
-                                            dataset_constants=dataset_constants,
-                                            transform=val_transforms,
-                                            dataset_type='supervised',
-                                            suffix='_w-0-nans',
-                                            root_path=basedir,
-                                            outputdir=outputdir,
-                                            skeleton_file=skeleton_file_path,
-                                            label_type='all',
-                                            verbose=_cfg.feed_data.verbose)
+    if fixed_val:
+        logging.info('Generating fixed val set with default hole generation...')
+        fixed_transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
+                                            dataset_constants.SEQ_LENGTH, basedir, outputdir)
 
-    logging.info('Caching fixed val samples...')
-    fixed_val_cache = [fixed_val_dataset[i] for i in range(len(fixed_val_dataset))]
-    val_loader = DataLoader(fixed_val_cache, batch_size=_cfg.training.batch_size,
-                            shuffle=False, num_workers=0)
-    logging.info('Val set cached with n_distinct_missing=None (original behavior)')
+        fixed_val_dataset, _, _ = load_datasets(dataset_name=_cfg.dataset.name,
+                                                dataset_constants=dataset_constants,
+                                                transform=fixed_transforms,
+                                                dataset_type='supervised',
+                                                suffix='_w-0-nans',
+                                                root_path=basedir,
+                                                outputdir=outputdir,
+                                                skeleton_file=skeleton_file_path,
+                                                label_type='all',
+                                                verbose=_cfg.feed_data.verbose)
+
+        logging.info('Caching fixed val samples...')
+        fixed_val_cache = [fixed_val_dataset[i] for i in range(len(fixed_val_dataset))]
+        val_loader = DataLoader(fixed_val_cache, batch_size=_cfg.training.batch_size,
+                                shuffle=False, num_workers=0)
+        logging.info('Fixed val set cached with default hole generation')
 
     """ MODEL INITIALIZATION """
     logging.info('Initializing prediction model...')
@@ -161,7 +166,7 @@ def my_app(_cfg: DictConfig) -> None:
                                   f'Given: {_cfg.training.loss.type}')
 
     start = time.time()
-    lambda1 = lambda ith_epoch: _cfg.training.model_scheduler.rate ** (ith_epoch / _cfg.training.model_scheduler.steps_epoch)
+    lambda1 = lambda ith_epoch: _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
     if _cfg.training.model_scheduler.type == 'lambdalr':
         model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
     elif _cfg.training.model_scheduler.type == 'transformer':
@@ -268,12 +273,9 @@ def my_app(_cfg: DictConfig) -> None:
                 
                 # Log per-keypoint losses and RMSEs
                 for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
-                    kp_name = dataset_constants.KEYPOINTS[kp_idx] if kp_idx < len(dataset_constants.KEYPOINTS) else f'kp_{kp_idx}'
-                    writer.add_scalar(f'Loss_per_kp/{kp_name}', kp_loss, global_step=ith_epoch)
+                    writer.add_scalar(f'Loss_per_kp/kp_{kp_idx}', kp_loss, global_step=ith_epoch)
                 for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
-                    kp_name = dataset_constants.KEYPOINTS[kp_idx] if kp_idx < len(dataset_constants.KEYPOINTS) else f'kp_{kp_idx}'
-                    writer.add_scalar(f'RMSE_per_kp/{kp_name}', kp_rmse, global_step=ith_epoch)
-
+                    writer.add_scalar(f'RMSE_per_kp/kp_{kp_idx}', kp_rmse, global_step=ith_epoch)
 
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
@@ -373,7 +375,7 @@ def my_app(_cfg: DictConfig) -> None:
             "feed_data.transforms.add_missing.pad=[1,1]", # Ensures linear interpolation works for comparison
             
             # 4. Hardware & Batching
-            "evaluate.n_cpus=6",
+            "evaluate.n_cpus=8",
             "evaluate.batch_size=64",
             
             # 5. Evaluation specific settings

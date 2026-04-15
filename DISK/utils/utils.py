@@ -358,7 +358,8 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
                           plot_per_keypoint=False, keypoints=None, print_every=1, suffix=''):
     """
     Compare training metrics (loss and RMSE) across multiple models.
-    Creates 1 main figure with 2 subplots (Loss, RMSE), each showing all models.
+    When multiple models: creates separate plots for each metric, all showing all models.
+    When single model: creates training plots with metric data (labels adjusted to not say "comparison").
     Optionally creates per-keypoint comparison figures.
     
     Parameters:
@@ -368,11 +369,11 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
     model_names : list, optional
         Names of models for legend. If None, extracted from checkpoint paths.
     outputdir : str
-        Directory to save comparison plots
+        Directory to save plots
     offset : int
         Skip first N epochs in plot
     plot_per_keypoint : bool, default False
-        If True, create per-keypoint comparison plots
+        If True, create per-keypoint plots
     keypoints : list, optional
         Keypoint names for per-keypoint plots. If None, auto-labeled as "Keypoint 0", etc.
     print_every : int, default 1
@@ -382,6 +383,9 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
     """
     logging.info(f"compare_model_training called with {len(checkpoint_paths)} checkpoints, outputdir={outputdir}, suffix={suffix}")
     COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b']
+    
+    # Check if we're comparing multiple models or just displaying a single model
+    is_comparison = len(checkpoint_paths) > 1
     
     # Extract model names from paths if not provided
     if model_names is None:
@@ -470,7 +474,8 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
         # Save plot
         if outputdir:
             filename = title.lower().replace(' ', '_')
-            svg_path = os.path.join(outputdir, f'comparison_{filename}{suffix}.svg')
+            prefix = 'comparison_' if is_comparison else ''
+            svg_path = os.path.join(outputdir, f'{prefix}{filename}{suffix}.svg')
             if suffix == '_dark':
                 fig.savefig(svg_path, transparent=True)
             else:
@@ -532,7 +537,8 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
                 # Save plot
                 if outputdir:
                     filename = metric_title.lower().replace(' ', '_')
-                    svg_path = os.path.join(outputdir, f'comparison_per_kp_{kp_name}_{filename}{suffix}.svg')
+                    prefix = 'comparison_' if is_comparison else ''
+                    svg_path = os.path.join(outputdir, f'{prefix}per_kp_{kp_name}_{filename}{suffix}.svg')
                     if suffix == '_dark':
                         fig.savefig(svg_path, transparent=True)
                     else:

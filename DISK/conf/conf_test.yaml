@@ -10,7 +10,8 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
+    dir: results/models/hierarchical_disk/test/test_hierarchical_disk_3_INH_FL2_60_stride30_1000_epochs_manual
+    #results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
   job:
     chdir: True
 
@@ -33,13 +34,13 @@ feed_data:
         # to compare with linear interpolation it should be put to (1, 1) because linear interpolation requires at
         # least 2 anchor point on both sides of the gap
         - 1
-        - 1
+        - 0
       files:
         # TOCHANGE: proba missing files
         # order matters: first proba_missing, then proba_missing_length
         # the 3rd is optional and can precise how many simultaneous missing keypoints
-       - ${dataset.name}/proba_missing.csv
-       - ${dataset.name}/proba_missing_length.csv
+       - ${dataset.name}/proba_missing_set_keypoints.csv
+       - ${dataset.name}/proba_missing_length_set_keypoints.csv
     viewinvariant: true
     normalize: false
     normalizecube: true
@@ -48,7 +49,7 @@ feed_data:
 
 evaluate:
   # TOCHANGE n_cpus, to quicken the data loading is several cpus available, if not, then put 0
-  n_cpus: 8
+  n_cpus: 6
   # batch_size can be changed: a higher batch size will speed up the script while using more memory
   # in the case of a memory error, lower the batch_size
   batch_size: 64
@@ -57,7 +58,7 @@ evaluate:
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
     #- /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH_FL2_60_stride30_10_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH_FL2_60_stride30_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH_FL2_60_stride30_1000_epochs
   n_plots: 0
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
@@ -73,3 +74,4 @@ evaluate:
   merge: false
   merge_sets_file: ''
   n_repeat: 0
+
