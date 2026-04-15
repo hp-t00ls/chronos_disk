@@ -20,7 +20,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets
 dataset:
-  name: INH_FL2_60_stride30
+  name: inter_INH_FL2_60_stride30_300Hz_to_60Hz
   # path from datasets folder, can be left blank if not using st_gcn as network
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
