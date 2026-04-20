@@ -1,0 +1,217 @@
+[2026-04-17 16:26:58,513][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-17 16:26:58,513][root][INFO] - [OUTPUT DIR] /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz
+[2026-04-17 16:26:58,513][root][INFO] - {'dataset': {'name': 'INH_FL2_60_stride30_300Hz_to_60Hz', 'stride': 30, 'skeleton_file': None}, 'feed_data': {'mask': True, 'transforms': {'add_missing': {'pad': [1, 0], 'indep_keypoints': False, 'files': ['${dataset.name}/proba_missing_set_keypoints.csv', '${dataset.name}/proba_missing_length_set_keypoints.csv']}, 'viewinvariant': True, 'normalize': False, 'normalizecube': True, 'swap': 0}, 'verbose': 0}, 'evaluate': {'n_cpus': 6, 'batch_size': 64, 'checkpoints': ['/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs'], 'n_plots': 0, 'threshold_pck': 0.01, 'azim': 60, 'size': 2.5, 'only_holes': True, 'original_coordinates': False, 'suffix': '', 'name_items': [['network', 'type'], ['training', 'mu_sigma']], 'merge': False, 'merge_sets_file': '', 'n_repeat': 1}}
+[2026-04-17 16:26:58,523][root][INFO] - Device: cuda
+[2026-04-17 16:26:58,526][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:26:58,526][root][INFO] - Number of compared models: 1
+[2026-04-17 16:26:58,526][root][INFO] - Device: cuda
+[2026-04-17 16:26:58,526][root][INFO] - Loading prediction model...
+[2026-04-17 16:26:58,648][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:26:58,688][root][INFO] - Loading with epoch = 785
+[2026-04-17 16:26:58,688][root][INFO] - Loading with ave_loss_train = 5.218230283621586
+[2026-04-17 16:26:58,688][root][INFO] - Loading with ave_rmse_train = 0.042756748696168266
+[2026-04-17 16:26:58,688][root][INFO] - Loading with ave_loss_eval = 6.185060818990071
+[2026-04-17 16:26:58,688][root][INFO] - Loading with ave_rmse_eval = 0.050841846192876496
+[2026-04-17 16:26:58,688][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:26:58,688][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:26:58,692][__main__][INFO] - Loading datasets...
+[2026-04-17 16:26:59,005][root][INFO] - Starting evaluation...
+[2026-04-17 16:27:00,256][root][INFO] - Finished with iterating the dataset
+[2026-04-17 16:27:00,258][root][INFO] - n lines in result df: 679
+[2026-04-17 16:27:00,262][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01  ...     MPJPE
+method_param                                                  ...          
+type-hierarchical_disk_mu_sigma-False_hierarchi...   0.74732  ...  0.050862
+
+[1 rows x 3 columns]
+[2026-04-17 16:27:02,776][root][INFO] - 
+Model Ranking (by ['/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs']):
+                                                                                                   model  PCK@0.01  RMSE  MPJPE  param_count  Params_W0  Params_W1
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs     0.747  0.06  0.051            0        NaN        NaN
+[2026-04-17 16:27:02,776][root][INFO] - Creating training comparison plots...
+[2026-04-17 16:27:02,777][root][INFO] - compare_model_training called with 1 checkpoints, outputdir=/home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots, suffix=_dark
+[2026-04-17 16:27:02,777][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs/training_losses.txt
+[2026-04-17 16:27:02,777][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs: (200, 46)
+[2026-04-17 16:27:02,778][root][INFO] - Loaded data for 1 models: ['type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs']
+[2026-04-17 16:27:02,778][root][INFO] - Creating plot: Training Loss
+[2026-04-17 16:27:02,926][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/training_loss_dark.svg
+[2026-04-17 16:27:02,926][root][INFO] - Creating plot: Validation Loss
+[2026-04-17 16:27:02,980][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/validation_loss_dark.svg
+[2026-04-17 16:27:02,981][root][INFO] - Creating plot: Training RMSE
+[2026-04-17 16:27:03,034][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/training_rmse_dark.svg
+[2026-04-17 16:27:03,034][root][INFO] - Creating plot: Validation RMSE
+[2026-04-17 16:27:03,092][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/validation_rmse_dark.svg
+[2026-04-17 16:27:03,092][root][INFO] - Creating per-keypoint plot: Training Loss — left_ankle
+[2026-04-17 16:27:03,149][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_training_loss_dark.svg
+[2026-04-17 16:27:03,149][root][INFO] - Creating per-keypoint plot: Validation Loss — left_ankle
+[2026-04-17 16:27:03,206][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_validation_loss_dark.svg
+[2026-04-17 16:27:03,207][root][INFO] - Creating per-keypoint plot: Training RMSE — left_ankle
+[2026-04-17 16:27:03,261][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_training_rmse_dark.svg
+[2026-04-17 16:27:03,261][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_ankle
+[2026-04-17 16:27:03,319][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_validation_rmse_dark.svg
+[2026-04-17 16:27:03,319][root][INFO] - Creating per-keypoint plot: Training Loss — left_back
+[2026-04-17 16:27:03,373][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_training_loss_dark.svg
+[2026-04-17 16:27:03,373][root][INFO] - Creating per-keypoint plot: Validation Loss — left_back
+[2026-04-17 16:27:03,425][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_validation_loss_dark.svg
+[2026-04-17 16:27:03,425][root][INFO] - Creating per-keypoint plot: Training RMSE — left_back
+[2026-04-17 16:27:03,483][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_training_rmse_dark.svg
+[2026-04-17 16:27:03,483][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_back
+[2026-04-17 16:27:03,540][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_validation_rmse_dark.svg
+[2026-04-17 16:27:03,540][root][INFO] - Creating per-keypoint plot: Training Loss — left_coord
+[2026-04-17 16:27:03,597][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_training_loss_dark.svg
+[2026-04-17 16:27:03,597][root][INFO] - Creating per-keypoint plot: Validation Loss — left_coord
+[2026-04-17 16:27:03,656][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_validation_loss_dark.svg
+[2026-04-17 16:27:03,656][root][INFO] - Creating per-keypoint plot: Training RMSE — left_coord
+[2026-04-17 16:27:03,713][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_training_rmse_dark.svg
+[2026-04-17 16:27:03,713][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_coord
+[2026-04-17 16:27:03,861][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_validation_rmse_dark.svg
+[2026-04-17 16:27:03,861][root][INFO] - Creating per-keypoint plot: Training Loss — left_hip
+[2026-04-17 16:27:03,914][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_training_loss_dark.svg
+[2026-04-17 16:27:03,914][root][INFO] - Creating per-keypoint plot: Validation Loss — left_hip
+[2026-04-17 16:27:03,967][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_validation_loss_dark.svg
+[2026-04-17 16:27:03,967][root][INFO] - Creating per-keypoint plot: Training RMSE — left_hip
+[2026-04-17 16:27:04,024][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_training_rmse_dark.svg
+[2026-04-17 16:27:04,024][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_hip
+[2026-04-17 16:27:04,079][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_validation_rmse_dark.svg
+[2026-04-17 16:27:04,079][root][INFO] - Creating per-keypoint plot: Training Loss — left_knee
+[2026-04-17 16:27:04,138][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_training_loss_dark.svg
+[2026-04-17 16:27:04,138][root][INFO] - Creating per-keypoint plot: Validation Loss — left_knee
+[2026-04-17 16:27:04,192][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_validation_loss_dark.svg
+[2026-04-17 16:27:04,193][root][INFO] - Creating per-keypoint plot: Training RMSE — left_knee
+[2026-04-17 16:27:04,248][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_training_rmse_dark.svg
+[2026-04-17 16:27:04,248][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_knee
+[2026-04-17 16:27:04,303][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_validation_rmse_dark.svg
+[2026-04-17 16:27:04,303][root][INFO] - Creating per-keypoint plot: Training Loss — right_ankle
+[2026-04-17 16:27:04,359][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_training_loss_dark.svg
+[2026-04-17 16:27:04,359][root][INFO] - Creating per-keypoint plot: Validation Loss — right_ankle
+[2026-04-17 16:27:04,415][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_validation_loss_dark.svg
+[2026-04-17 16:27:04,416][root][INFO] - Creating per-keypoint plot: Training RMSE — right_ankle
+[2026-04-17 16:27:04,475][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_training_rmse_dark.svg
+[2026-04-17 16:27:04,475][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_ankle
+[2026-04-17 16:27:04,529][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_validation_rmse_dark.svg
+[2026-04-17 16:27:04,529][root][INFO] - Creating per-keypoint plot: Training Loss — right_back
+[2026-04-17 16:27:04,583][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_training_loss_dark.svg
+[2026-04-17 16:27:04,583][root][INFO] - Creating per-keypoint plot: Validation Loss — right_back
+[2026-04-17 16:27:04,637][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_validation_loss_dark.svg
+[2026-04-17 16:27:04,637][root][INFO] - Creating per-keypoint plot: Training RMSE — right_back
+[2026-04-17 16:27:04,694][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_training_rmse_dark.svg
+[2026-04-17 16:27:04,694][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_back
+[2026-04-17 16:27:04,750][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_validation_rmse_dark.svg
+[2026-04-17 16:27:04,750][root][INFO] - Creating per-keypoint plot: Training Loss — right_coord
+[2026-04-17 16:27:04,809][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_training_loss_dark.svg
+[2026-04-17 16:27:04,809][root][INFO] - Creating per-keypoint plot: Validation Loss — right_coord
+[2026-04-17 16:27:04,976][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_validation_loss_dark.svg
+[2026-04-17 16:27:04,976][root][INFO] - Creating per-keypoint plot: Training RMSE — right_coord
+[2026-04-17 16:27:05,032][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_training_rmse_dark.svg
+[2026-04-17 16:27:05,033][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_coord
+[2026-04-17 16:27:05,090][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_validation_rmse_dark.svg
+[2026-04-17 16:27:05,090][root][INFO] - Creating per-keypoint plot: Training Loss — right_hip
+[2026-04-17 16:27:05,149][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_training_loss_dark.svg
+[2026-04-17 16:27:05,149][root][INFO] - Creating per-keypoint plot: Validation Loss — right_hip
+[2026-04-17 16:27:05,207][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_validation_loss_dark.svg
+[2026-04-17 16:27:05,207][root][INFO] - Creating per-keypoint plot: Training RMSE — right_hip
+[2026-04-17 16:27:05,263][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_training_rmse_dark.svg
+[2026-04-17 16:27:05,263][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_hip
+[2026-04-17 16:27:05,321][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_validation_rmse_dark.svg
+[2026-04-17 16:27:05,321][root][INFO] - Creating per-keypoint plot: Training Loss — right_knee
+[2026-04-17 16:27:05,379][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_training_loss_dark.svg
+[2026-04-17 16:27:05,379][root][INFO] - Creating per-keypoint plot: Validation Loss — right_knee
+[2026-04-17 16:27:05,438][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_validation_loss_dark.svg
+[2026-04-17 16:27:05,438][root][INFO] - Creating per-keypoint plot: Training RMSE — right_knee
+[2026-04-17 16:27:05,493][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_training_rmse_dark.svg
+[2026-04-17 16:27:05,493][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_knee
+[2026-04-17 16:27:05,550][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_validation_rmse_dark.svg
+[2026-04-17 16:27:05,550][root][INFO] - compare_model_training completed: created 44 plots in /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots
+[2026-04-17 16:27:05,550][root][INFO] - compare_model_training called with 1 checkpoints, outputdir=/home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots, suffix=
+[2026-04-17 16:27:05,550][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs/training_losses.txt
+[2026-04-17 16:27:05,551][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs: (200, 46)
+[2026-04-17 16:27:05,551][root][INFO] - Loaded data for 1 models: ['type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs']
+[2026-04-17 16:27:05,551][root][INFO] - Creating plot: Training Loss
+[2026-04-17 16:27:05,605][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/training_loss.svg
+[2026-04-17 16:27:05,605][root][INFO] - Creating plot: Validation Loss
+[2026-04-17 16:27:05,657][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/validation_loss.svg
+[2026-04-17 16:27:05,657][root][INFO] - Creating plot: Training RMSE
+[2026-04-17 16:27:05,708][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/training_rmse.svg
+[2026-04-17 16:27:05,708][root][INFO] - Creating plot: Validation RMSE
+[2026-04-17 16:27:05,765][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/validation_rmse.svg
+[2026-04-17 16:27:05,765][root][INFO] - Creating per-keypoint plot: Training Loss — left_ankle
+[2026-04-17 16:27:05,819][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_training_loss.svg
+[2026-04-17 16:27:05,819][root][INFO] - Creating per-keypoint plot: Validation Loss — left_ankle
+[2026-04-17 16:27:05,874][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_validation_loss.svg
+[2026-04-17 16:27:05,874][root][INFO] - Creating per-keypoint plot: Training RMSE — left_ankle
+[2026-04-17 16:27:05,926][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_training_rmse.svg
+[2026-04-17 16:27:05,926][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_ankle
+[2026-04-17 16:27:05,981][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_ankle_validation_rmse.svg
+[2026-04-17 16:27:05,981][root][INFO] - Creating per-keypoint plot: Training Loss — left_back
+[2026-04-17 16:27:06,032][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_training_loss.svg
+[2026-04-17 16:27:06,032][root][INFO] - Creating per-keypoint plot: Validation Loss — left_back
+[2026-04-17 16:27:06,083][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_validation_loss.svg
+[2026-04-17 16:27:06,083][root][INFO] - Creating per-keypoint plot: Training RMSE — left_back
+[2026-04-17 16:27:06,322][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_training_rmse.svg
+[2026-04-17 16:27:06,322][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_back
+[2026-04-17 16:27:06,376][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_back_validation_rmse.svg
+[2026-04-17 16:27:06,376][root][INFO] - Creating per-keypoint plot: Training Loss — left_coord
+[2026-04-17 16:27:06,431][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_training_loss.svg
+[2026-04-17 16:27:06,431][root][INFO] - Creating per-keypoint plot: Validation Loss — left_coord
+[2026-04-17 16:27:06,486][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_validation_loss.svg
+[2026-04-17 16:27:06,486][root][INFO] - Creating per-keypoint plot: Training RMSE — left_coord
+[2026-04-17 16:27:06,540][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_training_rmse.svg
+[2026-04-17 16:27:06,540][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_coord
+[2026-04-17 16:27:06,590][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_coord_validation_rmse.svg
+[2026-04-17 16:27:06,590][root][INFO] - Creating per-keypoint plot: Training Loss — left_hip
+[2026-04-17 16:27:06,642][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_training_loss.svg
+[2026-04-17 16:27:06,642][root][INFO] - Creating per-keypoint plot: Validation Loss — left_hip
+[2026-04-17 16:27:06,691][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_validation_loss.svg
+[2026-04-17 16:27:06,691][root][INFO] - Creating per-keypoint plot: Training RMSE — left_hip
+[2026-04-17 16:27:06,745][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_training_rmse.svg
+[2026-04-17 16:27:06,745][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_hip
+[2026-04-17 16:27:06,796][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_hip_validation_rmse.svg
+[2026-04-17 16:27:06,796][root][INFO] - Creating per-keypoint plot: Training Loss — left_knee
+[2026-04-17 16:27:06,851][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_training_loss.svg
+[2026-04-17 16:27:06,851][root][INFO] - Creating per-keypoint plot: Validation Loss — left_knee
+[2026-04-17 16:27:06,902][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_validation_loss.svg
+[2026-04-17 16:27:06,902][root][INFO] - Creating per-keypoint plot: Training RMSE — left_knee
+[2026-04-17 16:27:06,956][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_training_rmse.svg
+[2026-04-17 16:27:06,957][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_knee
+[2026-04-17 16:27:07,006][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_left_knee_validation_rmse.svg
+[2026-04-17 16:27:07,006][root][INFO] - Creating per-keypoint plot: Training Loss — right_ankle
+[2026-04-17 16:27:07,058][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_training_loss.svg
+[2026-04-17 16:27:07,058][root][INFO] - Creating per-keypoint plot: Validation Loss — right_ankle
+[2026-04-17 16:27:07,110][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_validation_loss.svg
+[2026-04-17 16:27:07,110][root][INFO] - Creating per-keypoint plot: Training RMSE — right_ankle
+[2026-04-17 16:27:07,166][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_training_rmse.svg
+[2026-04-17 16:27:07,166][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_ankle
+[2026-04-17 16:27:07,217][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_ankle_validation_rmse.svg
+[2026-04-17 16:27:07,217][root][INFO] - Creating per-keypoint plot: Training Loss — right_back
+[2026-04-17 16:27:07,376][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_training_loss.svg
+[2026-04-17 16:27:07,376][root][INFO] - Creating per-keypoint plot: Validation Loss — right_back
+[2026-04-17 16:27:07,426][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_validation_loss.svg
+[2026-04-17 16:27:07,426][root][INFO] - Creating per-keypoint plot: Training RMSE — right_back
+[2026-04-17 16:27:07,480][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_training_rmse.svg
+[2026-04-17 16:27:07,480][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_back
+[2026-04-17 16:27:07,534][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_back_validation_rmse.svg
+[2026-04-17 16:27:07,534][root][INFO] - Creating per-keypoint plot: Training Loss — right_coord
+[2026-04-17 16:27:07,589][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_training_loss.svg
+[2026-04-17 16:27:07,589][root][INFO] - Creating per-keypoint plot: Validation Loss — right_coord
+[2026-04-17 16:27:07,639][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_validation_loss.svg
+[2026-04-17 16:27:07,639][root][INFO] - Creating per-keypoint plot: Training RMSE — right_coord
+[2026-04-17 16:27:07,694][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_training_rmse.svg
+[2026-04-17 16:27:07,694][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_coord
+[2026-04-17 16:27:07,748][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_coord_validation_rmse.svg
+[2026-04-17 16:27:07,748][root][INFO] - Creating per-keypoint plot: Training Loss — right_hip
+[2026-04-17 16:27:07,804][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_training_loss.svg
+[2026-04-17 16:27:07,804][root][INFO] - Creating per-keypoint plot: Validation Loss — right_hip
+[2026-04-17 16:27:07,859][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_validation_loss.svg
+[2026-04-17 16:27:07,859][root][INFO] - Creating per-keypoint plot: Training RMSE — right_hip
+[2026-04-17 16:27:07,912][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_training_rmse.svg
+[2026-04-17 16:27:07,912][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_hip
+[2026-04-17 16:27:07,966][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_hip_validation_rmse.svg
+[2026-04-17 16:27:07,966][root][INFO] - Creating per-keypoint plot: Training Loss — right_knee
+[2026-04-17 16:27:08,022][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_training_loss.svg
+[2026-04-17 16:27:08,022][root][INFO] - Creating per-keypoint plot: Validation Loss — right_knee
+[2026-04-17 16:27:08,077][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_validation_loss.svg
+[2026-04-17 16:27:08,077][root][INFO] - Creating per-keypoint plot: Training RMSE — right_knee
+[2026-04-17 16:27:08,130][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_training_rmse.svg
+[2026-04-17 16:27:08,130][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_knee
+[2026-04-17 16:27:08,183][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots/per_kp_right_knee_validation_rmse.svg
+[2026-04-17 16:27:08,183][root][INFO] - compare_model_training completed: created 44 plots in /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-26-58_INH_FL2_60_stride30_300Hz_to_60Hz/plots

@@ -581,11 +581,11 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
     if ascending is None:
         ascending = (metric != 'PCK@0.01')  # PCK: higher is better (sort desc), RMSE/MPJPE: lower is better (sort asc)
     
-    # Group by method and aggregate ALL three metrics
+    # Group by method_param (full model name with checkpoint IDs) instead of method (just network type)
     ranking_data = []
     
-    for model_name in mean_metrics_df['method'].unique():
-        subset = mean_metrics_df[mean_metrics_df['method'] == model_name]
+    for model_name in mean_metrics_df['method_param'].unique():
+        subset = mean_metrics_df[mean_metrics_df['method_param'] == model_name]
         
         # Get mean values for all three metrics
         pck_val = subset['PCK@0.01'].mean()
@@ -630,8 +630,8 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
                 all_kp_metrics = []
                 for metrics_file in total_metrics_files:
                     df_total = pd.read_csv(metrics_file)
-                    # Group by method and keypoint
-                    kp_metrics = df_total.groupby(['method', 'keypoint'])[metric_col].mean().reset_index()
+                    # Group by method_param (not method) to keep individual checkpoint IDs
+                    kp_metrics = df_total.groupby(['method_param', 'keypoint'])[metric_col].mean().reset_index()
                     all_kp_metrics.append(kp_metrics)
                 
                 if all_kp_metrics:
@@ -639,21 +639,21 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
                     df_all_kp = pd.concat(all_kp_metrics)
                     # Filter out 'all' keypoint (it's redundant with main metric)
                     df_all_kp = df_all_kp[df_all_kp['keypoint'] != 'all']
-                    df_kp_avg = df_all_kp.groupby(['method', 'keypoint'])[metric_col].mean().reset_index()
+                    df_kp_avg = df_all_kp.groupby(['method_param', 'keypoint'])[metric_col].mean().reset_index()
                     
                     # Pivot so each keypoint is a column
-                    df_kp_pivot = df_kp_avg.pivot(index='method', columns='keypoint', values=metric_col)
+                    df_kp_pivot = df_kp_avg.pivot(index='method_param', columns='keypoint', values=metric_col)
                     df_kp_pivot = df_kp_pivot.reset_index()
                     
                     # Rename columns to include metric name
-                    kp_columns = [col for col in df_kp_pivot.columns if col != 'method']
+                    kp_columns = [col for col in df_kp_pivot.columns if col != 'method_param']
                     df_kp_pivot = df_kp_pivot.rename(columns={kp: f'{kp}_{metric_col}' for kp in kp_columns})
                     
-                    # Merge with ranking
-                    df_ranking = df_ranking.merge(df_kp_pivot, left_on='model', right_on='method', how='left')
-                    # Drop duplicate method column
-                    if 'method' in df_ranking.columns:
-                        df_ranking = df_ranking.drop('method', axis=1)
+                    # Merge with ranking on model/method_param
+                    df_ranking = df_ranking.merge(df_kp_pivot, left_on='model', right_on='method_param', how='left')
+                    # Drop duplicate method_param column
+                    if 'method_param' in df_ranking.columns:
+                        df_ranking = df_ranking.drop('method_param', axis=1)
     
     # Sort by chosen metric
     df_ranking = df_ranking.sort_values(metric, ascending=ascending).reset_index(drop=True)

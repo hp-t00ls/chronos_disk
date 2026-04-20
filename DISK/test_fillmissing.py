@@ -3,6 +3,7 @@ from glob import glob
 from pathlib import Path
 import logging
 import json
+import re
 
 import tqdm
 from scipy.stats import pearsonr
@@ -106,8 +107,12 @@ def evaluate(_cfg: DictConfig) -> None:
                 full_name = f'{name_item[-1]}-{val}'
             else:
                 full_name += f'_{name_item[-1]}-{val}'
-        if not _cfg.evaluate.merge:
-            full_name += f'_{imodel}'
+        
+        # Extract checkpoint identifier from directory name
+        checkpoint_dir = os.path.dirname(paths_to_models[imodel])
+        checkpoint_id = os.path.basename(checkpoint_dir)
+        full_name += f'_{checkpoint_id}'
+        
         model_name.append(full_name)
         logging.info(f'Network {full_name} constructed')
 
@@ -460,22 +465,78 @@ def evaluate(_cfg: DictConfig) -> None:
 
         plt.close('all')
 
+        def get_short_label(name):
+            """Extract short model name from method_param"""
+            if 'linear_interp' in name:
+                return 'linear_interp'
+            for model_type in ['hierarchical_disk', 'transformer']:
+                idx = name.rfind(model_type)
+                if idx != -1:
+                    remainder = name[idx:]
+                    dataset_match = re.search(r'_([A-Z][A-Z0-9]*)_', remainder)
+                    if dataset_match:
+                        return remainder[:dataset_match.start()]
+                    else:
+                        return remainder
+            return name
+
         def barplot_RMSE_keypoint():
-            mask = (total_rmse['keypoint'] != 'all')
-            if len(_cfg.evaluate.merge_sets_file) > 0:
-                with open(os.path.join(basedir, _cfg.evaluate.merge_sets_file)) as f:
-                    sets2merge = json.load(f)
-                for v in total_rmse.loc[mask, 'keypoint'].unique():
-                    vv = ''.join([str(dataset_constants.KEYPOINTS.index(xx)) for xx in v.split(' ')])
-                    if not vv in sets2merge:
-                        sets2merge[vv] = vv
-                total_rmse.loc[total_rmse['keypoint'] != 'all', 'sets'] = total_rmse.loc[total_rmse['keypoint'] != 'all', 'keypoint']\
-                    .apply(lambda x: sets2merge[''.join([str(dataset_constants.KEYPOINTS.index(xx)) for xx in x.split(' ')])])
-                sns.catplot(data=total_rmse.loc[mask, :], kind='bar', y='sets',
-                            hue='method_param', x=metric, orient='h')
-            else:
-                sns.catplot(data=total_rmse.loc[mask, :], kind='bar', x='keypoint',
-                            hue='method_param', y=metric)
+            # Aggregate per-sample metrics - same as stored metrics in model_ranking.tsv
+            mask = (total_rmse['keypoint'] == 'all')
+            agg_data = total_rmse.loc[mask, :].groupby('method_param')[[metric]].mean().reset_index()
+            
+            # Add short labels
+            agg_data['short_label'] = agg_data['method_param'].apply(get_short_label)
+            
+            # Sort: linear_interp first, then transformer, then others alphabetically
+            def sort_key(label):
+                if label == 'linear_interp':
+                    return ('0', '')
+                elif 'transformer' in label.lower():
+                    return ('1', '')
+                else:
+                    return ('2', label)
+            
+            agg_data['sort_order'] = agg_data['short_label'].apply(sort_key)
+            agg_data = agg_data.sort_values('sort_order').drop('sort_order', axis=1)
+            
+            # Create consistent color palette
+            unique_labels = agg_data['short_label'].unique()
+            colors = []
+            label_to_color = {}
+            for label in unique_labels:
+                if 'linear_interp' in label:
+                    colors.append('#808080')  # Grey for linear interpolation
+                    label_to_color[label] = '#808080'
+                else:
+                    colors.append(None)  # Let seaborn assign from Set2
+            
+            # Get Set2 palette and replace None values
+            set2_palette = sns.color_palette('Set2', n_colors=len(colors))
+            final_colors = []
+            set2_idx = 0
+            for i, color in enumerate(colors):
+                if color is None:
+                    final_colors.append(set2_palette[set2_idx])
+                    label_to_color[unique_labels[i]] = set2_palette[set2_idx]
+                    set2_idx += 1
+                else:
+                    final_colors.append(color)
+            
+            fig, ax = plt.subplots(figsize=(10, 6))
+            sns.barplot(data=agg_data, x='short_label', y=metric, ax=ax, palette=final_colors)
+            ax.set_title(f'{metric} - Overall Comparison across All Keypoints', fontsize=14)
+            ax.set_ylabel(metric, fontsize=12)
+            ax.set_xlabel(_cfg.dataset.name, fontsize=12)
+            ax.set_xticklabels([])  # Hide x-axis labels
+            
+            # Add legend with color mapping
+            from matplotlib.patches import Patch
+            legend_elements = [Patch(facecolor=label_to_color[label], label=label) 
+                             for label in unique_labels]
+            ax.legend(handles=legend_elements, loc='best', fontsize=9, title='Models', title_fontsize=10,
+                     frameon=True, framealpha=0.6)
+            
             plt.tight_layout()
 
         for metric in [pck_name, 'RMSE', 'MPJPE']:
@@ -483,6 +544,8 @@ def evaluate(_cfg: DictConfig) -> None:
                       title=f'barplot_comparison_{metric}{suffix}', only_png=False,
                       outputdir=plots_dir)
             plt.close('all')
+
+        thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
 
         def lineplot_length():
             mask = (total_rmse['keypoint'] != 'all')
@@ -496,7 +559,6 @@ def evaluate(_cfg: DictConfig) -> None:
                   title=f'comparison_length_hole_kp_vs_{metric}{suffix}', only_png=False,
                   outputdir=plots_dir)
         plt.close('all')
-
 
         def lineplot_all_length():
             mask = (total_rmse['keypoint'] != 'all')
@@ -513,10 +575,8 @@ def evaluate(_cfg: DictConfig) -> None:
 
         total_rmse.to_csv(os.path.join(outputdir, f'total_metrics{suffix}.csv'), index=False)
 
-        thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
-        for i_model in range(n_models):
-            if uncertainty_estimates[i_model] is not None:
-                # pivot_df only for one method
+        if np.any([unc is not None for unc in uncertainty_estimates]):
+            for i_model in range(n_models):
                 mask = (total_rmse['keypoint'] == 'all') * (total_rmse['method_param'] == model_name[i_model])
                 pcoeff, ppval = pearsonr(total_rmse.loc[mask, 'RMSE'].values, total_rmse.loc[mask, 'mean_uncertainty'])
                 logging.info(f'Model {model_name[i_model]}: PEARSONR COEFF w RMSE {pcoeff}, PVAL {ppval}')
@@ -582,22 +642,113 @@ def evaluate(_cfg: DictConfig) -> None:
                           outputdir=plots_dir)
                 plt.close('all')
 
+    """ PARAMETER STACKING PLOT (outside repeat loop - fixed parameters) """
+    def barplot_parameter_stacking():
+        """Plot model parameters: stacked bars for hierarchical_disk (W0+W1), single bars for others side-by-side"""
+        param_data = []
+        
+        # Collect parameters from each checkpoint
+        for i_model, checkpoint_dir in enumerate([os.path.dirname(p) for p in paths_to_models]):
+            params_file = os.path.join(checkpoint_dir, 'model_params.json')
+            
+            if not os.path.exists(params_file):
+                logging.warning(f'No model_params.json found for {checkpoint_dir}')
+                continue
+            
+            with open(params_file, 'r') as f:
+                params = json.load(f)
+            
+            model_type = model_configs[i_model].network.type
+            short_label = get_short_label(model_name[i_model])
+            is_hierarchical = model_type == 'hierarchical_disk'
+            
+            if is_hierarchical:
+                # For hierarchical_disk, we have W0 and W1 parameters
+                w0_params = params.get('Params_W0', 0)
+                w1_params = params.get('Params_W1', 0)
+                param_data.append({'model': short_label, 'W0': w0_params, 'W1': w1_params, 'Total': w0_params + w1_params, 'is_hierarchical': True})
+            else:
+                # For other models, just total parameters
+                total_params = params.get('Params_Total', 0)
+                param_data.append({'model': short_label, 'W0': 0, 'W1': total_params, 'Total': total_params, 'is_hierarchical': False})
+        
+        if not param_data:
+            logging.warning('No parameter data collected')
+            return
+        
+        param_df = pd.DataFrame(param_data)
+        
+        # Sort using same sort_key as RMSE plots
+        def sort_key(label):
+            if label == 'linear_interp':
+                return ('0', '')
+            elif label == 'transformer':
+                return ('1', '')
+            else:
+                return ('2', label)
+        
+        sorted_labels = sorted(param_df['model'].unique(), key=sort_key)
+        param_df['model'] = pd.Categorical(param_df['model'], categories=sorted_labels, ordered=True)
+        param_df = param_df.sort_values('model')
+        
+        fig, ax = plt.subplots(figsize=(12, 6))
+        
+        # Define 3 fixed colors: W0, W1, and other parameters
+        color_w0 = '#1f77b4'      # Blue for W0
+        color_w1 = '#ff7f0e'      # Orange for W1
+        color_other = '#2ca02c'   # Green for non-hierarchical models
+        
+        x_pos = np.arange(len(param_df))
+        w0_values = param_df['W0'].values
+        w1_values = param_df['W1'].values
+        hierarchical_mask = param_df['is_hierarchical'].values
+        
+        # Plot stacked bars for hierarchical models, single bars for others
+        for i in range(len(param_df)):
+            if hierarchical_mask[i]:
+                # Stacked: W0 at bottom (blue), W1 on top (orange)
+                ax.bar(i, w0_values[i], color=color_w0, alpha=0.8)
+                ax.bar(i, w1_values[i], bottom=w0_values[i], color=color_w1, alpha=0.8)
+            else:
+                # Single bar (no stacking) - green for non-hierarchical
+                ax.bar(i, w1_values[i], color=color_other, alpha=0.8)
+        
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(param_df['model'], rotation=45, ha='right')
+        ax.set_ylabel('Number of Parameters', fontsize=12)
+        ax.set_title('Model Parameter Comparison', fontsize=14)
+        
+        # Create legend with color meanings
+        handles = [plt.Rectangle((0,0),1,1, color=color_w0, alpha=0.8), 
+                   plt.Rectangle((0,0),1,1, color=color_w1, alpha=0.8),
+                   plt.Rectangle((0,0),1,1, color=color_other, alpha=0.8)]
+        labels = ['W0 (per-keypoint encoder)', 'W1 (skeleton transformer)', 'Non-hierarchical']
+        ax.legend(handles, labels, loc='upper right', fontsize=11)
+        
+        plt.tight_layout()
+    
+    plot_save(barplot_parameter_stacking,
+              title='parameter_stacking', only_png=False,
+              outputdir=plots_dir)
+    plt.close('all')
+    # save mean metrics across repeats
     mean_metrics_df = pd.concat(mean_RMSE)
-    mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics{_cfg.evaluate.suffix}.tsv'), sep='\t', index=False)
+    mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}.tsv'), sep='\t', index=False)
     
     # Create model ranking: rank by RMSE, show all 3 metrics, include per-keypoint RMSE and MPJPE
-    ranking_df = create_model_ranking(
-        mean_metrics_df, 
-        checkpoint_paths=_cfg.evaluate.checkpoints,
-        # could also rank according to keypoints metrics...
-        metric='RMSE',  # Rank by RMSE, change to 'PCK@0.01' or 'MPJPE' if desired
-        results_dir=outputdir,
-        keypoint_metrics=['RMSE']  # Which per-keypoint metrics to include, can be ['RMSE'], ['RMSE', 'MPJPE'], etc.
-    )
-    ranking_df.to_csv(os.path.join(outputdir, f'model_ranking{_cfg.evaluate.suffix}.tsv'), sep='\t', index=False)
-    # Log only non-keypoint columns
-    ranking_df_display = ranking_df[[c for c in ranking_df.columns if not c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]]
-    logging.info(f'\nModel Ranking (by {_cfg.evaluate.checkpoints if _cfg.evaluate.checkpoints else "default"}):\n{ranking_df_display.to_string(index=False)}')
+    if _cfg.evaluate.checkpoints > 1: # Only create ranking if we have multiple models to compare
+        ranking_df = create_model_ranking(
+            mean_metrics_df, 
+            checkpoint_paths=_cfg.evaluate.checkpoints,
+            # could also rank according to keypoints metrics...
+            metric='RMSE',  # Rank by RMSE, change to 'PCK@0.01' or 'MPJPE' if desired
+            results_dir=outputdir,
+            keypoint_metrics=['RMSE']  # Which per-keypoint metrics to include, can be ['RMSE'], ['RMSE', 'MPJPE'], etc.
+        )
+        ranking_df.to_csv(os.path.join(outputdir, f'model_ranking{_cfg.evaluate.suffix}.tsv'), sep='\t', index=False)
+        # Log only non-keypoint columns
+        ranking_df_display = ranking_df[[c for c in ranking_df.columns if not c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]]
+        logging.info(f'\nModel Ranking (by {_cfg.evaluate.checkpoints if _cfg.evaluate.checkpoints else "default"}):\n{ranking_df_display.to_string(index=False)}')
     
     # Compare training metrics across models
     logging.info('Creating training comparison plots...')

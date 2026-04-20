@@ -180,6 +180,37 @@ class PKEncoder(nn.Module):
 
         latent = self.out_proj(x) # project to latent space of size d_latent
         return latent
+    
+class PKEncoderStandalone(nn.Module):
+    """
+    Adapter to train PKEncoder independently using the standard training loop.
+    It splits the (B, T, K, C) input, processes each keypoint, and projects 
+    the d_latent output back to 3D/4D coordinates for the loss function.
+    """
+    def __init__(self, pk_encoder: PKEncoder, output_size: int):
+        super(PKEncoderStandalone, self).__init__()
+        self.pk_encoder = pk_encoder
+        self.out_proj = nn.Linear(pk_encoder.d_latent, output_size)
+
+    def forward(self, x, missing_mask, **kwargs):
+        # x shape: (Batch, Time, Keypoints, Channels)
+        B, T, K, C = x.shape
+        
+        # We need an output tensor of the exact same shape as the coordinate input
+        out_dim = self.out_proj.out_features
+        out = torch.zeros((B, T, K, out_dim), device=x.device, dtype=x.dtype)
+        
+        for k in range(K):
+            x_k = x[:, :, k, :]           # (B, T, C)
+            mask_k = missing_mask[:, :, k] # (B, T)
+            
+            # Get latents (B, T, d_latent)
+            latent_k = self.pk_encoder(x_k, mask_k)
+            
+            # Project back to 3D space and store
+            out[:, :, k, :] = self.out_proj(latent_k)
+            
+        return out
 
 class HierarchicalDISK(nn.Module):
     """

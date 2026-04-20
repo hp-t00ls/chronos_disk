@@ -1,0 +1,88 @@
+[2026-04-17 16:50:15,614][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-17 16:50:15,615][root][INFO] - [OUTPUT DIR] /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-17_16-50-15_INH_FL2_60_stride30_300Hz_to_60Hz
+[2026-04-17 16:50:15,615][root][INFO] - {'dataset': {'name': 'INH_FL2_60_stride30_300Hz_to_60Hz', 'stride': 30, 'skeleton_file': None}, 'feed_data': {'mask': True, 'transforms': {'add_missing': {'pad': [1, 1], 'files': ['${dataset.name}/proba_missing_set_keypoints.csv', '${dataset.name}/proba_missing_length_set_keypoints.csv']}, 'viewinvariant': True, 'normalize': False, 'normalizecube': True, 'swap': 0}, 'verbose': 0}, 'evaluate': {'n_cpus': 6, 'batch_size': 64, 'checkpoints': ['/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs', '/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs'], 'n_plots': 0, 'threshold_pck': 0.01, 'azim': 60, 'size': 2.5, 'only_holes': True, 'original_coordinates': True, 'suffix': '', 'name_items': [['network', 'type'], ['training', 'mu_sigma']], 'merge': False, 'merge_sets_file': '', 'n_repeat': 3}}
+[2026-04-17 16:50:15,628][root][INFO] - Device: cuda
+[2026-04-17 16:50:15,631][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,633][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,636][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,639][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,641][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,644][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs
+[2026-04-17 16:50:15,644][root][INFO] - Number of compared models: 6
+[2026-04-17 16:50:15,644][root][INFO] - Device: cuda
+[2026-04-17 16:50:15,644][root][INFO] - Loading prediction model...
+[2026-04-17 16:50:15,755][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,758][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,761][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,764][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,780][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,783][root][INFO] - Network type-transformer_mu_sigma-False_transformer_INH_FL2_60_stride30_300Hz_to_60Hz_1000_epochs constructed
+[2026-04-17 16:50:15,824][root][INFO] - Loading with epoch = 785
+[2026-04-17 16:50:15,825][root][INFO] - Loading with ave_loss_train = 5.218230283621586
+[2026-04-17 16:50:15,825][root][INFO] - Loading with ave_rmse_train = 0.042756748696168266
+[2026-04-17 16:50:15,825][root][INFO] - Loading with ave_loss_eval = 6.185060818990071
+[2026-04-17 16:50:15,825][root][INFO] - Loading with ave_rmse_eval = 0.050841846192876496
+[2026-04-17 16:50:15,825][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,825][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,852][root][INFO] - Loading with epoch = 970
+[2026-04-17 16:50:15,852][root][INFO] - Loading with ave_loss_train = 5.897504087650415
+[2026-04-17 16:50:15,852][root][INFO] - Loading with ave_rmse_train = 0.04877272330111626
+[2026-04-17 16:50:15,852][root][INFO] - Loading with ave_loss_eval = 6.653603712717692
+[2026-04-17 16:50:15,852][root][INFO] - Loading with ave_rmse_eval = 0.05478898994624615
+[2026-04-17 16:50:15,852][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,852][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,867][root][INFO] - Loading with epoch = 755
+[2026-04-17 16:50:15,867][root][INFO] - Loading with ave_loss_train = 6.21025063052322
+[2026-04-17 16:50:15,867][root][INFO] - Loading with ave_rmse_train = 0.052361962498363224
+[2026-04-17 16:50:15,867][root][INFO] - Loading with ave_loss_eval = 7.03554892539978
+[2026-04-17 16:50:15,867][root][INFO] - Loading with ave_rmse_eval = 0.059710092221697174
+[2026-04-17 16:50:15,867][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,867][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,901][root][INFO] - Loading with epoch = 875
+[2026-04-17 16:50:15,901][root][INFO] - Loading with ave_loss_train = 5.2113046176505815
+[2026-04-17 16:50:15,901][root][INFO] - Loading with ave_rmse_train = 0.04292215034365654
+[2026-04-17 16:50:15,901][root][INFO] - Loading with ave_loss_eval = 6.326561530431111
+[2026-04-17 16:50:15,901][root][INFO] - Loading with ave_rmse_eval = 0.05202003692587217
+[2026-04-17 16:50:15,901][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,901][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,925][root][INFO] - Loading with epoch = 995
+[2026-04-17 16:50:15,925][root][INFO] - Loading with ave_loss_train = 7.302317615711328
+[2026-04-17 16:50:15,925][root][INFO] - Loading with ave_rmse_train = 0.061975811551691906
+[2026-04-17 16:50:15,925][root][INFO] - Loading with ave_loss_eval = 9.577537616093954
+[2026-04-17 16:50:15,925][root][INFO] - Loading with ave_rmse_eval = 0.07906415251394112
+[2026-04-17 16:50:15,925][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,925][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,955][root][INFO] - Loading with epoch = 870
+[2026-04-17 16:50:15,955][root][INFO] - Loading with ave_loss_train = 4.138784065391079
+[2026-04-17 16:50:15,955][root][INFO] - Loading with ave_rmse_train = 0.03233183807495869
+[2026-04-17 16:50:15,955][root][INFO] - Loading with ave_loss_eval = 4.672006646792094
+[2026-04-17 16:50:15,956][root][INFO] - Loading with ave_rmse_eval = 0.03721818079551061
+[2026-04-17 16:50:15,956][root][INFO] - Loading with lr = 0.00095
+[2026-04-17 16:50:15,956][root][INFO] - Loading with print_every = 5
+[2026-04-17 16:50:15,960][__main__][INFO] - Loading datasets...
+[2026-04-17 16:50:16,270][root][INFO] - Starting evaluation...
+[2026-04-17 16:50:17,844][root][INFO] - Finished with iterating the dataset
+[2026-04-17 16:50:17,851][root][INFO] - n lines in result df: 4536
+[2026-04-17 16:50:17,855][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01      RMSE     MPJPE
+method_param                                                                    
+linear_interp                                       0.644729  1.642985  1.343257
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.557855  2.216564  1.879853
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.532231  2.440776  2.070487
+type-hierarchical_disk_mu_sigma-False_hierarchi...   0.54547  2.729647  2.269303
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.572338  2.278718  1.888236
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.488236  3.266976  2.682141
+type-transformer_mu_sigma-False_transformer_INH...  0.596948  1.236864  1.055014
+[2026-04-17 16:50:31,800][root][INFO] - Starting evaluation...
+[2026-04-17 16:50:33,056][root][INFO] - Finished with iterating the dataset
+[2026-04-17 16:50:33,063][root][INFO] - n lines in result df: 4879
+[2026-04-17 16:50:33,066][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01      RMSE     MPJPE
+method_param                                                                    
+linear_interp                                       0.686613  1.184395  0.942189
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.589329  1.633865  1.379876
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.555371  1.818396  1.531492
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.587196  2.033268  1.674558
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.604968  1.654894  1.370315
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.519698  2.367362  1.953558
+type-transformer_mu_sigma-False_transformer_INH...  0.641449  1.012087  0.857471

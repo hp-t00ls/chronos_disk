@@ -72,23 +72,52 @@ def create_dataset_summary(dataset_path):
         print(f"No data found for dataset: {dataset_name}")
         return
 
-    # Calculate Corruption Ratio
-    clean_counts = df[df['Variant'] == 'w-0-nans'].set_index('Split')['Num_Samples']
-    total_counts = df[df['Variant'] == 'w-all-nans'].set_index('Split')['Num_Samples']
-
-    def get_ratio(row):
+    # Calculate Missing Proportion: proportion of timepoints where at least one keypoint is missing
+    def get_missing_proportion(row):
         split = row['Split']
-        if split in clean_counts.index and split in total_counts.index:
-            n_clean = clean_counts[split]
-            n_total = total_counts[split]
-            if n_total > 0:
-                return 1.0 - (n_clean / n_total)
-        return None
+        variant = row['Variant']
+        
+        # Only compute for corrupted variants (those with missing data)
+        if variant == 'w-0-nans':
+            return 0.0  # No missing data
+        
+        # Find corresponding file path
+        file_path = None
+        for fp in dataset_path.glob("*.npz"):
+            match = filename_pattern.match(fp.name)
+            if match and match.group(1) == split and match.group(2) == variant:
+                file_path = fp
+                break
+        
+        if file_path is None:
+            return None
+        
+        try:
+            data = np.load(file_path)
+            X = data['X']  # shape: (n_samples, seq_length, n_features)
+            
+            # 1. Check if ANY feature is missing for a specific sample at a specific timepoint
+            # This yields a boolean array of shape (n_samples, seq_length)
+            missing_mask = np.any(np.isnan(X), axis=2) 
+            
+            # 2. Sum all the True values to get the total number of missing timepoints overall
+            n_timepoints_with_missing = np.sum(missing_mask)
+            
+            # 3. Total timepoints is samples * seq_length
+            total_timepoints = X.shape[0] * X.shape[1]
+            
+            if total_timepoints > 0:
+                return n_timepoints_with_missing / total_timepoints
+            else:
+                return 0.0
+        except Exception as e:
+            print(f"Error computing missing proportion for {file_path.name}: {e}")
+            return None
 
-    df['Corruption_Ratio'] = df.apply(get_ratio, axis=1)
+    df['Missing_Proportion'] = df.apply(get_missing_proportion, axis=1)
     df.sort_values(by=['Split', 'Variant'], inplace=True)
 
-    cols_to_use = ['Split', 'Variant', 'Num_Samples', 'Mean_Length', 'Corruption_Ratio']
+    cols_to_use = ['Split', 'Variant', 'Num_Samples', 'Mean_Length', 'Missing_Proportion']
 
     # Print summary
     print(f"Dataset: {dataset_name}")

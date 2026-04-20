@@ -10,14 +10,14 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    dir: results/models/hierarchical_disk/test/test_hierarchical_disk_3_INH_FL2_60_stride30_1000_epochs_manual
-    #results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
+    dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name} #results/models/transformer/test/test_transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs_indep_false_files_but_trained_on_true #
+    #
   job:
     chdir: True
 
 
 dataset:
-  name: INH_FL2_60_stride30
+  name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
   # a smaller stride will produce more segments and with a higher overlap
   stride: 30
@@ -34,13 +34,17 @@ feed_data:
         # to compare with linear interpolation it should be put to (1, 1) because linear interpolation requires at
         # least 2 anchor point on both sides of the gap
         - 1
-        - 0
+        - 1
+      #indep_keypoints: false
       files:
         # TOCHANGE: proba missing files
         # order matters: first proba_missing, then proba_missing_length
         # the 3rd is optional and can precise how many simultaneous missing keypoints
-       - ${dataset.name}/proba_missing_set_keypoints.csv
-       - ${dataset.name}/proba_missing_length_set_keypoints.csv
+        # Using the same files as used during training (set_keypoints versions)
+        # - ${dataset.name}/proba_missing_set_keypoints.csv
+        # - ${dataset.name}/proba_missing_length_set_keypoints.csv
+        - ${dataset.name}/proba_missing.csv
+        - ${dataset.name}/proba_missing_length.csv
     viewinvariant: true
     normalize: false
     normalizecube: true
@@ -57,14 +61,20 @@ evaluate:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
-    #- /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH_FL2_60_stride30_10_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH_FL2_60_stride30_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   n_plots: 0
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
   size: 2.5
   only_holes: true
-  original_coordinates: true
+  original_coordinates: false
   suffix: ''
   name_items:
   - - network
@@ -73,5 +83,5 @@ evaluate:
     - mu_sigma
   merge: false
   merge_sets_file: ''
-  n_repeat: 0
+  n_repeat: 3
 

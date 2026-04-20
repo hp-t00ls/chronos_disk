@@ -4,7 +4,7 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: INH_FL2_60_stride30 # output name for the created dataset
+dataset_name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper # output name for the created dataset
 
 # frequencies (in Hz):
 # original frequency of your data
@@ -20,9 +20,9 @@ stride: 30 # in number of timepoints at susampling_freq
 
 discard_beginning: 0 # if not used, should be set t 0
 discard_end: 0  # if not used, should be set to 0
-fill_gap: 10  # linear interpolation under the provided length, done before resampling
+fill_gap: 20  # linear interpolation under the provided length, done before resampling
 
-drop_keypoints: # should be a list with formatting like the input_files entry
+drop_keypoints: ['left_ankle','right_ankle'] # should be a list with formatting like the input_files entry
 # if no name was given to keypoints just add the index of the keypoint as an integer
 
 sequential: false
@@ -33,100 +33,75 @@ file_type: mat_qualisys
 auto_create_proba_missing_files: true
 dlc_likelihood_threshold: 0.8
 input_files:
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S1_M1_MC6_FL2_17_04_2019_proc_bij_6_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S2_M2_MC6_FL2_17_04_2019_proc-bij_6_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S3_M3_MC6_FL2_17_04_2019_proc_bij_7_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S4_M4_MC7_FL2_17_04_2019_proc_bij_7_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S5_M5_MC7_FL2_18_04_2019_proc_bij_6_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S6_M6_MC7_FL2_18_04_2019_proc_bij_8_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S7_M7_MC8_FL2_18_04_2019_proc_bij_8_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S8_M8_MC8_FL2_18_04_2019_proc_bij_8_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S9_M9_MC8_FL2_18_04_2019_proc_bij_8_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S10_M10_MC8_FL2_18_04_2019_proc_nij_8_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S11_M1_MC6_FL2_22_04_2019_proc_bij_8_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S13_M3_MC6_FL2_22_04_2019_proc_bij_8_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S14_M4_MC7_FL2_22_04_2019_proc_bij_8_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S15_M5_MC7_FL2_22_04_2019_proc_bij_8_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S16_M6_MC7_FL2_22_04_2019_proc_bij_8_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S17_M7_MC8_FL2_22_04_2019_proc_bij_8_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S18_M8_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S19_M9_MC8_FL2_22_04_2019_proc_bij_9_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S20_M10_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S21_M1_MC6_FL2_25_04_2019_proc_bij_09_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S23_M3_MC6_FL2_25_04_2019_proc_bij_9_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S24_M4_MC7_FL2_25_04_2019_proc_bij_9_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S25_M5_MC7_FL2_25_04_2019_proc_13_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S26_M6_MC7_FL2_25_04_2019_proc-bij_9_09_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S27_M7_MC8_FL2_25_04_2019_proc_bij_9_08_19_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S29_M9_MC8_FL2_25_04_2019_proc_bij_9_08_19_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH1A_open_field_proc_10/INH1A_S30_M10_MC8_FL2_25_04_2019_proc_bij_9_08_19_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S1_M1_MC9_FL2_09_03_2020_proc_31_03_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S2_M2_MC9_FL2_09_03_2020_prc_bij_31_03_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S3_M3_MC9_FL2_09_03_2020_proc_bij_31_03_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S4_M4_MC9_FL2_09_03_2020_proc_bij_31_03_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S5_M5_MC10_FL2_10_03_2020_proc_bij_31_03_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S6_M6_MC10_FL2_10_03_2020_proc_bij_31_03_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S7_M7_MC10_FL2_10_03_2020_proc_bij_31_03_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S8_M8_MC10_FL2_10_03_2020_proc_bij_31_03_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S9_M9_MC11_FL2_10_03_2020_proc_bij_31_03_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S11_M11_MC11_FL2_10_03_2020_proc_bij_31_03_2020__B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S12_M12_MC11_FL2_10_03_2020_proc_bij_31_03_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S13_M1_MC9_FL2_13_03_2020_proc_bij_1_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S15_M3_MC9_FL2_13_03_2020_proc_bij_1_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S16_M4_MC9_FL2_13_03_2020_proc_bij_1_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S17_M5_MC10_FL2_13_03_2020_proc_bij_6_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S18_M6_MC10_FL2_13_03_2020_proc_bij_6_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S19_M7_MC10_FL2_13_03_2020_proc_bij_6_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S20_M8_MC10_FL2_13_03_2020_proc_bij_6_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S21_M9_MC11_FL2_13_03_2020_proc_bij_6_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S22_M10_MC11_FL2_13_03_2020_proc_bij_6_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S23_M11_MC11_FL2_13_03_2020_proc_bij_6_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S24_M12_MC11_FL2_13_03_2020_proc_bij_6_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S25_M1_MC9_FL2_16_03_2020_proc_bij_6_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S26_M2_MC9_FL2_16_03_2020_proc_bij_6_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S27_M3_MC9_FL2_16_03_2020_proc_bij_11_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S28_M4_MC9_FL2_16_03_2020_proc_bij_6_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S29_M5_MC10_FL2_16_03_2020_proc_bij-6_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S30_M6_MC10_FL2_16_03_2020_proc_bij_6_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S31_M7_MC10_FL2_16_03_2020_proc_bij_7_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S32_M8_MC10_FL2_16_03_2020_proc_bij_7_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S33_M9_MC11_FL2_16_03_2020_proc_bij_7_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S34_M10_MC11_FL2_16_03_2020_proc_bij_7_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S35_M11_MC11_FL2_16_03_2020_proc_bij_7_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S36_M12_MC11_FL2_16_03_2020_proc_bij_7_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S37_M1_MC9_FL2_19_03_2020_proc_bij_7_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S38_M2_MC9_FL2_19_03_2020_proc_bij_7_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S39_M3_MC9_FL2_19_03_2020_proc_bij_7_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S40_M4_MC9_FL2_19_03_2020_proc_bij_7_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S41_M5_MC10_FL2_19_03_2020_proc_bij_7_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S42_M6_MC10_FL2_19_03_2020_proc_bij_7_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S43_M7_MC10_FL2_19_03_2020_proc_bij_7_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S44_M8_MC10_FL2_19_03_2020_proc_bij_7_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S45_M9_MC11_F2_19_03_2020_proc_bij_7_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S46_M10_MC11_FL2_19_03_2020_proc_bij_7_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S47_M11_MC11_FL2_19_03_2020_proc_bij_8_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S48_M12_MC11_FL2_19_03_2020_pproc_bij_8_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S49_M1_MC9_FL2_23_03_2020_proc_bij_8_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S50_M2_MC9_FL2_23_03_2020_proc_bij_8_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S51_M3_MC9_FL2_23_03_2020_proc_bij_9_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S52_M4_MC9_FL2_23_03_2020_proc_bij_9_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S53_M5_MC10_FL2_23_03_2020_proc_bij_9_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S54_M6_MC10_FL2_23_03_2020_proc_bij_9_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S55_M7_MC10_FL2_23_03_2020_proc_bij_9_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S56_M8_MC10_FL2_23_03_2020_proc_bij_9_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S57_M9_MC11_FL2_23_03_2020_proc_bij_9_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S58_M10_MC11_FL2_23_03_2020_proc_bij_9_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S59_M11_MC11_FL2_23_03_2020_proc_bij_9_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S60_M12_MC11_FL2_23_03_2020_proc_bij_9_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S61_M1_MC9_FL2_26_03_2020_proc_bij_9_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S62_M2_MC9_FL2_26_03_2020_proc_bij_9_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S63_M3_MC9_FL2_26_03_2020_proc_bij_11_04_2020_E.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S64_M4_MC9_FL2_26_03_2020_proc_bij_11_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S65_M5_MC10_FL2_26_03_2020_proc_bij_11_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S66_M6_MC10_FL2_26_03_2020_proc_bij_11_04_2020_B.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S67_M7_MC10_FL2_26_03_2020_proc_bij_11_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S68_M8_MC10_FL2_26_03_2020_proc_bij_11_04_2020_F.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S69_M9_MC11_FL2_26_03_2020_proc_bij_11_04_2020_A.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S70_M10_MC11_FL2_26_03_2020_proc_bij_11_04_2020_D.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S71_M11_MC11_FL2_26_03_2020_proc_bij_11_04_2020_C.mat
-  - /home/hippolyte/projects/behavior_data/bogna_mocap/Uniform_10/FL2_10/INH2B_open_field_proc_10/INH2B_S72_M12_MC11_FL2_26_03_2020_proc_bij_11_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S1_M1_MC9_CLB_09_03_2020_bij_proc_13_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S2_M2_MC9_CLB_09_03_2020_proc_bij_13_04_2020__E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S3_M3_MC9_CLB_09_03_2020_proc_bij_13_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S4_M4_MC9_CLB_09_03_2020_proc_bij_13_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S5_M5_MC10_CLB_10_03_2020_proc_bij_13_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S6_M6_MC10_CLB_10_03_2020_proc_bij_13_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S7_M7_MC10_CLB_10_03_2020_proc_bij_13_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S8_M8_MC10_CLB_10_03_2020_proc_bij_13_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S9_M9_MC11_CLB_10_03_2020_proc_bij_14_04_2020_E.mat
+# - /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S10_M10_MC11_CLB_10_03_2020_proc_bij_14_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S11_M11_MC11_CLB_10_03_2020_proc_bij_14_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S12_M12_MC11_CLB_10_03_2020_proc_bij_14_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S13_M1_MC9_CLB_13_03_2020_proc_bij_14_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S14_M2_MC9_CLB_13_03_2020_proc_bij_14_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S15_M3_MC9_CLB_13_03_2020_proc_bij_14_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S16_M4_MC9_CLB_13_03_2020_proc_bij_14_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S17_M5_MC10_CLB_13_03_2020_proc_bij_14_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S18_M6_MC10_CLB_13_03_2020_bij_proc_14_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S19_M7_MC10_CLB_13_03_2020_proc_bij_14_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S20_M8_MC10_CLB_13_03_2020_proc_bij14_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S21_M9_MC11_CLB_13_03_2020_proc_bij_15_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S22_M10_MC11_CLB_13_03_2020_proc_bij_15_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S23_M11_MC11_CLB_13_03_2020_proc_bij_15_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S24_M12_MC11_CLB_13_03_2020_proc_bij_15_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S25_M1_MC9_CLB_16_03_2020_proc_bij_15_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S26_M2_MC9_CLB_16_03_2020_proc_bij_15_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S27_M3_MC9_CLB_16_03_2020_proc_bij_15_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S28_M4_MC9_CLB_16_03_2020_proc_bij_15_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S29_M5_MC10_CLB_16_03_2020_proc_bij_16_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S30_M6_MC10_CLB_16_03_2020_proc_bij_16_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S31_M7_MC10_CLB_16_03_2020_proc_bij_16_03_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S32_M8_MC10_CLB_16_03_2020_proc_bij_16_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S33_M9_MC11_CLB_16_03_2020_proc_bij_16_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S34_M10_MC11_CLB_16_03_2020_proc_bij_16_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S35_M11_MC11_CLB_16_03_2020_proc_bij_16_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S36_M12_MC11_CLB_16_03_2020_proc_bij_16_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S37_M1_MC9_CLB_19_03_2020_proc_bij_16_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S38_M2_MC9_CLB_19_03_2020_proc_bij_16_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S39_M3_MC9_CLB_19_03_2020_proc_bij_21_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S40_M4_MC9_CLB_19_03_2020_proc_bij_21_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S41_M5_MC10_CLB_19_03_2020_proc_bij_21_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S42_M6_MC10_CLB_19_03_2020_proc_bij_21_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S43_M7_MC10_CLB_19_03_2020_proc_bij_21_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S44_M8_MC10_CLB_19_03_2020_proc_bij_21_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S45_M9_MC11_CLB_19_03_2020_proc_bij_21_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S46_M10_MC11_CLB_19_03_2020_proc_bij_22_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S47_M11_MC11_CLB_19_03_2020_proc_bij_22_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S48_M12_MC11_CLB_19_03_2020_proc_bij_22_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S49_M1_MC9_CLB_23_03_2020_proc_bij_22_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S50_M2_MC9_CLB_23_03_2020_proc_bij_22_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S51_M3_MC9_CLB_23_03_2020_proc_bij_22_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S52_M4_MC9_CLB_23_03_2020_proc_bij_22_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S53_M5_MC10_CLB_23_03_2020_proc_bij_22_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S54_M6_MC10_CLB_23_03_2020_proc_bij_22_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S55_M7_MC10_CLB_23_03_2020_proc_bij_23_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S56_M8_MC10_CLB_23_03_2020_proc_bij_23_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S57_M9_MC11_CLB_23_03_2020_proc_bij_23_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S58_M10_MC11_CLB_23_03_2020_proc_bij_23_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S59_M11_MC11_CLB_23_03_2020_proc_bij_24_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S60_M12_MC11_CLB_23_03_2020_proc_bij_24_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S61_M1_MC9_CLB_26_03_2020_proc_bij_24_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S62_M2_MC9_CLB_26_03_2020_proc_bij_24_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S63_M3_MC9_CLB_26_03_2020_proc_bij_24_04_2020_E.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S64_M4_MC9_CLB_26_03_2020_proc_bij_24_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S65_M5_MC10_CLB_26_03_2020_proc_bij_24_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S66_M6_MC10_CLB_26_03_2020_proc_bij_24_04_2020_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S67_M7_MC10_CLB_26_03_2020_proc_bij_24_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S68_M8_MC10_CLB_26_03_2020_proc_bij_24_04_2020_F.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S69_M9_MC11_CLB_26_03_2020_proc_bij_24_04_2020_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S70_M10_MC11_CLB_26_03_2020_proc_bij_24_04_2020_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S71_M11_MC11_CLB_26_03_2020_proc_bij_24_04_2020_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S72_M12_MC11_CLB_26_03_2020_proc_bij_24_04_2020_B.mat

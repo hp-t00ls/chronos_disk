@@ -7,7 +7,7 @@ from DISK.models.stgcn_AE import STGCN_Model
 from DISK.models.sts_gcn import STS_GCN
 from DISK.models.GRU_models import BiGRU
 from DISK.models.transformer import TransformerModel
-from DISK.models.transformer import PKEncoder, HierarchicalDISK
+from DISK.models.transformer import PKEncoder, HierarchicalDISK, PKEncoderStandalone
 
 
 def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
@@ -187,21 +187,32 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             de_out = de_out.view(
                     (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
     
-    elif cfg.network.type == 'hierarchical_disk':
+    # we need to handle the hierarchical disk and standalone pk_encoder cases 
+    # because the output shape is different (they don't have the mask channel)
+    elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
         de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
         if cfg.training.mu_sigma:
-            de_out, uncertainty_estimate = de_out
-            uncertainty_estimate = uncertainty_estimate.view(
-                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+            # Note: For PKEncoderStandalone, mu_sigma logic might need adjustment if you use it,
+            # but standard L1/MSE loss will pass through the else block perfectly.
             de_out = de_out.view(
                 (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
-            out_distribution = model.distribution_output.distribution((de_out, uncertainty_estimate))
+            uncertainty_estimate = de_out[..., -1]
+            de_out = de_out[..., :-1]
+            de_out = de_out.view(
+                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+            
+            if cfg.network.type == 'hierarchical_disk':
+                out_distribution = model.transformer_model.distribution_output.distribution((de_out, uncertainty_estimate))
+            else:
+                pass # Or handle standalone mu_sigma if you ever implement it
         else:
             de_out = de_out.view(
-                    (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
-    
+                input_tensor_with_holes.shape[0],
+                input_tensor_with_holes.shape[1],
+                input_tensor_with_holes.shape[2], -1)
+                
     else:
-        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood.')
+        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder')
 
     if data_full is None or criterion_seq is None:
         return de_out, uncertainty_estimate
@@ -413,16 +424,29 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
                                  n_keypoints=dataset_constants.N_KEYPOINTS, cfg=cfg, mu_sigma=cfg.training.mu_sigma,
                                  device=device)
     
-    elif cfg.network.type == 'hierarchical_disk':
-        # Per-keypoint encoder
+    # ---------------------------------------------------------
+    # 1. STANDALONE W0 (Pre-training)
+    # ---------------------------------------------------------
+    elif cfg.network.type == 'pk_encoder':
         pk_encoder = PKEncoder(
-            input_size=dim,
+            input_size=dim, 
             max_seq_len=dataset_constants.SEQ_LENGTH,
             cfg=cfg,
             device=device
         )
-    
-        # Full skeleton transformer
+        model = PKEncoderStandalone(pk_encoder, output_size=dataset_constants.DIVIDER).to(device)
+
+    # ---------------------------------------------------------
+    # 2. HIERARCHICAL DISK (Joint Training or W1 Transfer)
+    # ---------------------------------------------------------
+    elif cfg.network.type == 'hierarchical_disk':
+        pk_encoder = PKEncoder(
+            input_size=dim, 
+            max_seq_len=dataset_constants.SEQ_LENGTH,
+            cfg=cfg,
+            device=device
+        )
+
         skel_transformer = TransformerModel(
             input_size=cfg.network.pk_encoder.d_latent,
             output_size=dataset_constants.DIVIDER,
@@ -432,12 +456,27 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
             mu_sigma=cfg.training.mu_sigma,
             device=device
         )
-    
-        model = HierarchicalDISK(pk_encoder, skel_transformer)
+
+        model = HierarchicalDISK(pk_encoder, skel_transformer).to(device)
+
+        # Optional: Load frozen W0 weights for transfer learning
+        w0_checkpoint_path = cfg.network.get('w0_weights_path', None)
+        if w0_checkpoint_path:
+            import logging
+            logging.info(f"Loading pre-trained W0 weights from {w0_checkpoint_path}")
+            checkpoint = torch.load(w0_checkpoint_path, map_location=device)
+            
+            # Filter out the 'out_proj' from the standalone wrapper
+            w0_state_dict = {k.replace('pk_encoder.', ''): v for k, v in checkpoint['model_state_dict'].items() if k.startswith('pk_encoder.')}
+            model.pk_encoder.load_state_dict(w0_state_dict)
+
+            if cfg.network.get('freeze_w0', False):
+                logging.info("Freezing W0 (PKEncoder) parameters...")
+                for param in model.pk_encoder.parameters():
+                    param.requires_grad = False
 
     else:
-        raise NotImplementedError(f'The only supported models are GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, or hierarchical_disk. '
+        raise NotImplementedError(f'The only supported models are GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, pk_encoder, or hierarchical_disk. '
                                   f'Given: {cfg.network.type}')
     
-
     return model

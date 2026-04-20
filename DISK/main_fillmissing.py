@@ -16,7 +16,7 @@ import json
 
 from DISK.utils.dataset_utils import load_datasets
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
-    save_checkpoint, plot_distinct_missing_keypoints
+    save_checkpoint
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -39,8 +39,8 @@ def my_app(_cfg: DictConfig) -> None:
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
     logging.info(f'basedir: {basedir}')
-
-    torch.autograd.set_detect_anomaly(True)
+    # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
+    torch.autograd.set_detect_anomaly(False)
     """ LOGGING AND PATHS """
 
     logging.info(f'{_cfg}')
@@ -120,12 +120,12 @@ def my_app(_cfg: DictConfig) -> None:
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device)
 
     net_type = _cfg.network.type.lower()
-    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total_params = sum(p.numel() for p in model.parameters())
     
     # break down the parameter counts for hierarchical models
     if 'hierarchical' in net_type:
-        w0_params = sum(p.numel() for p in model.pk_encoder.parameters() if p.requires_grad)
-        w1_params = sum(p.numel() for p in model.transformer_model.parameters() if p.requires_grad)
+        w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
+        w1_params = sum(p.numel() for p in model.transformer_model.parameters())
         param_stats = {
             'Model_Type': 'Hierarchical',
             'Params_W0': w0_params,
@@ -371,16 +371,21 @@ def my_app(_cfg: DictConfig) -> None:
             
             # 3. Dataset & Padding Overrides
             f"dataset.name={_cfg.dataset.name}",  # Match the training dataset
-            "dataset.stride=30", 
-            "feed_data.transforms.add_missing.pad=[1,1]", # Ensures linear interpolation works for comparison
+            "dataset.stride=30",
             
             # 4. Hardware & Batching
             "evaluate.n_cpus=8",
-            "evaluate.batch_size=64",
+            "evaluate.batch_size=32",
             
             # 5. Evaluation specific settings
             "evaluate.original_coordinates=true",
             "evaluate.n_plots=5", 
+            
+            # 6. Retrieve ALL transform parameters from training config to match training exactly
+            f"feed_data.transforms.add_missing.merge_keypoints={_cfg.feed_data.transforms.add_missing.get('merge_keypoints', False)}",
+            f"feed_data.transforms.add_missing.pad={_cfg.feed_data.transforms.add_missing.get('pad', [1, 0])}", 
+            # Pass files from training config (format as comma-separated for Hydra)
+            f"feed_data.transforms.add_missing.files=[{','.join(_cfg.feed_data.transforms.add_missing.get('files', []))}]",
             
             # Tip: For an auto-test, you might want to lower n_repeat to 1 to save time, 
             # rather than running the full 5 repeats defined in your yaml.

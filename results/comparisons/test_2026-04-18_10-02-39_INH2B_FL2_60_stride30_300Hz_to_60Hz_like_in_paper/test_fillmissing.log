@@ -1,0 +1,303 @@
+[2026-04-18 10:02:39,371][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-04-18 10:02:39,371][root][INFO] - [OUTPUT DIR] /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+[2026-04-18 10:02:39,372][root][INFO] - {'dataset': {'name': 'INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper', 'stride': 30, 'skeleton_file': None}, 'feed_data': {'mask': True, 'transforms': {'add_missing': {'pad': [1, 1], 'files': ['${dataset.name}/proba_missing.csv', '${dataset.name}/proba_missing_length.csv']}, 'viewinvariant': True, 'normalize': False, 'normalizecube': True, 'swap': 0}, 'verbose': 0}, 'evaluate': {'n_cpus': 6, 'batch_size': 64, 'checkpoints': ['/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs'], 'n_plots': 0, 'threshold_pck': 0.01, 'azim': 60, 'size': 2.5, 'only_holes': True, 'original_coordinates': False, 'suffix': '', 'name_items': [['network', 'type'], ['training', 'mu_sigma']], 'merge': False, 'merge_sets_file': '', 'n_repeat': 3}}
+[2026-04-18 10:02:39,504][root][INFO] - Device: cuda
+[2026-04-18 10:02:39,507][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,510][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,512][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,515][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,517][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,520][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,522][root][INFO] - Found model at path /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+[2026-04-18 10:02:39,522][root][INFO] - Number of compared models: 7
+[2026-04-18 10:02:39,522][root][INFO] - Device: cuda
+[2026-04-18 10:02:39,522][root][INFO] - Loading prediction model...
+[2026-04-18 10:02:39,623][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,629][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,631][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,633][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,637][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,639][root][INFO] - Network type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,642][root][INFO] - Network type-transformer_mu_sigma-False_transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs constructed
+[2026-04-18 10:02:39,661][root][INFO] - Loading with epoch = 1380
+[2026-04-18 10:02:39,661][root][INFO] - Loading with ave_loss_train = 4.183657686205676
+[2026-04-18 10:02:39,661][root][INFO] - Loading with ave_rmse_train = 0.0309290854926527
+[2026-04-18 10:02:39,661][root][INFO] - Loading with ave_loss_eval = 4.09622994591208
+[2026-04-18 10:02:39,661][root][INFO] - Loading with ave_rmse_eval = 0.030149568091420567
+[2026-04-18 10:02:39,661][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,661][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,685][root][INFO] - Loading with epoch = 1380
+[2026-04-18 10:02:39,685][root][INFO] - Loading with ave_loss_train = 3.8572147014367317
+[2026-04-18 10:02:39,685][root][INFO] - Loading with ave_rmse_train = 0.028664299959901475
+[2026-04-18 10:02:39,685][root][INFO] - Loading with ave_loss_eval = 3.6926021996666405
+[2026-04-18 10:02:39,685][root][INFO] - Loading with ave_rmse_eval = 0.027789844638284517
+[2026-04-18 10:02:39,685][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,685][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,699][root][INFO] - Loading with epoch = 1500
+[2026-04-18 10:02:39,699][root][INFO] - Loading with ave_loss_train = 5.162466425095161
+[2026-04-18 10:02:39,699][root][INFO] - Loading with ave_rmse_train = 0.038220046523169876
+[2026-04-18 10:02:39,699][root][INFO] - Loading with ave_loss_eval = 4.924863170174992
+[2026-04-18 10:02:39,699][root][INFO] - Loading with ave_rmse_eval = 0.03664208367905196
+[2026-04-18 10:02:39,699][root][INFO] - Loading with lr = 0.000857375
+[2026-04-18 10:02:39,699][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,712][root][INFO] - Loading with epoch = 1480
+[2026-04-18 10:02:39,712][root][INFO] - Loading with ave_loss_train = 5.35255781229395
+[2026-04-18 10:02:39,712][root][INFO] - Loading with ave_rmse_train = 0.04002928067624134
+[2026-04-18 10:02:39,712][root][INFO] - Loading with ave_loss_eval = 5.050536548390108
+[2026-04-18 10:02:39,712][root][INFO] - Loading with ave_rmse_eval = 0.03814488923286691
+[2026-04-18 10:02:39,712][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,712][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,732][root][INFO] - Loading with epoch = 1480
+[2026-04-18 10:02:39,732][root][INFO] - Loading with ave_loss_train = 4.881475391179106
+[2026-04-18 10:02:39,732][root][INFO] - Loading with ave_rmse_train = 0.036608506333980245
+[2026-04-18 10:02:39,732][root][INFO] - Loading with ave_loss_eval = 4.7234363065046425
+[2026-04-18 10:02:39,732][root][INFO] - Loading with ave_rmse_eval = 0.0353069147642921
+[2026-04-18 10:02:39,732][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,732][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,742][root][INFO] - Loading with epoch = 1395
+[2026-04-18 10:02:39,742][root][INFO] - Loading with ave_loss_train = 6.224727870774095
+[2026-04-18 10:02:39,742][root][INFO] - Loading with ave_rmse_train = 0.046774956567661605
+[2026-04-18 10:02:39,742][root][INFO] - Loading with ave_loss_eval = 5.818546463461483
+[2026-04-18 10:02:39,742][root][INFO] - Loading with ave_rmse_eval = 0.043766497908269655
+[2026-04-18 10:02:39,742][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,742][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,758][root][INFO] - Loading with epoch = 1250
+[2026-04-18 10:02:39,758][root][INFO] - Loading with ave_loss_train = 3.2216035588814393
+[2026-04-18 10:02:39,758][root][INFO] - Loading with ave_rmse_train = 0.0243880249097617
+[2026-04-18 10:02:39,758][root][INFO] - Loading with ave_loss_eval = 3.342397830065559
+[2026-04-18 10:02:39,758][root][INFO] - Loading with ave_rmse_eval = 0.025302179157733917
+[2026-04-18 10:02:39,758][root][INFO] - Loading with lr = 0.0009025
+[2026-04-18 10:02:39,758][root][INFO] - Loading with print_every = 5
+[2026-04-18 10:02:39,761][__main__][INFO] - Loading datasets...
+[2026-04-18 10:02:40,032][root][INFO] - Starting evaluation...
+[2026-04-18 10:02:42,769][root][INFO] - Finished with iterating the dataset
+[2026-04-18 10:02:42,784][root][INFO] - n lines in result df: 12136
+[2026-04-18 10:02:42,788][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01      RMSE     MPJPE
+method_param                                                                    
+linear_interp                                       0.580161  0.064187  0.054697
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.747877  0.030665  0.027826
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.763775   0.02838  0.025517
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.667884  0.037788  0.034117
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.668823  0.039273  0.035059
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.676639  0.036835  0.033069
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.631083  0.044092  0.039231
+type-transformer_mu_sigma-False_transformer_INH...  0.785909  0.027142  0.024313
+[2026-04-18 10:03:03,996][root][INFO] - Starting evaluation...
+[2026-04-18 10:03:06,385][root][INFO] - Finished with iterating the dataset
+[2026-04-18 10:03:06,399][root][INFO] - n lines in result df: 12232
+[2026-04-18 10:03:06,402][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01      RMSE     MPJPE
+method_param                                                                    
+linear_interp                                        0.58581   0.06288  0.054041
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.752921  0.029983  0.027282
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.775763  0.028291  0.025403
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.677628  0.037101  0.033457
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.691997  0.037552  0.033289
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.698866  0.035541  0.031939
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.646993  0.043568  0.038693
+type-transformer_mu_sigma-False_transformer_INH...  0.801376  0.026622  0.023774
+[2026-04-18 10:03:27,509][root][INFO] - Starting evaluation...
+[2026-04-18 10:03:29,980][root][INFO] - Finished with iterating the dataset
+[2026-04-18 10:03:29,994][root][INFO] - n lines in result df: 12072
+[2026-04-18 10:03:29,997][root][INFO] - RMSE per sample averaged: 
+                                                    PCK@0.01      RMSE     MPJPE
+method_param                                                                    
+linear_interp                                       0.601339   0.06765  0.058115
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.735312  0.031854  0.028909
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.763079  0.029047  0.026094
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.659972  0.039084  0.035379
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.661694  0.039786  0.035682
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.681635  0.038139   0.03431
+type-hierarchical_disk_mu_sigma-False_hierarchi...  0.626747  0.045574  0.040715
+type-transformer_mu_sigma-False_transformer_INH...  0.788955  0.027222  0.024414
+[2026-04-18 10:03:51,569][root][INFO] - 
+Model Ranking (by ['/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', '/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs']):
+                                                                                                                   model  PCK@0.01  RMSE  MPJPE  param_count  Params_W0  Params_W1
+               type-transformer_mu_sigma-False_transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.792 0.027  0.024            0        NaN        NaN
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.768 0.029  0.026            0        NaN        NaN
+ type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.745 0.031  0.028            0        NaN        NaN
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.686 0.037  0.033            0        NaN        NaN
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.668 0.038  0.034            0        NaN        NaN
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.674 0.039  0.035            0        NaN        NaN
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs     0.635 0.044  0.040            0        NaN        NaN
+                                                                                                           linear_interp     0.589 0.065  0.056            0        NaN        NaN
+[2026-04-18 10:03:51,569][root][INFO] - Creating training comparison plots...
+[2026-04-18 10:03:51,569][root][INFO] - compare_model_training called with 7 checkpoints, outputdir=/home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots, suffix=_dark
+[2026-04-18 10:03:51,569][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,571][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,571][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,572][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,572][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,573][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,573][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,574][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,574][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,574][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,574][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,575][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:51,575][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,575][root][WARNING] - Training file not found or empty: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:51,575][root][INFO] - Loaded data for 6 models: ['type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs']
+[2026-04-18 10:03:51,575][root][INFO] - Creating plot: Training Loss
+[2026-04-18 10:03:51,655][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_training_loss_dark.svg
+[2026-04-18 10:03:51,655][root][INFO] - Creating plot: Validation Loss
+[2026-04-18 10:03:51,731][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_validation_loss_dark.svg
+[2026-04-18 10:03:51,731][root][INFO] - Creating plot: Training RMSE
+[2026-04-18 10:03:51,804][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_training_rmse_dark.svg
+[2026-04-18 10:03:51,804][root][INFO] - Creating plot: Validation RMSE
+[2026-04-18 10:03:51,878][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_validation_rmse_dark.svg
+[2026-04-18 10:03:51,878][root][INFO] - Creating per-keypoint plot: Training Loss — left_back
+[2026-04-18 10:03:51,952][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_training_loss_dark.svg
+[2026-04-18 10:03:51,952][root][INFO] - Creating per-keypoint plot: Validation Loss — left_back
+[2026-04-18 10:03:52,028][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_validation_loss_dark.svg
+[2026-04-18 10:03:52,028][root][INFO] - Creating per-keypoint plot: Training RMSE — left_back
+[2026-04-18 10:03:52,198][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_training_rmse_dark.svg
+[2026-04-18 10:03:52,198][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_back
+[2026-04-18 10:03:52,275][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_validation_rmse_dark.svg
+[2026-04-18 10:03:52,275][root][INFO] - Creating per-keypoint plot: Training Loss — left_coord
+[2026-04-18 10:03:52,349][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_training_loss_dark.svg
+[2026-04-18 10:03:52,349][root][INFO] - Creating per-keypoint plot: Validation Loss — left_coord
+[2026-04-18 10:03:52,422][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_validation_loss_dark.svg
+[2026-04-18 10:03:52,422][root][INFO] - Creating per-keypoint plot: Training RMSE — left_coord
+[2026-04-18 10:03:52,499][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_training_rmse_dark.svg
+[2026-04-18 10:03:52,499][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_coord
+[2026-04-18 10:03:52,572][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_validation_rmse_dark.svg
+[2026-04-18 10:03:52,572][root][INFO] - Creating per-keypoint plot: Training Loss — left_hip
+[2026-04-18 10:03:52,649][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_training_loss_dark.svg
+[2026-04-18 10:03:52,649][root][INFO] - Creating per-keypoint plot: Validation Loss — left_hip
+[2026-04-18 10:03:52,727][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_validation_loss_dark.svg
+[2026-04-18 10:03:52,727][root][INFO] - Creating per-keypoint plot: Training RMSE — left_hip
+[2026-04-18 10:03:52,801][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_training_rmse_dark.svg
+[2026-04-18 10:03:52,801][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_hip
+[2026-04-18 10:03:52,875][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_validation_rmse_dark.svg
+[2026-04-18 10:03:52,875][root][INFO] - Creating per-keypoint plot: Training Loss — left_knee
+[2026-04-18 10:03:52,951][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_training_loss_dark.svg
+[2026-04-18 10:03:52,951][root][INFO] - Creating per-keypoint plot: Validation Loss — left_knee
+[2026-04-18 10:03:53,025][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_validation_loss_dark.svg
+[2026-04-18 10:03:53,025][root][INFO] - Creating per-keypoint plot: Training RMSE — left_knee
+[2026-04-18 10:03:53,102][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_training_rmse_dark.svg
+[2026-04-18 10:03:53,102][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_knee
+[2026-04-18 10:03:53,176][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_validation_rmse_dark.svg
+[2026-04-18 10:03:53,176][root][INFO] - Creating per-keypoint plot: Training Loss — right_back
+[2026-04-18 10:03:53,345][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_training_loss_dark.svg
+[2026-04-18 10:03:53,346][root][INFO] - Creating per-keypoint plot: Validation Loss — right_back
+[2026-04-18 10:03:53,423][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_validation_loss_dark.svg
+[2026-04-18 10:03:53,423][root][INFO] - Creating per-keypoint plot: Training RMSE — right_back
+[2026-04-18 10:03:53,499][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_training_rmse_dark.svg
+[2026-04-18 10:03:53,499][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_back
+[2026-04-18 10:03:53,573][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_validation_rmse_dark.svg
+[2026-04-18 10:03:53,573][root][INFO] - Creating per-keypoint plot: Training Loss — right_coord
+[2026-04-18 10:03:53,646][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_training_loss_dark.svg
+[2026-04-18 10:03:53,646][root][INFO] - Creating per-keypoint plot: Validation Loss — right_coord
+[2026-04-18 10:03:53,724][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_validation_loss_dark.svg
+[2026-04-18 10:03:53,724][root][INFO] - Creating per-keypoint plot: Training RMSE — right_coord
+[2026-04-18 10:03:53,802][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_training_rmse_dark.svg
+[2026-04-18 10:03:53,802][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_coord
+[2026-04-18 10:03:53,878][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_validation_rmse_dark.svg
+[2026-04-18 10:03:53,878][root][INFO] - Creating per-keypoint plot: Training Loss — right_hip
+[2026-04-18 10:03:53,957][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_training_loss_dark.svg
+[2026-04-18 10:03:53,957][root][INFO] - Creating per-keypoint plot: Validation Loss — right_hip
+[2026-04-18 10:03:54,033][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_validation_loss_dark.svg
+[2026-04-18 10:03:54,034][root][INFO] - Creating per-keypoint plot: Training RMSE — right_hip
+[2026-04-18 10:03:54,113][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_training_rmse_dark.svg
+[2026-04-18 10:03:54,113][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_hip
+[2026-04-18 10:03:54,186][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_validation_rmse_dark.svg
+[2026-04-18 10:03:54,186][root][INFO] - Creating per-keypoint plot: Training Loss — right_knee
+[2026-04-18 10:03:54,270][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_training_loss_dark.svg
+[2026-04-18 10:03:54,270][root][INFO] - Creating per-keypoint plot: Validation Loss — right_knee
+[2026-04-18 10:03:54,344][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_validation_loss_dark.svg
+[2026-04-18 10:03:54,344][root][INFO] - Creating per-keypoint plot: Training RMSE — right_knee
+[2026-04-18 10:03:54,424][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_training_rmse_dark.svg
+[2026-04-18 10:03:54,424][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_knee
+[2026-04-18 10:03:54,499][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_validation_rmse_dark.svg
+[2026-04-18 10:03:54,499][root][INFO] - compare_model_training completed: created 36 plots in /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots
+[2026-04-18 10:03:54,499][root][INFO] - compare_model_training called with 7 checkpoints, outputdir=/home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots, suffix=
+[2026-04-18 10:03:54,499][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,500][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,500][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,501][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,501][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,502][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,502][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,503][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,503][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,503][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,503][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,504][root][INFO] - Loaded training data for type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs: (300, 38)
+[2026-04-18 10:03:54,504][root][INFO] - Looking for training file: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,504][root][WARNING] - Training file not found or empty: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs/training_losses.txt
+[2026-04-18 10:03:54,504][root][INFO] - Loaded data for 6 models: ['type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs', 'type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs']
+[2026-04-18 10:03:54,504][root][INFO] - Creating plot: Training Loss
+[2026-04-18 10:03:54,580][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_training_loss.svg
+[2026-04-18 10:03:54,580][root][INFO] - Creating plot: Validation Loss
+[2026-04-18 10:03:54,822][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_validation_loss.svg
+[2026-04-18 10:03:54,822][root][INFO] - Creating plot: Training RMSE
+[2026-04-18 10:03:54,895][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_training_rmse.svg
+[2026-04-18 10:03:54,895][root][INFO] - Creating plot: Validation RMSE
+[2026-04-18 10:03:54,972][root][INFO] - Saved plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_validation_rmse.svg
+[2026-04-18 10:03:54,972][root][INFO] - Creating per-keypoint plot: Training Loss — left_back
+[2026-04-18 10:03:55,047][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_training_loss.svg
+[2026-04-18 10:03:55,047][root][INFO] - Creating per-keypoint plot: Validation Loss — left_back
+[2026-04-18 10:03:55,123][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_validation_loss.svg
+[2026-04-18 10:03:55,123][root][INFO] - Creating per-keypoint plot: Training RMSE — left_back
+[2026-04-18 10:03:55,196][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_training_rmse.svg
+[2026-04-18 10:03:55,196][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_back
+[2026-04-18 10:03:55,271][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_back_validation_rmse.svg
+[2026-04-18 10:03:55,271][root][INFO] - Creating per-keypoint plot: Training Loss — left_coord
+[2026-04-18 10:03:55,346][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_training_loss.svg
+[2026-04-18 10:03:55,346][root][INFO] - Creating per-keypoint plot: Validation Loss — left_coord
+[2026-04-18 10:03:55,419][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_validation_loss.svg
+[2026-04-18 10:03:55,419][root][INFO] - Creating per-keypoint plot: Training RMSE — left_coord
+[2026-04-18 10:03:55,498][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_training_rmse.svg
+[2026-04-18 10:03:55,498][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_coord
+[2026-04-18 10:03:55,572][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_coord_validation_rmse.svg
+[2026-04-18 10:03:55,573][root][INFO] - Creating per-keypoint plot: Training Loss — left_hip
+[2026-04-18 10:03:55,650][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_training_loss.svg
+[2026-04-18 10:03:55,650][root][INFO] - Creating per-keypoint plot: Validation Loss — left_hip
+[2026-04-18 10:03:55,802][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_validation_loss.svg
+[2026-04-18 10:03:55,802][root][INFO] - Creating per-keypoint plot: Training RMSE — left_hip
+[2026-04-18 10:03:55,873][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_training_rmse.svg
+[2026-04-18 10:03:55,873][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_hip
+[2026-04-18 10:03:55,945][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_hip_validation_rmse.svg
+[2026-04-18 10:03:55,945][root][INFO] - Creating per-keypoint plot: Training Loss — left_knee
+[2026-04-18 10:03:56,017][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_training_loss.svg
+[2026-04-18 10:03:56,017][root][INFO] - Creating per-keypoint plot: Validation Loss — left_knee
+[2026-04-18 10:03:56,088][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_validation_loss.svg
+[2026-04-18 10:03:56,088][root][INFO] - Creating per-keypoint plot: Training RMSE — left_knee
+[2026-04-18 10:03:56,163][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_training_rmse.svg
+[2026-04-18 10:03:56,163][root][INFO] - Creating per-keypoint plot: Validation RMSE — left_knee
+[2026-04-18 10:03:56,233][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_left_knee_validation_rmse.svg
+[2026-04-18 10:03:56,233][root][INFO] - Creating per-keypoint plot: Training Loss — right_back
+[2026-04-18 10:03:56,305][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_training_loss.svg
+[2026-04-18 10:03:56,305][root][INFO] - Creating per-keypoint plot: Validation Loss — right_back
+[2026-04-18 10:03:56,381][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_validation_loss.svg
+[2026-04-18 10:03:56,381][root][INFO] - Creating per-keypoint plot: Training RMSE — right_back
+[2026-04-18 10:03:56,453][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_training_rmse.svg
+[2026-04-18 10:03:56,453][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_back
+[2026-04-18 10:03:56,525][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_back_validation_rmse.svg
+[2026-04-18 10:03:56,525][root][INFO] - Creating per-keypoint plot: Training Loss — right_coord
+[2026-04-18 10:03:56,595][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_training_loss.svg
+[2026-04-18 10:03:56,595][root][INFO] - Creating per-keypoint plot: Validation Loss — right_coord
+[2026-04-18 10:03:56,671][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_validation_loss.svg
+[2026-04-18 10:03:56,671][root][INFO] - Creating per-keypoint plot: Training RMSE — right_coord
+[2026-04-18 10:03:56,746][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_training_rmse.svg
+[2026-04-18 10:03:56,746][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_coord
+[2026-04-18 10:03:56,818][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_coord_validation_rmse.svg
+[2026-04-18 10:03:56,819][root][INFO] - Creating per-keypoint plot: Training Loss — right_hip
+[2026-04-18 10:03:56,894][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_training_loss.svg
+[2026-04-18 10:03:56,894][root][INFO] - Creating per-keypoint plot: Validation Loss — right_hip
+[2026-04-18 10:03:57,059][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_validation_loss.svg
+[2026-04-18 10:03:57,060][root][INFO] - Creating per-keypoint plot: Training RMSE — right_hip
+[2026-04-18 10:03:57,135][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_training_rmse.svg
+[2026-04-18 10:03:57,135][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_hip
+[2026-04-18 10:03:57,207][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_hip_validation_rmse.svg
+[2026-04-18 10:03:57,207][root][INFO] - Creating per-keypoint plot: Training Loss — right_knee
+[2026-04-18 10:03:57,278][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_training_loss.svg
+[2026-04-18 10:03:57,278][root][INFO] - Creating per-keypoint plot: Validation Loss — right_knee
+[2026-04-18 10:03:57,351][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_validation_loss.svg
+[2026-04-18 10:03:57,351][root][INFO] - Creating per-keypoint plot: Training RMSE — right_knee
+[2026-04-18 10:03:57,425][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_training_rmse.svg
+[2026-04-18 10:03:57,426][root][INFO] - Creating per-keypoint plot: Validation RMSE — right_knee
+[2026-04-18 10:03:57,497][root][INFO] - Saved per-keypoint plot: /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots/comparison_per_kp_right_knee_validation_rmse.svg
+[2026-04-18 10:03:57,497][root][INFO] - compare_model_training completed: created 36 plots in /home/hippolyte/projects/my_DISK/results/comparisons/test_2026-04-18_10-02-39_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper/plots

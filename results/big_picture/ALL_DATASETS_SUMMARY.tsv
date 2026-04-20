@@ -1,0 +1,45 @@
+Type	Split	Variant	Num_Sequences	Seq_Length	Num_Features	Total_Timepoints	Mean_Length	Dataset
+Original (Full-length)	train	-	18	22982	30	413676	22982.00	CP1B_CLB_60_stride30
+─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	CP1B_CLB_60_stride30
+Windowed (60-stride30)	train	w-0-nans	5117	60	30	307020	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	train	w-1-nans	11030	60	30	661800	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	train	w-all-nans	15922	60	30	955320	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	val	w-0-nans	1037	60	30	62220	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	val	w-1-nans	2321	60	30	139260	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	val	w-all-nans	3382	60	30	202920	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	test	w-0-nans	1035	60	30	62100	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	test	w-1-nans	2307	60	30	138420	60.00	CP1B_CLB_60_stride30
+Windowed (60-stride30)	test	w-all-nans	3382	60	30	202920	60.00	CP1B_CLB_60_stride30
+Original (Full-length)	train	-	14	6605	30	92470	6605.00	CP1B_FL2_60_stride30
+─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	CP1B_FL2_60_stride30
+Windowed (60-stride30)	train	w-0-nans	600	60	30	36000	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	train	w-1-nans	1969	60	30	118140	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	train	w-all-nans	3570	60	30	214200	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	val	w-0-nans	3	60	30	180	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	val	w-1-nans	167	60	30	10020	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	val	w-all-nans	476	60	30	28560	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	test	w-0-nans	114	60	30	6840	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	test	w-1-nans	311	60	30	18660	60.00	CP1B_FL2_60_stride30
+Windowed (60-stride30)	test	w-all-nans	476	60	30	28560	60.00	CP1B_FL2_60_stride30
+Original (Full-length)	train	-	97	12766	30	1238302	12766.00	INH_CLB_60_stride30
+─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	INH_CLB_60_stride30
+Windowed (60-stride30)	train	w-0-nans	19939	60	30	1196340	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	train	w-1-nans	35044	60	30	2102640	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	train	w-all-nans	43941	60	30	2636460	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	val	w-0-nans	4244	60	30	254640	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	val	w-1-nans	7422	60	30	445320	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	val	w-all-nans	9312	60	30	558720	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	test	w-0-nans	4217	60	30	253020	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	test	w-1-nans	7371	60	30	442260	60.00	INH_CLB_60_stride30
+Windowed (60-stride30)	test	w-all-nans	9312	60	30	558720	60.00	INH_CLB_60_stride30
+Original (Full-length)	train	-	72	3375	30	243000	3375.00	INH_FL2_60_stride30
+─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	─────────────	INH_FL2_60_stride30
+Windowed (60-stride30)	train	w-0-nans	1961	60	30	117660	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	train	w-1-nans	5792	60	30	347520	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	train	w-all-nans	9753	60	30	585180	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	val	w-0-nans	171	60	30	10260	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	val	w-1-nans	776	60	30	46560	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	val	w-all-nans	1280	60	30	76800	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	test	w-0-nans	361	60	30	21660	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	test	w-1-nans	826	60	30	49560	60.00	INH_FL2_60_stride30
+Windowed (60-stride30)	test	w-all-nans	1280	60	30	76800	60.00	INH_FL2_60_stride30

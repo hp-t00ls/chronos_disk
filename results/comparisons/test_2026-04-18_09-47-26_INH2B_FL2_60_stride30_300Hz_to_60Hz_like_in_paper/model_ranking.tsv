@@ -1,0 +1,9 @@
+model	PCK@0.01	RMSE	MPJPE	param_count	Params_W0	Params_W1
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.771	0.036	0.031	0		
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.704	0.045	0.039	0		
+linear_interp	0.708	0.046	0.038	0		
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.68	0.046	0.04	0		
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.717	0.057	0.049	0		
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.67	0.059	0.05	0		
+type-hierarchical_disk_mu_sigma-False_hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.612	0.072	0.06	0		
+type-transformer_mu_sigma-False_transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs	0.691	0.083	0.062	0		

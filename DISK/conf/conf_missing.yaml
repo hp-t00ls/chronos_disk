@@ -9,23 +9,23 @@ defaults:
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
    #- network: transformer
-   - network: hierarchical_disk/hierarchical_disk_3d
+   - network: hierarchical_disk/hierarchical_disk_7
 
 hydra:
   job:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_3d_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_7_${dataset.name}_${training.epochs}_epochs
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets
 dataset:
-  name: inter_INH_FL2_60_stride30_300Hz_to_60Hz
+  name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # path from datasets folder, can be left blank if not using st_gcn as network
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
 training: # a priori not to be changed
-  epochs: 1000
+  epochs: 1500
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -63,16 +63,16 @@ feed_data:
   transforms:
     add_missing:
       pad: [1, 0]
-      indep_keypoints: False
+      indep_keypoints: True
       files:
        # TOCHANGE:
        # first proba missing, then missing length. order matters!
        # the 3rd file specifying the number of simultaneous missing keypoints is optional
        # path from datasets folder
-       # - ${dataset.name}/proba_missing.csv
-       # - ${dataset.name}/proba_missing_length.csv
-        - ${dataset.name}/proba_missing_set_keypoints.csv
-        - ${dataset.name}/proba_missing_length_set_keypoints.csv
+        - ${dataset.name}/proba_missing.csv
+        - ${dataset.name}/proba_missing_length.csv
+       # - ${dataset.name}/proba_missing_set_keypoints.csv
+       # - ${dataset.name}/proba_missing_length_set_keypoints.csv
       n_distinct_missing: null  # null = random n_distinct, int = fixed n_distinct
     viewinvariant: true
     normalize: false
