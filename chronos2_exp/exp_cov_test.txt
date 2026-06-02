@@ -1,0 +1,3 @@
+--multivariate true --max-sequences 1
+--multivariate true --covariate-keypoints left_back right_back --max-sequences 1
+--multivariate true --covariate-keypoints left_back --max-sequences 1

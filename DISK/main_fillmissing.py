@@ -12,11 +12,12 @@ import logging
 import pandas as pd
 import hydra
 from omegaconf import DictConfig
+import yaml
 import json
 
 from DISK.utils.dataset_utils import load_datasets
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
-    save_checkpoint
+    save_checkpoint, compute_present_timepoints_pct
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -89,6 +90,78 @@ def my_app(_cfg: DictConfig) -> None:
     val_loader = DataLoader(val_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
                             num_workers=_cfg.training.n_cpus)
     
+    # SANITY CHECK: Log average missingness in training data with detailed tables
+    logging.info("\n" + "="*70)
+    logging.info("DATA SANITY CHECK: Missingness Analysis")
+    logging.info("="*70)
+    
+    missing_per_kp = np.zeros(dataset_constants.N_KEYPOINTS)
+    n_distinct_missing_per_sample = []
+    total_samples = 0
+    
+    for data_dict in train_loader:
+        mask_holes = data_dict['mask_holes'].numpy()  # shape: (batch, time, keypoints)
+        missing_per_kp += np.sum(mask_holes, axis=(0, 1))  # sum over batch and time
+        
+        # Count distinct keypoints missing per sample (not total missing values)
+        for i in range(mask_holes.shape[0]):
+            n_distinct = np.sum(np.any(mask_holes[i], axis=0))  # how many keypoints have at least one missing
+            n_distinct_missing_per_sample.append(n_distinct)
+        
+        total_samples += mask_holes.shape[0]
+    
+    total_timepoints = total_samples * dataset_constants.SEQ_LENGTH
+    pct_missing_per_kp = (missing_per_kp / total_timepoints) * 100
+    
+    # TABLE 1: Per-Keypoint Statistics
+    logging.info(f"\nTABLE 1: Per-Keypoint Missing Statistics ({total_samples} samples analyzed)")
+    logging.info("-" * 45)
+    logging.info(f"{'Keypoint Name':<25} | {'Missing %':>10}")
+    logging.info("-" * 45)
+    for i, kp in enumerate(dataset_constants.KEYPOINTS):
+        logging.info(f"{kp:<25} | {pct_missing_per_kp[i]:>9.2f}%")
+    logging.info("-" * 45)
+    
+    # TABLE 2: Distribution of # Distinct Missing Keypoints per Sample
+    n_distinct_array = np.array(n_distinct_missing_per_sample)
+    unique_counts, count_freq = np.unique(n_distinct_array, return_counts=True)
+    pct_samples = (count_freq / len(n_distinct_array)) * 100
+    
+    logging.info(f"\nTABLE 2: Distribution of Distinct # Missing Keypoints per Sample")
+    logging.info("-" * 50)
+    logging.info(f"{'# Distinct Missing KPs':<25} | {'% of Samples':>20}")
+    logging.info("-" * 50)
+    for count, freq, pct in zip(unique_counts, count_freq, pct_samples):
+        logging.info(f"{int(count):<25} | {pct:>19.2f}%")
+    logging.info("-" * 50)
+    
+    logging.info(f"\nSummary:")
+    logging.info(f"  Total samples: {total_samples}")
+    logging.info(f"  Total timepoints: {total_timepoints}")
+    logging.info(f"  Avg # distinct missing keypoints/sample: {np.mean(n_distinct_array):.2f}")
+    logging.info(f"  Overall missing rate: {(np.sum(missing_per_kp) / total_timepoints / dataset_constants.N_KEYPOINTS) * 100:.2f}%")
+    logging.info("="*70 + "\n")
+    
+    # Log present timepoints statistics
+    logging.info("\n" + "="*70)
+    logging.info("PRESENT TIMEPOINTS ANALYSIS")
+    logging.info("="*70)
+    present_stats = compute_present_timepoints_pct(torch.cat([data_dict['mask_holes'] for data_dict in train_loader]).numpy(), dataset_constants.SEQ_LENGTH)
+    logging.info(f"Train set - Present timepoints per sample (averaged over keypoints):")
+    logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
+    logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
+    logging.info(f"  Range: {present_stats['min_count']:.0f}-{present_stats['max_count']:.0f} timepoints ({present_stats['min_pct']:.1f}%-{present_stats['max_pct']:.1f}%)")
+    
+    # Per-keypoint table
+    logging.info(f"\nTABLE: Per-Keypoint Present Timepoints (averaged over {len(present_stats['per_sample_pct'])} samples)")
+    logging.info("-" * 50)
+    logging.info(f"{'Keypoint Name':<25} | {'Present Count':>10} | {'Present %':>10}")
+    logging.info("-" * 50)
+    for i, kp in enumerate(dataset_constants.KEYPOINTS):
+        logging.info(f"{kp:<25} | {present_stats['per_keypoint_count'][i]:>10.1f} | {present_stats['per_keypoint_pct'][i]:>9.1f}%")
+    logging.info("-" * 50)
+    logging.info("="*70 + "\n")
+    
     # override val_loader with fixed holes if requested
     fixed_val = _cfg.feed_data.transforms.add_missing.get('fixed_val', False)
 
@@ -127,7 +200,7 @@ def my_app(_cfg: DictConfig) -> None:
         w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
         w1_params = sum(p.numel() for p in model.transformer_model.parameters())
         param_stats = {
-            'Model_Type': 'Hierarchical',
+            'Model_Type': _cfg.network.type,
             'Params_W0': w0_params,
             'Params_W1': w1_params,
             'Params_Total': total_params
@@ -150,6 +223,49 @@ def my_app(_cfg: DictConfig) -> None:
     stats_path = os.path.join(outputdir, 'model_params.json')
     with open(stats_path, 'w') as f:
         json.dump(param_stats, f, indent=4)
+
+    # Add the network configuration path to config.yaml
+    hydra_config_yaml = os.path.join(outputdir, '.hydra', 'config.yaml')
+    conf_missing_path = os.path.join(basedir, 'DISK', 'conf', 'conf_missing.yaml')
+    
+    if os.path.exists(hydra_config_yaml) and os.path.exists(conf_missing_path):
+        with open(conf_missing_path, 'r') as f:
+            conf_data = yaml.safe_load(f)
+        
+        # Extract network config path from defaults
+        if conf_data and 'defaults' in conf_data:
+            for item in conf_data['defaults']:
+                if isinstance(item, dict) and 'network' in item:
+                    network_config_name = item['network']
+                    network_conf_file = os.path.join(basedir, 'DISK', 'conf', 'network', f'{network_config_name}.yaml')
+                    
+                    # Convert to relative path format: everything after network/
+                    if 'network/' in network_conf_file:
+                        relative_conf_network = network_conf_file.split('network/')[-1]
+                    else:
+                        relative_conf_network = f'{network_config_name}.yaml'
+                    
+                    # Read current config and insert conf_network after network section
+                    with open(hydra_config_yaml, 'r') as f:
+                        lines = f.readlines()
+                    
+                    # Find the line after the network section ends
+                    insert_index = 0
+                    in_network_section = False
+                    for i, line in enumerate(lines):
+                        if line.startswith('network:'):
+                            in_network_section = True
+                        elif in_network_section and line and not line.startswith(' ') and not line.startswith('\t'):
+                            insert_index = i
+                            break
+                    
+                    # Insert the conf_network line
+                    if insert_index > 0:
+                        lines.insert(insert_index, f'conf_network: {relative_conf_network}\n')
+                        with open(hydra_config_yaml, 'w') as f:
+                            f.writelines(lines)
+                        logging.info(f'Network config recorded: {relative_conf_network}')
+                    break
 
     #logging.info(f'{model}')
     #logging.info(f'Nb of NN parameters: {np.sum([p.numel() for p in model.parameters() if p.requires_grad])}')
@@ -273,9 +389,11 @@ def my_app(_cfg: DictConfig) -> None:
                 
                 # Log per-keypoint losses and RMSEs
                 for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
-                    writer.add_scalar(f'Loss_per_kp/kp_{kp_idx}', kp_loss, global_step=ith_epoch)
+                    kp_name = dataset_constants.KEYPOINTS[kp_idx]
+                    writer.add_scalar(f'Loss_per_kp/{kp_name}', kp_loss, global_step=ith_epoch)
                 for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
-                    writer.add_scalar(f'RMSE_per_kp/kp_{kp_idx}', kp_rmse, global_step=ith_epoch)
+                    kp_name = dataset_constants.KEYPOINTS[kp_idx]
+                    writer.add_scalar(f'RMSE_per_kp/{kp_name}', kp_rmse, global_step=ith_epoch)
 
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
@@ -350,6 +468,7 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info("==================================================")
         logging.info("Starting automatic evaluation...")
         import subprocess
+        from omegaconf import OmegaConf  # Ensure this is imported
         
         # Use relative path since we're running subprocess with cwd=basedir
         script_path = os.path.join("DISK", "test_fillmissing.py")
@@ -359,7 +478,7 @@ def my_app(_cfg: DictConfig) -> None:
         # Build the test output directory: results/models/{network_type}/test_{checkpoint_name}
         test_output_dir = os.path.join("results", "models", _cfg.network.type, "test", f"test_{checkpoint_name}")
         
-        # Build the command with Hydra overrides
+        # Build the base command with Hydra overrides
         cmd = [
             sys.executable,
             script_path,
@@ -369,8 +488,8 @@ def my_app(_cfg: DictConfig) -> None:
             # 2. Checkpoint path: point it to the model you just trained
             f"evaluate.checkpoints=[{outputdir}]",
             
-            # 3. Dataset & Padding Overrides
-            f"dataset.name={_cfg.dataset.name}",  # Match the training dataset
+            # 3. Dataset Overrides
+            f"dataset.name={_cfg.dataset.name}",  
             "dataset.stride=30",
             
             # 4. Hardware & Batching
@@ -378,21 +497,52 @@ def my_app(_cfg: DictConfig) -> None:
             "evaluate.batch_size=32",
             
             # 5. Evaluation specific settings
-            "evaluate.original_coordinates=true",
+            "evaluate.original_coordinates=false",
             "evaluate.n_plots=5", 
-            
-            # 6. Retrieve ALL transform parameters from training config to match training exactly
-            f"feed_data.transforms.add_missing.merge_keypoints={_cfg.feed_data.transforms.add_missing.get('merge_keypoints', False)}",
-            f"feed_data.transforms.add_missing.pad={_cfg.feed_data.transforms.add_missing.get('pad', [1, 0])}", 
-            # Pass files from training config (format as comma-separated for Hydra)
-            f"feed_data.transforms.add_missing.files=[{','.join(_cfg.feed_data.transforms.add_missing.get('files', []))}]",
-            
-            # Tip: For an auto-test, you might want to lower n_repeat to 1 to save time, 
-            # rather than running the full 5 repeats defined in your yaml.
             "evaluate.n_repeat=1" 
         ]
         
-        logging.info(f"Running command: {' '.join(cmd)}")
+        # 6. Dynamically retrieve ALL transform parameters to match training exactly
+        if 'transforms' in _cfg.feed_data and _cfg.feed_data.transforms is not None:
+            # Convert the Hydra DictConfig to a standard Python dictionary
+            transforms_config = OmegaConf.to_container(_cfg.feed_data.transforms, resolve=True)
+            
+            def flatten_for_hydra(d, parent_key='', add_plus_prefix=False):
+                """Recursively flattens a dictionary into Hydra CLI dot-notation overrides."""
+                items = []
+                for k, v in d.items():
+                    new_key = f"{parent_key}.{k}" if parent_key else k
+                    if isinstance(v, dict):
+                        items.extend(flatten_for_hydra(v, new_key, add_plus_prefix=True))
+                    elif isinstance(v, list):
+                        # Format lists for Hydra CLI: [val1,val2] with quotes for strings
+                        list_str = ",".join([f"'{item}'" if isinstance(item, str) else str(item) for item in v])
+                        prefix = "+" if add_plus_prefix else ""
+                        items.append(f"{prefix}{new_key}=[{list_str}]")
+                    elif isinstance(v, str):
+                        prefix = "+" if add_plus_prefix else ""
+                        items.append(f"{prefix}{new_key}='{v}'")
+                    elif v is None:
+                        prefix = "+" if add_plus_prefix else ""
+                        items.append(f"{prefix}{new_key}=null")
+                    else:
+                        prefix = "+" if add_plus_prefix else ""
+                        items.append(f"{prefix}{new_key}={v}")
+                return items
+
+            # Generate the list of overrides and append them to the command
+            transform_overrides = flatten_for_hydra(transforms_config, parent_key="feed_data.transforms")
+            cmd.extend(transform_overrides)
+        
+        logging.info(f"Running command: \n {' '.join(cmd)}")
+        
+        try:
+            # check=True ensures an exception is raised if the test script fails
+            # cwd=basedir ensures the subprocess runs from the project root
+            subprocess.run(cmd, check=True, cwd=basedir)
+            logging.info("Automatic evaluation completed successfully.")
+        except subprocess.CalledProcessError as e:
+            logging.error(f"[ERROR][MAIN_FILLMISSING] Evaluation subprocess failed with exit code {e.returncode}")
         
         try:
             # check=True ensures an exception is raised if the test script fails

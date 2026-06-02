@@ -10,6 +10,11 @@ from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, add_missing=True):
     transforms = []
+    if _cfg.feed_data.transforms.viewinvariant:
+        
+        transforms.append(ViewInvariant(proba=1, divider=divider, verbose=0, 
+                                        index_frame=int(length_input_seq / 2),
+                                        outputdir=outputdir))
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
         length_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', _cfg.feed_data.transforms.add_missing.files[1]))
@@ -51,9 +56,6 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                                                           verbose=0, proba=1, outputdir=outputdir)
             transforms.append(addmissing_transform)
 
-    if _cfg.feed_data.transforms.viewinvariant:
-        transforms.append(ViewInvariant(proba=1, divider=divider, verbose=0, index_frame=int(length_input_seq / 2),
-                                        outputdir=outputdir))
     if _cfg.feed_data.transforms.normalize:
         transforms.append(Normalize(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     if _cfg.feed_data.transforms.normalizecube:
@@ -107,7 +109,7 @@ class ViewInvariant(Transform):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.index_frame = kwargs['index_frame']
-
+        
     def __str__(self):
         return 'ViewInvariant'
 
@@ -540,8 +542,9 @@ class AddMissing_LengthProba(Transform):
 
         super().__init__(**kwargs)
 
-    def __call__(self, x, *args, verbose_sample=False, **kwargs):
+    def __call__(self, x, *args, x_supp=(), **kwargs):
         # x of shape (time points, keypoints, 3 or 4)
+        verbose_sample = kwargs.get('verbose_sample', False)
         x_with_holes = np.array(x, dtype=np.float32)
 
         if np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
@@ -610,7 +613,7 @@ class AddMissing_LengthProba(Transform):
                             index_rd_kp = self.list_keypoints.index(rd_kp)
                         x_with_holes[start_missing:end_missing, index_rd_kp, :] = missing_values_placeholder
                 else:
-                    # new behavior — pre-select n_distinct_missing keypoints, independent buffer per keypoint
+                    # new behavior - pre-select n_distinct_missing keypoints, independent buffer per keypoint
                     n_distinct = len(self.list_keypoints) if self.n_distinct_missing == 'all' else int(self.n_distinct_missing)
                     init_proba_kp = self.init_proba_df.loc[self.init_proba_df['keypoint'] != 'non_missing']
                     selected_kps = np.random.choice(
@@ -640,7 +643,7 @@ class AddMissing_LengthProba(Transform):
             if v == 0:
                 print("nb of missing values:", v)
 
-        return x_with_holes
+        return x_with_holes, x_supp, kwargs
 
 
 def transform_x(x, transformations, **kwargs):
@@ -651,19 +654,18 @@ def transform_x(x, transformations, **kwargs):
     :param kwargs:
     :return:
     '''
-    if isinstance(transformations[0], AddMissing_LengthProba):
-        x_supp = (np.copy(x),)  # the supp sample is the one without holes, but other reflection, normalization, ...
-        # will be computed on x and applied both on x_gt and x
-        x = transformations[0](x, **kwargs)  # the main sample is the one with holes
-        # in the case, where no hole is added, x is original x, and x_gt is None
-    else:
-        x_supp = ()
-        x = transformations[0](x, **kwargs)
+    x_supp = ()
 
-    for t in transformations[1:]:
-        if isinstance(t, Swap2Kp):
+    for t in transformations:
+        if isinstance(t, AddMissing_LengthProba) and len(x_supp) == 0:
+            x_supp = (np.copy(x),)  # the supp sample is the one without holes, but other reflection, normalization, ...
+            # will be computed on x and applied both on x_gt and x
+            x, x_supp, kwargs = t(x, x_supp=x_supp, **kwargs)  # the main sample is the one with holes
+            # in the case, where no hole is added, x is original x, and x_gt is None
+        elif isinstance(t, Swap2Kp):
             x, x_supp, kwargs = t(x, x_supp=x_supp, **kwargs)
         else:
+            #x = transformations[0](x, **kwargs)
             x, x_supp, kwargs = t(x, x_supp=x_supp, **kwargs)
 
     return x, x_supp, kwargs

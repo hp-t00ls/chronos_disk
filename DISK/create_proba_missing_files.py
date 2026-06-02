@@ -276,23 +276,17 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                           outputdir=plots_dir)
 
         def count_vs_keypoint():
-            import matplotlib.pyplot as plt
             keypoints = df['keypoint'].unique()
             pivot_df = df.sample(min(df.shape[0] - 1, 5000), replace=False).groupby(['keypoint', 'original'])['index_sample'].agg('count').reset_index().rename({'index_sample': 'count'}, axis=1)
-            # Convert count to float to avoid pandas type casting issues
             pivot_df['count'] = pivot_df['count'].astype(float)
             if not no_original_missing:
                 pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
             pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
             print(pivot_df['count'])
-            # Use barplot instead of catplot to work with plot_save's figure management
-            fig, ax = plt.subplots(figsize=(10, max(4, len(keypoints) // 3)))
-            sns.barplot(data=pivot_df, x='keypoint', y='count', hue='original', ax=ax, alpha=0.9)
-            ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha='right')
-            ax.set_title(f'Count vs Keypoint ({split_name}{dataset_type})')
+            sns.catplot(data=pivot_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
+                        height=max(5, len(keypoints) // 10))
             if no_original_missing:
-                ax.axhline(y=1 / len(keypoints), label='original', linestyle='--', color='gray')
-            plt.tight_layout()
+                plt.axvline(x=1 / len(keypoints), label='original')
 
         if not (no_original_missing and initial):
             plot_save(count_vs_keypoint, ~initial, title=f'count_vs_keypoint{suffix}', only_png=False,
@@ -365,6 +359,185 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                     only_png=False, outputdir=plots_dir)
 
         logging.info(f'Done with initial = {initial}')
+
+    # =====================================================================
+    # BONUS: Process TEST dataset with AddMissing transform (preview of test distribution)
+    # =====================================================================
+    logging.info("=" * 80)
+    logging.info("BONUS: Processing TEST dataset with AddMissing transform")
+    logging.info("  Preview of what test missing distribution will look like when testing")
+    logging.info("=" * 80)
+    
+    # Load probability files that were just generated
+    length_proba_df = pd.read_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'))
+    init_proba = pd.read_csv(os.path.join(outputdir, f'proba_missing{suffix}.csv'))
+    
+    # Create AddMissing transform
+    n_distinct_missing = _cfg.add_missing.n_distinct_missing if 'n_distinct_missing' in _cfg.add_missing else None
+    addmissing_transform = AddMissing_LengthProba(length_proba_df, dataset_constants.KEYPOINTS, init_proba,
+                                                proba_n_missing=None,
+                                                n_distinct_missing=n_distinct_missing,
+                                                divider=dataset_constants.DIVIDER,
+                                                indep_keypoints=_cfg.indep_keypoints,
+                                                pad=(0, 0), verbose=0, proba=1)
+    transform = [addmissing_transform]
+    
+    # Reload test dataset with the transform applied
+    _, _, test_dataset_with_transform = load_datasets(dataset_name=_cfg.dataset_name,
+                                                       suffix='_w-all-nans',
+                                                       dataset_constants=dataset_constants,
+                                                       transform=transform,
+                                                       dataset_type='supervised',
+                                                       root_path=basedir,
+                                                       outputdir=outputdir,
+                                                       skeleton_file=_cfg.skeleton_file,
+                                                       verbose=0)
+    
+    test_loader = DataLoader(test_dataset_with_transform, batch_size=1, shuffle=False)
+    
+    df_test = pd.DataFrame(columns=['index_sample', 'length', 'keypoint', 'original'])
+    i_data = 0
+    
+    logging.info(f'Starting to process test data with {len(test_dataset_with_transform)} samples...')
+    
+    # Process test data with same logic as train (collect both original and fake)
+    for data_dict in tqdm(test_loader):
+        mask_holes = data_dict['mask_holes']
+        mask_original = data_dict['original_mask']
+        if torch.any(mask_original == 0):
+            '''original hole'''
+            out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
+            original = True
+            for (_, length_nan, keypoint_name) in out:
+                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+            out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
+                            ['non_missing'], target_val=0)
+            for (_, length_nan, name) in out:
+                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
+            i_data += 1
+        elif torch.all(mask_original == 1) and torch.any(mask_holes == 1):
+            original = False
+            out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
+            for (_, length_nan, keypoint_name) in out:
+                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+            out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
+                            ['non_missing'], target_val=0)
+            for (_, length_nan, name) in out:
+                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
+            i_data += 1
+    
+    df_test = df_test.convert_dtypes()
+    logging.info(f'Done with test dataset processing')
+    logging.info(f'[TEST] Collected {len(df_test[df_test["original"]])} original missing entries')
+    logging.info(f'[TEST] Collected {len(df_test[~df_test["original"]])} artificially added missing entries')
+    
+    # Set split_name to 'test' for plot titles
+    split_name_test = 'test'
+    
+    # Generate same plots as train data
+    def hist_length_original_vs_fake_test():
+        plt.figure()
+        bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
+        plt.hist(df_test.loc[df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                 label='original', density=True, color='cornflowerblue')
+        plt.hist(df_test.loc[~df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                 label='fake', density=True, color='seagreen')
+        plt.title(f'Histogram of Missing Segment Length ({split_name_test}{dataset_type})')
+        plt.legend()
+
+    plot_save(hist_length_original_vs_fake_test, True,
+              title=f'hist_length_original_vs_fake_test{suffix}',
+              only_png=False, outputdir=plots_dir)
+
+    def hist_length_per_keypoint_test():
+        keypoints = df_test.loc[df_test['keypoint'] != 'non_missing', 'keypoint'].unique()
+        n_rows = int(np.ceil(np.sqrt(len(keypoints))))
+        n_cols = int(np.ceil(len(keypoints) / n_rows))
+        fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 3, n_rows * 3))
+        axes = axes.flatten()
+        bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
+        for ikp, kp in enumerate(keypoints):
+            distrib = df_test.loc[(df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
+            weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
+            axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
+                           label='original', linewidth=2)
+            distrib = df_test.loc[(~df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
+            weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
+            axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
+                           label='fake', linewidth=2)
+            axes[ikp].set_title(kp)
+            if ikp == 0:
+                axes[ikp].legend()
+        fig.suptitle(f'Histogram of Missing Segment Length per Keypoint ({split_name_test}{dataset_type})', fontsize=14, y=1.00)
+        plt.tight_layout()
+
+    plot_save(hist_length_per_keypoint_test, True, title=f'hist_length_per_keypoint_test{suffix}', only_png=True,
+                  outputdir=plots_dir)
+
+    def count_vs_keypoint_test():
+        keypoints = df_test['keypoint'].unique()
+        pivot_df = df_test.sample(min(df_test.shape[0] - 1, 5000), replace=False).groupby(['keypoint', 'original'])['index_sample'].agg('count').reset_index().rename({'index_sample': 'count'}, axis=1)
+        pivot_df['count'] = pivot_df['count'].astype(float)
+        pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
+        pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
+        sns.catplot(data=pivot_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
+                    height=max(5, len(keypoints) // 10))
+
+    plot_save(count_vs_keypoint_test, True, title=f'count_vs_keypoint_test{suffix}', only_png=False,
+              outputdir=plots_dir)
+
+    if _cfg.indep_keypoints:
+        def mean_length_per_keypoint_original_vs_fake_test():
+            """Plot mean segment length per keypoint comparing original vs fake"""
+            df_kp = df_test.loc[df_test['keypoint'] != 'non_missing', :].copy()
+            
+            if len(df_kp) == 0:
+                return
+            
+            keypoints_list = sorted(df_kp['keypoint'].dropna().unique())
+            
+            mean_lengths_original = []
+            mean_lengths_fake = []
+            
+            for kp in keypoints_list:
+                orig_lengths = df_kp.loc[(df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
+                if len(orig_lengths) > 0:
+                    mean_lengths_original.append(orig_lengths.mean())
+                else:
+                    mean_lengths_original.append(0)
+                
+                fake_lengths = df_kp.loc[(~df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
+                if len(fake_lengths) > 0:
+                    mean_lengths_fake.append(fake_lengths.mean())
+                else:
+                    mean_lengths_fake.append(0)
+            
+            fig, ax = plt.subplots(figsize=(max(12, len(keypoints_list) * 0.8), 5))
+            
+            x = np.arange(len(keypoints_list))
+            width = 0.35
+            
+            bars1 = ax.bar(x - width/2, mean_lengths_original, width, label='original', 
+                          alpha=0.7, color='cornflowerblue')
+            bars2 = ax.bar(x + width/2, mean_lengths_fake, width, label='fake', 
+                          alpha=0.7, color='seagreen')
+            
+            ax.set_xlabel('Keypoint')
+            ax.set_ylabel('Mean Segment Length')
+            ax.set_title(f'Mean Missing Segment Length per Keypoint ({split_name_test}{dataset_type})')
+            ax.set_xticks(x)
+            ax.set_xticklabels(keypoints_list, rotation=45, ha='right')
+            ax.legend()
+            ax.grid(axis='y', alpha=0.3)
+            plt.tight_layout()
+        
+        plot_save(mean_length_per_keypoint_original_vs_fake_test, True,
+                title=f'mean_length_per_keypoint_original_vs_fake_test{suffix}',
+                only_png=False, outputdir=plots_dir)
+    
+    logging.info("=" * 80)
+    logging.info("Test dataset analysis completed")
+    logging.info("=" * 80)
 
 
 if __name__ == '__main__':

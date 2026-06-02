@@ -1,6 +1,7 @@
 import numpy as np
 import torch
 import logging
+import os
 
 from DISK.models.TCN import TemporalConvNet
 from DISK.models.stgcn_AE import STGCN_Model
@@ -8,6 +9,7 @@ from DISK.models.sts_gcn import STS_GCN
 from DISK.models.GRU_models import BiGRU
 from DISK.models.transformer import TransformerModel
 from DISK.models.transformer import PKEncoder, HierarchicalDISK, PKEncoderStandalone
+from DISK.models.transformer import AlternSTTransformer
 
 
 def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
@@ -174,7 +176,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         de_out = torch.moveaxis(de_out, 3, 2)\
             .reshape(input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1, n_dim)
 
-    elif cfg.network.type == 'transformer':
+    elif cfg.network.type in ['transformer', 'chronos_disk']:
         de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
         if cfg.training.mu_sigma:
             de_out, uncertainty_estimate = de_out
@@ -185,7 +187,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             out_distribution = model.distribution_output.distribution((de_out, uncertainty_estimate))
         else:
             de_out = de_out.view(
-                    (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
+                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
     
     # we need to handle the hierarchical disk and standalone pk_encoder cases 
     # because the output shape is different (they don't have the mask channel)
@@ -424,6 +426,16 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
                                  n_keypoints=dataset_constants.N_KEYPOINTS, cfg=cfg, mu_sigma=cfg.training.mu_sigma,
                                  device=device)
     
+    elif cfg.network.type == 'chronos_disk':
+        model = AlternSTTransformer(
+            input_size=dim,   # dim = DIVIDER + mask if cfg.feed_data.mask else DIVIDER
+            output_size=dataset_constants.DIVIDER,
+            max_seq_len=dataset_constants.SEQ_LENGTH,
+            n_keypoints=dataset_constants.N_KEYPOINTS,
+            cfg=cfg,
+            device=device
+        ).to(device)
+    
     # ---------------------------------------------------------
     # 1. STANDALONE W0 (Pre-training)
     # ---------------------------------------------------------
@@ -462,12 +474,25 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
         # Optional: Load frozen W0 weights for transfer learning
         w0_checkpoint_path = cfg.network.get('w0_weights_path', None)
         if w0_checkpoint_path:
-            import logging
+            # Auto-resolve directory → best epoch file, mirroring training.load logic
+            if os.path.isdir(w0_checkpoint_path):
+                candidates = [
+                    f for f in os.listdir(w0_checkpoint_path)
+                    if f.startswith('model_epoch') and not f.endswith('.txt')
+                ]
+                if not candidates:
+                    raise FileNotFoundError(f"No model_epoch* file found in {w0_checkpoint_path}")
+                if len(candidates) > 1:
+                    logging.warning(f"Multiple checkpoints in {w0_checkpoint_path}, picking: {candidates[0]}")
+                w0_checkpoint_path = os.path.join(w0_checkpoint_path, candidates[0])
+
             logging.info(f"Loading pre-trained W0 weights from {w0_checkpoint_path}")
-            checkpoint = torch.load(w0_checkpoint_path, map_location=device)
-            
-            # Filter out the 'out_proj' from the standalone wrapper
-            w0_state_dict = {k.replace('pk_encoder.', ''): v for k, v in checkpoint['model_state_dict'].items() if k.startswith('pk_encoder.')}
+            data = torch.load(w0_checkpoint_path, map_location=device)
+            w0_state_dict = {
+                k.replace('pk_encoder.', ''): v
+                for k, v in data['model_state_dict'].items()
+                if k.startswith('pk_encoder.')
+            }
             model.pk_encoder.load_state_dict(w0_state_dict)
 
             if cfg.network.get('freeze_w0', False):
@@ -476,7 +501,7 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
                     param.requires_grad = False
 
     else:
-        raise NotImplementedError(f'The only supported models are GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, pk_encoder, or hierarchical_disk. '
+        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder'
                                   f'Given: {cfg.network.type}')
     
     return model

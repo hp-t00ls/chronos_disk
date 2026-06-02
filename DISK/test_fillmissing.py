@@ -19,7 +19,7 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint, create_model_ranking, compare_model_training
+from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
 from DISK.utils.coordinates_utils import plot_sequence
@@ -29,8 +29,88 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
+# =========================================================================================
+# DIAGNOSTIC PLOTTING FUNCTION
+# =========================================================================================
+def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
+    """
+    Generates bar plots showing dataset missingness diagnostics from a binary mask.
+    mask shape: (N_seqs, Time, K_kps) where 1/True indicates a missing frame.
+    """
+    mask = mask.astype(bool)
+    n_seqs, seq_len, n_kps = mask.shape
+    
+    # 1. Number of distinct hole segments per sequence
+    seq_mask = mask.any(axis=2)
+    holes_per_seq = (np.diff(seq_mask.astype(int), axis=1, prepend=0) == 1).sum(axis=1)
+    
+    # 2. Total number of holes per keypoint
+    holes_per_kp = (np.diff(mask.astype(int), axis=1, prepend=0) == 1).sum(axis=1).sum(axis=0)
+    
+    # 3. Simultaneous holes (how many KPs missing at once?)
+    simultaneous_kps = mask.sum(axis=2).flatten()
+    simultaneous_kps = simultaneous_kps[simultaneous_kps > 0]
+
+    # 4. Average Hole Length per Keypoint
+    avg_hole_len_per_kp = []
+    for k in range(n_kps):
+        kp_mask = mask[:, :, k]  # Shape: (N_seqs, Time)
+        lengths = []
+        for seq_idx in range(n_seqs):
+            padded = np.pad(kp_mask[seq_idx].astype(int), (1, 1), 'constant')
+            diffs = np.diff(padded)
+            starts = np.where(diffs == 1)[0]
+            ends = np.where(diffs == -1)[0]
+            lengths.extend(ends - starts)
+        avg_len = np.mean(lengths) if len(lengths) > 0 else 0
+        avg_hole_len_per_kp.append(avg_len)
+
+    # --- PLOTTING ---
+    sns.set_theme(style="whitegrid")
+    fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+    
+    main_title = f"Dataset: {dataset_name}\nMissingness Diagnostics ({n_seqs} Sequences Evaluated)"
+    fig.suptitle(main_title, fontsize=16, y=0.98, fontweight='bold')
+
+    sns.countplot(x=holes_per_seq, ax=axes[0, 0], palette="viridis")
+    axes[0, 0].set_title("Hole Segments per Sequence", fontsize=13)
+    axes[0, 0].set_xlabel("Number of Holes in a Sequence", fontsize=11)
+    axes[0, 0].set_ylabel("Count of Sequences", fontsize=11)
+
+    sns.barplot(x=keypoint_names, y=holes_per_kp, ax=axes[0, 1], palette="magma")
+    axes[0, 1].set_title("Total Occurrences of Holes per Keypoint", fontsize=13)
+    axes[0, 1].set_xlabel("")
+    axes[0, 1].set_ylabel("Total Occurrences Across Dataset", fontsize=11)
+    axes[0, 1].tick_params(axis='x', rotation=45)
+
+    if len(simultaneous_kps) > 0:
+        sns.countplot(x=simultaneous_kps, ax=axes[1, 0], palette="mako")
+    axes[1, 0].set_title("Simultaneous Missing Keypoints", fontsize=13)
+    axes[1, 0].set_xlabel("Number of Keypoints Missing Simultaneously", fontsize=11)
+    axes[1, 0].set_ylabel("Count of Frames", fontsize=11)
+
+    sns.barplot(x=keypoint_names, y=avg_hole_len_per_kp, ax=axes[1, 1], palette="crest")
+    axes[1, 1].set_title("Average Hole Length per Keypoint", fontsize=13)
+    axes[1, 1].set_xlabel("")
+    axes[1, 1].set_ylabel("Average Length (Frames)", fontsize=11)
+    axes[1, 1].tick_params(axis='x', rotation=45)
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.close()
+
+
+# =========================================================================================
+# MAIN EVALUATION
+# =========================================================================================
+
 @hydra.main(version_base=None, config_path="conf", config_name="conf_test")
 def evaluate(_cfg: DictConfig) -> None:
+    import random
+    seed = 0
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed)
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
     logging.info(f'[BASEDIR] {basedir}')
@@ -88,6 +168,15 @@ def evaluate(_cfg: DictConfig) -> None:
     logging.debug(f'Full path to 1st model: {paths_to_models[0]}')
 
     assert len(model_configs) == n_models
+
+    # If dataset.name is empty or null, infer it from the first checkpoint's training config
+    if not _cfg.dataset.name:
+        if model_configs:
+            inferred_dataset_name = model_configs[0].dataset.name
+            logging.info(f'dataset.name was empty, inferred from checkpoint: {inferred_dataset_name}')
+            _cfg.dataset.name = inferred_dataset_name
+        else:
+            raise ValueError('dataset.name is empty and no checkpoints were loaded to infer it from')
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info("Device: {}".format(device))
@@ -152,6 +241,30 @@ def evaluate(_cfg: DictConfig) -> None:
                              num_workers=_cfg.evaluate.n_cpus, persistent_workers=True)
 
     criterion_seq = nn.L1Loss(reduction='none')
+    
+    # Log test set present timepoints statistics
+    logging.info("\n" + "="*70)
+    logging.info("TEST SET PRESENT TIMEPOINTS ANALYSIS")
+    logging.info("="*70)
+    all_mask_holes = []
+    for data_dict in test_loader:
+        all_mask_holes.append(data_dict['mask_holes'].numpy())
+    all_mask_holes = np.concatenate(all_mask_holes, axis=0)
+    present_stats = compute_present_timepoints_pct(all_mask_holes, dataset_constants.SEQ_LENGTH)
+    logging.info(f"Test set - Present timepoints per sample (averaged over keypoints):")
+    logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
+    logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
+    logging.info(f"  Range: {present_stats['min_count']:.0f}-{present_stats['max_count']:.0f} timepoints ({present_stats['min_pct']:.1f}%-{present_stats['max_pct']:.1f}%)")
+    
+    # Per-keypoint table
+    logging.info(f"\nTABLE: Per-Keypoint Present Timepoints (averaged over {len(present_stats['per_sample_pct'])} samples)")
+    logging.info("-" * 50)
+    logging.info(f"{'Keypoint Name':<25} | {'Present Count':>10} | {'Present %':>10}")
+    logging.info("-" * 50)
+    for i, kp in enumerate(dataset_constants.KEYPOINTS):
+        logging.info(f"{kp:<25} | {present_stats['per_keypoint_count'][i]:>10.1f} | {present_stats['per_keypoint_pct'][i]:>9.1f}%")
+    logging.info("-" * 50)
+    logging.info("="*70 + "\n")
 
     visualize_val_outputdir = os.path.join(outputdir, 'visualize_prediction_val')
     if not os.path.isdir(visualize_val_outputdir):
@@ -160,6 +273,20 @@ def evaluate(_cfg: DictConfig) -> None:
     plots_dir = os.path.join(outputdir, 'plots')
     if not os.path.isdir(plots_dir):
         os.mkdir(plots_dir)
+
+    # =========================================================================================
+    # TRIGGER DIAGNOSTIC PLOT
+    # =========================================================================================
+    overview_path = os.path.join(plots_dir, f"dataset_missingness_bars_{_cfg.dataset.name}.png")
+    logging.info("Generating missingness diagnostic plots...")
+    plot_missingness_bars(
+        mask=all_mask_holes, 
+        keypoint_names=dataset_constants.KEYPOINTS, 
+        dataset_name=_cfg.dataset.name, 
+        output_path=overview_path
+    )
+    logging.info(f"📊 Bar plot diagnostics saved to: {overview_path}")
+    # =========================================================================================
 
     mean_RMSE = []
     for i_repeat in range(_cfg.evaluate.n_repeat):
@@ -469,7 +596,7 @@ def evaluate(_cfg: DictConfig) -> None:
             """Extract short model name from method_param"""
             if 'linear_interp' in name:
                 return 'linear_interp'
-            for model_type in ['hierarchical_disk', 'transformer']:
+            for model_type in ['hierarchical_disk', 'transformer','pk_encoder', 'gru']:
                 idx = name.rfind(model_type)
                 if idx != -1:
                     remainder = name[idx:]
@@ -509,17 +636,19 @@ def evaluate(_cfg: DictConfig) -> None:
                     colors.append('#808080')  # Grey for linear interpolation
                     label_to_color[label] = '#808080'
                 else:
-                    colors.append(None)  # Let seaborn assign from Set2
+                    colors.append(None)  # Let seaborn assign from husl palette
             
-            # Get Set2 palette and replace None values
-            set2_palette = sns.color_palette('Set2', n_colors=len(colors))
+            # Get husl palette (supports many colors without looping)
+            # husl palette can generate many distinct colors; adjust n_colors as needed
+            n_non_grey = sum(1 for c in colors if c is None)
+            husl_palette = sns.color_palette('husl', n_colors=max(n_non_grey, 8))
             final_colors = []
-            set2_idx = 0
+            husl_idx = 0
             for i, color in enumerate(colors):
                 if color is None:
-                    final_colors.append(set2_palette[set2_idx])
-                    label_to_color[unique_labels[i]] = set2_palette[set2_idx]
-                    set2_idx += 1
+                    final_colors.append(husl_palette[husl_idx])
+                    label_to_color[unique_labels[i]] = husl_palette[husl_idx]
+                    husl_idx += 1
                 else:
                     final_colors.append(color)
             
@@ -544,8 +673,6 @@ def evaluate(_cfg: DictConfig) -> None:
                       title=f'barplot_comparison_{metric}{suffix}', only_png=False,
                       outputdir=plots_dir)
             plt.close('all')
-
-        thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
 
         def lineplot_length():
             mask = (total_rmse['keypoint'] != 'all')
@@ -573,10 +700,12 @@ def evaluate(_cfg: DictConfig) -> None:
                       outputdir=plots_dir)
         plt.close('all')
 
-        total_rmse.to_csv(os.path.join(outputdir, f'total_metrics{suffix}.csv'), index=False)
-
-        if np.any([unc is not None for unc in uncertainty_estimates]):
-            for i_model in range(n_models):
+        total_rmse.to_csv(os.path.join(outputdir, f'total_metrics{suffix}.tsv'), sep='\t', index=False)
+    
+        thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
+        for i_model in range(n_models):
+            if uncertainty_estimates[i_model] is not None:
+                # pivot_df only for one method
                 mask = (total_rmse['keypoint'] == 'all') * (total_rmse['method_param'] == model_name[i_model])
                 pcoeff, ppval = pearsonr(total_rmse.loc[mask, 'RMSE'].values, total_rmse.loc[mask, 'mean_uncertainty'])
                 logging.info(f'Model {model_name[i_model]}: PEARSONR COEFF w RMSE {pcoeff}, PVAL {ppval}')
@@ -731,12 +860,15 @@ def evaluate(_cfg: DictConfig) -> None:
               title='parameter_stacking', only_png=False,
               outputdir=plots_dir)
     plt.close('all')
-    # save mean metrics across repeats
+    # save main metrics across repeats
     mean_metrics_df = pd.concat(mean_RMSE)
-    mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}.tsv'), sep='\t', index=False)
-    
+    #mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
+    # save mean metrics across repeats for each model separately
+    all_mean_metrics_df = mean_metrics_df.groupby(['method', 'method_param'])[[pck_name, 'RMSE', 'MPJPE']].mean().reset_index()
+    all_mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
+
     # Create model ranking: rank by RMSE, show all 3 metrics, include per-keypoint RMSE and MPJPE
-    if _cfg.evaluate.checkpoints > 1: # Only create ranking if we have multiple models to compare
+    if len(_cfg.evaluate.checkpoints) > 1: # Only create ranking if we have multiple models to compare
         ranking_df = create_model_ranking(
             mean_metrics_df, 
             checkpoint_paths=_cfg.evaluate.checkpoints,

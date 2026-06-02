@@ -10,6 +10,86 @@ import json
 import pandas as pd
 from pathlib import Path as PathlibPath
 
+
+def compute_present_timepoints_pct(mask_holes, seq_length):
+    """
+    Compute percentage of present (non-missing) timepoints per keypoint per sample.
+    For each sample and each keypoint, computes what % of timepoints are present for that keypoint.
+    Then averages across all keypoints.
+    
+    Args:
+        mask_holes: Tensor or numpy array of shape (batch, time, keypoints) or (time, keypoints)
+                   where 1 indicates missing/hole, 0 indicates present
+        seq_length: int, total number of timepoints in sequence
+    
+    Returns:
+        dict with keys:
+            'mean_count': average number of present timepoints across all samples & keypoints
+            'mean_pct': average percentage of present timepoints across all samples & keypoints (0-100)
+            'std_count': standard deviation of counts
+            'std_pct': standard deviation of percentages
+            'min_count', 'max_count': min/max number of present timepoints
+            'min_pct', 'max_pct': min/max percentage of present timepoints
+            'per_sample_count': array of average counts per sample (averaged over keypoints)
+            'per_sample_pct': array of average percentages per sample (averaged over keypoints)
+    """
+    # Convert to numpy if needed
+    if isinstance(mask_holes, torch.Tensor):
+        mask_holes = mask_holes.cpu().numpy()
+    
+    # Handle different input shapes
+    if len(mask_holes.shape) == 3:  # (batch, time, keypoints)
+        batch_size = mask_holes.shape[0]
+        n_keypoints = mask_holes.shape[2]
+        
+        # For each sample: compute % present per keypoint, then average across keypoints
+        avg_present_per_sample = []
+        per_kp_present = np.zeros(n_keypoints)  # accumulate for each keypoint
+        
+        for i in range(batch_size):
+            # mask_holes[i] has shape (time, keypoints)
+            # For each keypoint, count how many timepoints are present (value == 0)
+            present_per_kp = np.sum(mask_holes[i] == 0, axis=0)  # shape: (keypoints,)
+            per_kp_present += present_per_kp
+            # Average across all keypoints
+            avg_present = np.mean(present_per_kp)
+            avg_present_per_sample.append(avg_present)
+    
+    elif len(mask_holes.shape) == 2:  # (time, keypoints)
+        # Single sample case
+        n_keypoints = mask_holes.shape[1]
+        present_per_kp = np.sum(mask_holes == 0, axis=0)  # shape: (keypoints,)
+        per_kp_present = present_per_kp
+        avg_present = np.mean(present_per_kp)
+        avg_present_per_sample = [avg_present]
+        batch_size = 1
+    
+    else:
+        raise ValueError(f"mask_holes must be 2D or 3D, got shape {mask_holes.shape}")
+    
+    avg_present_per_sample = np.array(avg_present_per_sample)
+    avg_pct_per_sample = (avg_present_per_sample / seq_length) * 100
+    
+    # Average per keypoint across all samples
+    per_kp_present = per_kp_present / batch_size
+    per_kp_pct = (per_kp_present / seq_length) * 100
+    
+    return {
+        'mean_count': float(np.mean(avg_present_per_sample)),
+        'mean_pct': float(np.mean(avg_pct_per_sample)),
+        'std_count': float(np.std(avg_present_per_sample)),
+        'std_pct': float(np.std(avg_pct_per_sample)),
+        'min_count': float(np.min(avg_present_per_sample)),
+        'max_count': float(np.max(avg_present_per_sample)),
+        'min_pct': float(np.min(avg_pct_per_sample)),
+        'max_pct': float(np.max(avg_pct_per_sample)),
+        'per_sample_count': avg_present_per_sample,
+        'per_sample_pct': avg_pct_per_sample,
+        'per_keypoint_count': per_kp_present,
+        'per_keypoint_pct': per_kp_pct
+    }
+
+
 def add_lr_background(ax, x, lr_vals, color='lightgray', linewidth=1.5, alpha=0.6):
     ax_r = ax.twinx()
     ax_r.plot(x, lr_vals, linewidth=linewidth, linestyle='--', color=color, alpha=alpha, zorder=1)
@@ -178,6 +258,7 @@ def read_constant_file(constant_file):
     except NameError:
         print('constant file should have following keys: NUM_FEATURES, DIVIDER, KEYPOINTS, SEQ_LENGTH')
     constants.N_KEYPOINTS = len(constants.KEYPOINTS)
+    logging.info(f"Loaded constants from {constant_file}: NUM_FEATURES={constants.NUM_FEATURES}, DIVIDER={constants.DIVIDER}, N_KEYPOINTS={constants.N_KEYPOINTS}, SEQ_LENGTH={constants.SEQ_LENGTH}")
 
     return constants
 
@@ -448,12 +529,12 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
         logging.info(f"Creating plot: {title}")
         fig, ax = plt.subplots(figsize=(10, 6))
         
-        # Add LR background (stronger for light versions)
+        # Add LR background (ensure x and lr_vals have same length)
         if lr_vals is not None:
-            if suffix == '_dark':
-                add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
-            else:
-                add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+            lr_start = actual_offset
+            lr_end = min(len(lr_vals), len(x))
+            if lr_end > lr_start:
+                add_lr_background(ax, x[lr_start:lr_end], lr_vals[lr_start:lr_end], color=lr_color)
         
         # Plot all models for this metric
         for idx, (model_name, df) in enumerate(all_data.items()):
@@ -510,12 +591,12 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
                 logging.info(f"Creating per-keypoint plot: {metric_title} — {kp_name}")
                 fig, ax = plt.subplots(figsize=(10, 6))
                 
-                # Add LR background (stronger for light versions)
+                # Add LR background (ensure x and lr_vals have same length)
                 if lr_vals is not None:
-                    if suffix == '_dark':
-                        add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
-                    else:
-                        add_lr_background(ax, x[actual_offset:], lr_vals[actual_offset:], color=lr_color)
+                    lr_start = actual_offset
+                    lr_end = min(len(lr_vals), len(x))
+                    if lr_end > lr_start:
+                        add_lr_background(ax, x[lr_start:lr_end], lr_vals[lr_start:lr_end], color=lr_color)
                 
                 # Plot all models for this metric
                 for idx, (model_name, df) in enumerate(all_data.items()):
@@ -598,7 +679,10 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
         param_count = 0
         for checkpoint in checkpoint_paths:
             checkpoint_name = os.path.basename(checkpoint)
-            if model_name.lower() in checkpoint_name.lower() or checkpoint_name.lower().startswith(model_name.lower()):
+            # Extract checkpoint ID from model_name (it's at the end after the last underscore separating config from checkpoint)
+            # model_name format: type-hierarchical_disk_mu_sigma-False_hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+            # checkpoint_name format: hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+            if checkpoint_name.lower() in model_name.lower():
                 model_params_path = os.path.join(checkpoint, 'model_params.json')
                 if os.path.exists(model_params_path):
                     with open(model_params_path, 'r') as f:

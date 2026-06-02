@@ -1,0 +1,23 @@
+## Baseline (No Covariates)
+#--model amazon/chronos-2 --multivariate true --context-length 0.7 --dataset INH2B_FL2_300_stride150_300Hz --VI --NC 
+#--model amazon/chronos-2 --multivariate true --context-length 0.8 --dataset INH2B_FL2_300_stride150_300Hz --VI  --NC 
+#--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --VI --NC 
+#--model amazon/chronos-2 --multivariate false --context-length 0.7 --dataset INH2B_FL2_300_stride150_300Hz --VI --NC
+#--model amazon/chronos-2 --multivariate false --context-length 0.8 --dataset INH2B_FL2_300_stride150_300Hz --VI --NC
+#--model amazon/chronos-2 --multivariate false --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --VI --NC
+#--model amazon/chronos-2 --multivariate true --context-length 0.7 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+#--model amazon/chronos-2 --multivariate true --context-length 0.8 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+#--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+#--model amazon/chronos-2 --multivariate false --context-length 0.7 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+#--model amazon/chronos-2 --multivariate false --context-length 0.8 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+#--model amazon/chronos-2 --multivariate false --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --VI --NC 
+
+# Covariate
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --covariate-keypoints left_back --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --covariate-keypoints right_coord --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --covariate-keypoints left_back --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --covariate-keypoints right_coord --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --covariate-keypoints left_back right_back --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --covariate-keypoints left_back right_back --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_300_stride150_300Hz --covariate-keypoints left_back right_back left_coord right_coord --VI --NC
+--model amazon/chronos-2 --multivariate true --context-length 0.9 --dataset INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper --covariate-keypoints left_back right_back left_coord right_coord --VI --NC

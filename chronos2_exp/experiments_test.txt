@@ -1,0 +1,3 @@
+# Quick test - just 2 experiments
+--model amazon/chronos-2 --multivariate false --context-length 0.8 --max-sequences 3
+--model amazon/chronos-2 --multivariate true --context-length 0.8 --max-sequences 3

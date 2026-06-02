@@ -10,14 +10,17 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name} #results/models/transformer/test/test_transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs_indep_false_files_but_trained_on_true #
-    #
+    # dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
+    # dir : results/models/transformer/test/test_transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
+    dir: results/models/transformer/test/test_transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs_og_coord
+    # dir: results/models/hierarchical_disk/test/test_hierarchical_disk_FAKE_IDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # dir: results/models/hierarchical_disk/test/test_hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   job:
     chdir: True
 
-
 dataset:
-  name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  name: INH2B_FL2_300_stride150_300Hz
+  # name : INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
   # a smaller stride will produce more segments and with a higher overlap
   stride: 30
@@ -35,7 +38,6 @@ feed_data:
         # least 2 anchor point on both sides of the gap
         - 1
         - 1
-      #indep_keypoints: false
       files:
         # TOCHANGE: proba missing files
         # order matters: first proba_missing, then proba_missing_length
@@ -48,7 +50,7 @@ feed_data:
     viewinvariant: true
     normalize: false
     normalizecube: true
-    swap: 0
+    swap: false
   verbose: 0
 
 evaluate:
@@ -61,20 +63,46 @@ evaluate:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_FAKE_sIDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_fresh_VI+Rodrig_500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_fixed_VI_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_rotated_baked_VI_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_3_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_3a_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_4_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_1_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_5_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_6_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_7_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   n_plots: 0
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
   size: 2.5
   only_holes: true
-  original_coordinates: false
+  original_coordinates: true
   suffix: ''
   name_items:
   - - network
@@ -83,5 +111,5 @@ evaluate:
     - mu_sigma
   merge: false
   merge_sets_file: ''
-  n_repeat: 3
-
+  n_repeat: 4
+  
