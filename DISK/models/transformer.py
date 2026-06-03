@@ -367,8 +367,12 @@ class AlternSTBlock(nn.Module):
         same_time = (t_of[:, None] == t_of[None, :]).float()
         observed = (~obs_mask).float()
 
+        # Fix: The missing token can now query the observed tokens
         mask = torch.einsum("ij,bj->bij", same_time, observed)
-        mask = mask * observed.unsqueeze(-1)
+        
+        # Ensure a token can always at least attend to itself
+        mask[:, idx, idx] = 1.0
+
         mask = (1.0 - mask) * torch.finfo(dtype).min
         return mask.unsqueeze(1).to(dtype)
 
@@ -429,6 +433,8 @@ class AlternSTTransformer(nn.Module):
 
         self.in_proj = nn.Linear(input_size, self.d_model).to(device)
 
+        self.given_emb = nn.Embedding(num_embeddings=2, embedding_dim=self.d_model).to(device)
+
         self.blocks = nn.ModuleList([
             AlternSTBlock(
                 d_model=self.d_model,
@@ -468,6 +474,9 @@ class AlternSTTransformer(nn.Module):
 
         h = self.in_proj(x)                # (B, T, K, D)
         #print("[DEBUG] x:", x.shape, x.dtype)
+
+        m_emb = self.given_emb(missing_mask.long())
+        h = h + m_emb
 
         h = h.reshape(B, T * K, self.d_model)
 

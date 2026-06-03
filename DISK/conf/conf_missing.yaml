@@ -21,7 +21,7 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_v1_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_two-stage-train_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_FFT_INH2B_FL2_fixed_VI_rotation_no_NC_to_${dataset.name}_VI_fixed_no_NC_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_w0_${dataset.name}_${training.epochs}_epochs
