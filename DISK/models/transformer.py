@@ -262,19 +262,19 @@ class HierarchicalDISK(nn.Module):
     
 ###### The following classes are for the Chronos2-style transformer, which uses RMSNorm and RoPE. ######
 class TimeSelfAttention(nn.Module):
-    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, rope_theta=10000):
+    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, use_rope=False, rope_theta=10000):
         super().__init__()
         self.layer_norm = ChronosRMSNorm(d_model, eps=layer_norm_eps)
         self.self_attention = ChronosMHA(
             d_model=d_model,
             num_heads=num_heads,
             dropout=dropout,
-            use_rope=True,
+            use_rope=use_rope,  
             rope_theta=rope_theta,
         )
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, hidden_states, attention_mask, position_ids):
+    def forward(self, hidden_states, attention_mask, position_ids=None):
         normed_hidden_states = self.layer_norm(hidden_states)
         attn_out = self.self_attention(
             normed_hidden_states,
@@ -316,6 +316,7 @@ class AlternSTBlock(nn.Module):
         norm_first: bool,
         dropout: float = 0.0,
         layer_norm_eps: float = 1e-6,
+        use_rope: bool = False, # <--- Added flag
         rope_theta: float = 10000,
         device: str = "cpu",
     ):
@@ -327,6 +328,7 @@ class AlternSTBlock(nn.Module):
             num_heads=num_heads,
             dropout=dropout,
             layer_norm_eps=layer_norm_eps,
+            use_rope=use_rope, # <--- Pass flag
             rope_theta=rope_theta,
         ).to(device)
 
@@ -344,76 +346,41 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-        self.ff_dropout = nn.Dropout(dropout)
-
-    @staticmethod
-    def _build_time_attention_mask(T: int, K: int, device: torch.device, dtype: torch.dtype):
-        S = T * K
-        idx = torch.arange(S, device=device)
-        k_of = idx % K
-        allowed = (k_of[:, None] == k_of[None, :])
-        mask = torch.zeros(S, S, device=device, dtype=dtype)
-        mask = mask.masked_fill(~allowed, torch.finfo(dtype).min)
-        return mask.unsqueeze(0).unsqueeze(0)
-
-    @staticmethod
-    def _build_group_time_mask(T: int, K: int, obs_mask: torch.Tensor, dtype: torch.dtype):
-        B, S = obs_mask.shape
-        device = obs_mask.device
-
-        idx = torch.arange(S, device=device)
-        t_of = idx // K
-
-        same_time = (t_of[:, None] == t_of[None, :]).float()
-        observed = (~obs_mask).float()
-
-        # Fix: The missing token can now query the observed tokens
-        mask = torch.einsum("ij,bj->bij", same_time, observed)
-        
-        # Ensure a token can always at least attend to itself
-        mask[:, idx, idx] = 1.0
-
-        mask = (1.0 - mask) * torch.finfo(dtype).min
-        return mask.unsqueeze(1).to(dtype)
-
-    def forward(self, x: torch.Tensor, T: int, K: int, obs_mask: torch.Tensor | None = None):
+    def forward(self, x: torch.Tensor, T: int, K: int, missing_mask: torch.Tensor | None = None):
         B, S, D = x.shape
-        assert S == T * K
+        x = x.view(B, T, K, D)
 
-        idx = torch.arange(S, device=x.device)
-        t_of = idx // K
-        k_of = idx % K
-        position_ids = t_of.unsqueeze(0).repeat(B, 1)
+        # 1. TIME ATTENTION
+        x_time = x.transpose(1, 2).reshape(B * K, T, D)
+        # Pass position_ids=None since we are using Absolute Embeddings now
+        x_time = self.time_attn(x_time, attention_mask=None, position_ids=None)
+        x = x_time.view(B, K, T, D).transpose(1, 2)
 
-        time_mask = self._build_time_attention_mask(T, K, x.device, x.dtype)
-        group_time_mask = self._build_group_time_mask(T, K, obs_mask, x.dtype) if obs_mask is not None else None
+        # 2. GROUP (SPATIAL) ATTENTION
+        x_space = x.reshape(B * T, K, D)
+        
+        group_time_mask = None
+        if missing_mask is not None:
+            obs_mask = missing_mask.view(B * T, K)
+            observed = obs_mask.float()
+            mask_matrix = torch.einsum("bi,bj->bij", torch.ones_like(observed), observed)
+            idx = torch.arange(K, device=x.device)
+            mask_matrix[:, idx, idx] = 1.0
+            group_time_mask = (1.0 - mask_matrix) * torch.finfo(x.dtype).min
+            group_time_mask = group_time_mask.unsqueeze(1).to(x.dtype) 
 
-        #print("[DEBUG][TIME] idx[:16]:", idx[:16].tolist())
-        #print("[DEBUG][TIME] t_of[:16]:", t_of[:16].tolist())
-        #print("[DEBUG][TIME] k_of[:16]:", k_of[:16].tolist())
-        #print("[DEBUG][TIME] position_ids shape:", position_ids.shape)
-        #print("[DEBUG][TIME] time_mask shape:", time_mask.shape, "dtype:", time_mask.dtype)
-        #print("[DEBUG][TIME] time_mask sample row 0:", time_mask[0, 0, 0, :16].detach().cpu().tolist())
+        x_space = self.group_attn(x_space, attention_mask=group_time_mask)
+        x = x_space.view(B, T, K, D)
 
-        # if group_time_mask is not None:
-            #print("[DEBUG][GROUP] group_time_mask shape:", group_time_mask.shape, "dtype:", group_time_mask.dtype)
-            #print("[DEBUG][GROUP] group_time_mask sample row 0:", group_time_mask[0, 0, 0, :16].detach().cpu().tolist())
-
-        x = self.time_attn(x, attention_mask=time_mask, position_ids=position_ids)
-        x = self.group_attn(x, attention_mask=group_time_mask)
+        # 3. FEED FORWARD
+        x = x.view(B, S, D)
         x = self.ffn(x)
+        
         return x
 
 class AlternSTTransformer(nn.Module):
     """
-    Chronos2-style DISK encoder.
-
-    Input:
-        x: (B, T, K, C)
-        missing_mask: (B, T, K), 1 = observed, 0 = missing
-
-    Output:
-        (B, T, K, output_size)
+    Chronos2-style DISK encoder with Absolute Temporal Embeddings.
     """
     def __init__(
         self,
@@ -433,7 +400,12 @@ class AlternSTTransformer(nn.Module):
 
         self.in_proj = nn.Linear(input_size, self.d_model).to(device)
 
+        # Missing mask embedding
         self.given_emb = nn.Embedding(num_embeddings=2, embedding_dim=self.d_model).to(device)
+        
+        # NEW: Absolute Time Embedding
+        self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
+        self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
         self.blocks = nn.ModuleList([
             AlternSTBlock(
@@ -444,7 +416,7 @@ class AlternSTTransformer(nn.Module):
                 norm_first=cfg.network.norm_first,
                 dropout=getattr(cfg.network, "dropout", 0.0),
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
-                rope_theta=getattr(cfg.network, "rope_theta", 10000),
+                use_rope=False, # <--- Disabling RoPE
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
@@ -462,37 +434,32 @@ class AlternSTTransformer(nn.Module):
                 xavier_uniform_(p)
 
     def forward(self, x: torch.Tensor, missing_mask: torch.Tensor, **kwargs):
-        """
-        x: (B, T, K, C)
-        missing_mask: (B, T, K), 1 = observed, 0 = missing
-        """
         B, T, K, C = x.shape
         assert K == self.n_keypoints, f"Expected K={self.n_keypoints}, got K={K}"
         assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
 
         x = torch.nan_to_num(x, nan=0.0)
 
-        h = self.in_proj(x)                # (B, T, K, D)
-        #print("[DEBUG] x:", x.shape, x.dtype)
+        # (B, T, K, D)
+        h = self.in_proj(x)                
 
+        # 1. Add missing mask embedding
         m_emb = self.given_emb(missing_mask.long())
-        h = h + m_emb
+        
+        # 2. Extract and shape time embedding (T, D) -> (1, T, 1, D) for broadcasting
+        t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
+        
+        # Inject both!
+        h = h + m_emb + t_emb
 
         h = h.reshape(B, T * K, self.d_model)
 
-        obs_mask = (missing_mask == 0).reshape(B, T * K)
-
         for block in self.blocks:
-            h = block(h, T=T, K=K, obs_mask=obs_mask)
+            h = block(h, T=T, K=K, missing_mask=missing_mask)
 
         if self.norm_first:
             h = self.final_norm(h)
 
         out = self.out_proj(h).reshape(B, T, K, -1)
-
-        #print("[DEBUG] missing_mask:", missing_mask.shape, missing_mask.dtype, torch.unique(missing_mask))
-        #print("[DEBUG] after in_proj:", h.shape)
-        #print("[DEBUG] flattened h:", h.shape)
-        #print("[DEBUG] obs_mask:", obs_mask.shape, obs_mask.dtype, torch.unique(obs_mask))
 
         return out
