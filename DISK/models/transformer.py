@@ -316,7 +316,7 @@ class AlternSTBlock(nn.Module):
         norm_first: bool,
         dropout: float = 0.0,
         layer_norm_eps: float = 1e-6,
-        use_rope: bool = False, # <--- Added flag
+        use_rope: bool = False, 
         rope_theta: float = 10000,
         device: str = "cpu",
     ):
@@ -328,7 +328,7 @@ class AlternSTBlock(nn.Module):
             num_heads=num_heads,
             dropout=dropout,
             layer_norm_eps=layer_norm_eps,
-            use_rope=use_rope, # <--- Pass flag
+            use_rope=use_rope,
             rope_theta=rope_theta,
         ).to(device)
 
@@ -346,30 +346,22 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-    def forward(self, x: torch.Tensor, T: int, K: int, missing_mask: torch.Tensor | None = None):
+    def forward(self, x: torch.Tensor, T: int, K: int):
         B, S, D = x.shape
         x = x.view(B, T, K, D)
 
         # 1. TIME ATTENTION
         x_time = x.transpose(1, 2).reshape(B * K, T, D)
-        # Pass position_ids=None since we are using Absolute Embeddings now
         x_time = self.time_attn(x_time, attention_mask=None, position_ids=None)
         x = x_time.view(B, K, T, D).transpose(1, 2)
 
         # 2. GROUP (SPATIAL) ATTENTION
         x_space = x.reshape(B * T, K, D)
         
-        group_time_mask = None
-        if missing_mask is not None:
-            obs_mask = missing_mask.view(B * T, K)
-            observed = obs_mask.float()
-            mask_matrix = torch.einsum("bi,bj->bij", torch.ones_like(observed), observed)
-            idx = torch.arange(K, device=x.device)
-            mask_matrix[:, idx, idx] = 1.0
-            group_time_mask = (1.0 - mask_matrix) * torch.finfo(x.dtype).min
-            group_time_mask = group_time_mask.unsqueeze(1).to(x.dtype) 
-
-        x_space = self.group_attn(x_space, attention_mask=group_time_mask)
+        # NO MORE HARDCODED MASKS. 
+        # The model must learn to distribute attention based on the 4th input channel.
+        x_space = self.group_attn(x_space, attention_mask=None)
+        
         x = x_space.view(B, T, K, D)
 
         # 3. FEED FORWARD
@@ -380,7 +372,7 @@ class AlternSTBlock(nn.Module):
 
 class AlternSTTransformer(nn.Module):
     """
-    Chronos2-style DISK encoder with Absolute Temporal Embeddings.
+    Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
     """
     def __init__(
         self,
@@ -398,12 +390,10 @@ class AlternSTTransformer(nn.Module):
         self.n_keypoints = n_keypoints
         self.max_seq_len = max_seq_len
 
-        self.in_proj = nn.Linear(input_size, self.d_model).to(device)
-
-        # Missing mask embedding
-        self.given_emb = nn.Embedding(num_embeddings=2, embedding_dim=self.d_model).to(device)
+        # Notice: input_size + 1 to accommodate the concatenated mask channel
+        self.in_proj = nn.Linear(input_size + 1, self.d_model).to(device)
         
-        # NEW: Absolute Time Embedding
+        # Absolute Time Embedding
         self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
         self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
@@ -416,7 +406,7 @@ class AlternSTTransformer(nn.Module):
                 norm_first=cfg.network.norm_first,
                 dropout=getattr(cfg.network, "dropout", 0.0),
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
-                use_rope=False, # <--- Disabling RoPE
+                use_rope=False,
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
@@ -440,22 +430,23 @@ class AlternSTTransformer(nn.Module):
 
         x = torch.nan_to_num(x, nan=0.0)
 
-        # (B, T, K, D)
-        h = self.in_proj(x)                
+        # 1. Early Fusion: Concatenate the mask as the 4th channel
+        # missing_mask is (B, T, K). We unsqueeze to (B, T, K, 1) and cast to float
+        mask_channel = missing_mask.unsqueeze(-1).to(x.dtype)
+        x_combined = torch.cat([x, mask_channel], dim=-1)  # Shape: (B, T, K, 4)
 
-        # 1. Add missing mask embedding
-        m_emb = self.given_emb(missing_mask.long())
+        # 2. Project the 4-channel input directly into d_model
+        h = self.in_proj(x_combined)                
         
-        # 2. Extract and shape time embedding (T, D) -> (1, T, 1, D) for broadcasting
+        # 3. Add Absolute Time Embedding (T, D) -> (1, T, 1, D)
         t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
-        
-        # Inject both!
-        h = h + m_emb + t_emb
+        h = h + t_emb
 
         h = h.reshape(B, T * K, self.d_model)
 
+        # 4. Pass through blocks (no mask matrix needed anymore)
         for block in self.blocks:
-            h = block(h, T=T, K=K, missing_mask=missing_mask)
+            h = block(h, T=T, K=K)
 
         if self.norm_first:
             h = self.final_norm(h)
