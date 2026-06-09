@@ -8,24 +8,28 @@ defaults:
   # TOCHANGE: this loads the default config for a given backbone
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
-  # - network: transformer
+  - network: transformer
   # - network: hierarchical_disk/hd_4_two-stage-train
   # - network: hierarchical_disk/hd_3_two-stage-train
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: chronos_disk
+  # - network: chronos_disk
 
 hydra:
   job:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_v0_without_Rope_&_mask_in_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir : results/models/${network.type}/train/${network.type}_FFT_reset_optim_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_v0_with_Rope_mask_in_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_v0_LOGGINGGGG_with_Rope_mask_in__INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_two-stage-train_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_FFT_INH2B_FL2_fixed_VI_rotation_no_NC_to_${dataset.name}_VI_fixed_no_NC_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_w0_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_w0_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_3_two-stage-train_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_4_two-stage-train_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_fixed_VI_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_${dataset.name}_VI_fixed_no_NC_${training.epochs}_epochs
@@ -41,7 +45,7 @@ dataset:
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
 training: # a priori not to be changed
-  epochs: 1500
+  epochs: 500
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -49,7 +53,10 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: #/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_no_NC_1000_epochs
+  load: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  #/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_no_NC_1000_epochs
+  load_optimizer: false 
   n_cpus: 8 # TOCHANGE: if no multiprocessing, put 0
   auto_test: true  # if true, automatically test the model after training completes
   loss:

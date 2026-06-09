@@ -190,8 +190,8 @@ class PKEncoder(nn.Module):
 
         latent = self.out_proj(x) # project to latent space of size d_latent
         # DEBUG: Identity function - return input to test W0 as pass-through
-        return x_k
-        #return latent
+        #return x_k
+        return latent
         
 class PKEncoderStandalone(nn.Module):
     """
@@ -352,16 +352,19 @@ class AlternSTBlock(nn.Module):
 
         # 1. TIME ATTENTION
         x_time = x.transpose(1, 2).reshape(B * K, T, D)
-        x_time = self.time_attn(x_time, attention_mask=None, position_ids=None)
+        
+        # Generate position_ids for RoPE along the time dimension
+        position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(B * K, T)
+        
+        x_time = self.time_attn(x_time, attention_mask=None, position_ids=position_ids)
         x = x_time.view(B, K, T, D).transpose(1, 2)
 
         # 2. GROUP (SPATIAL) ATTENTION
         x_space = x.reshape(B * T, K, D)
         
-        # NO MORE HARDCODED MASKS. 
         # The model must learn to distribute attention based on the 4th input channel.
         x_space = self.group_attn(x_space, attention_mask=None)
-        
+
         x = x_space.view(B, T, K, D)
 
         # 3. FEED FORWARD
@@ -373,6 +376,7 @@ class AlternSTBlock(nn.Module):
 class AlternSTTransformer(nn.Module):
     """
     Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
+    freeze_time_attn: if True, all TimeSelfAttention parameters are frozen at init.
     """
     def __init__(
         self,
@@ -390,10 +394,8 @@ class AlternSTTransformer(nn.Module):
         self.n_keypoints = n_keypoints
         self.max_seq_len = max_seq_len
 
-        # Notice: input_size + 1 to accommodate the concatenated mask channel
         self.in_proj = nn.Linear(input_size + 1, self.d_model).to(device)
-        
-        # Absolute Time Embedding
+
         self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
         self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
@@ -406,22 +408,51 @@ class AlternSTTransformer(nn.Module):
                 norm_first=cfg.network.norm_first,
                 dropout=getattr(cfg.network, "dropout", 0.0),
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
-                use_rope=False,
+                use_rope=getattr(cfg.network, "use_rope", False),
+                rope_theta=getattr(cfg.network, "rope_theta", 10000),
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
         ])
 
         if self.norm_first:
-            self.final_norm = ChronosRMSNorm(self.d_model, eps=getattr(cfg.network, "layer_norm_eps", 1e-6)).to(device)
+            self.final_norm = ChronosRMSNorm(
+                self.d_model,
+                eps=getattr(cfg.network, "layer_norm_eps", 1e-6)
+            ).to(device)
 
         self.out_proj = nn.Linear(self.d_model, output_size).to(device)
         self._init_weights()
 
-    def _init_weights(self):
+        # freeze after init_weights so xavier is still applied
+        # weights are initialised first so a pretrained checkpoint can be loaded
+        # on top; if loading a checkpoint, call load_state_dict() BEFORE this
+        # constructor exits — or call _apply_freeze() manually after loading.
+        self.freeze_time_attn: bool = getattr(cfg.network, "freeze_time_attn", False)
+        if self.freeze_time_attn:
+            self._apply_freeze()
+    
+    def _init_weights(self) -> None:
         for p in self.parameters():
             if p.dim() > 1:
                 xavier_uniform_(p)
+
+    def _apply_freeze(self) -> None:
+        """Freeze every TimeSelfAttention parameter across all blocks."""
+        for block in self.blocks:
+            for p in block.time_attn.parameters():
+                p.requires_grad = False
+        self._log_param_stats()
+
+    def _log_param_stats(self) -> None:
+        total     = sum(p.numel() for p in self.parameters())
+        frozen    = sum(p.numel() for p in self.parameters() if not p.requires_grad)
+        trainable = total - frozen
+        print(
+            f"[AlternSTTransformer] "
+            f"total={total:,}  frozen={frozen:,}  trainable={trainable:,} "
+            f"({trainable / total:.1%} trainable)"
+        )
 
     def forward(self, x: torch.Tensor, missing_mask: torch.Tensor, **kwargs):
         B, T, K, C = x.shape
@@ -430,21 +461,16 @@ class AlternSTTransformer(nn.Module):
 
         x = torch.nan_to_num(x, nan=0.0)
 
-        # 1. Early Fusion: Concatenate the mask as the 4th channel
-        # missing_mask is (B, T, K). We unsqueeze to (B, T, K, 1) and cast to float
         mask_channel = missing_mask.unsqueeze(-1).to(x.dtype)
-        x_combined = torch.cat([x, mask_channel], dim=-1)  # Shape: (B, T, K, 4)
+        x_combined   = torch.cat([x, mask_channel], dim=-1)   # (B, T, K, 4)
 
-        # 2. Project the 4-channel input directly into d_model
-        h = self.in_proj(x_combined)                
-        
-        # 3. Add Absolute Time Embedding (T, D) -> (1, T, 1, D)
+        h = self.in_proj(x_combined)
+
         t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
         h = h + t_emb
 
         h = h.reshape(B, T * K, self.d_model)
 
-        # 4. Pass through blocks (no mask matrix needed anymore)
         for block in self.blocks:
             h = block(h, T=T, K=K)
 
@@ -452,5 +478,4 @@ class AlternSTTransformer(nn.Module):
             h = self.final_norm(h)
 
         out = self.out_proj(h).reshape(B, T, K, -1)
-
         return out

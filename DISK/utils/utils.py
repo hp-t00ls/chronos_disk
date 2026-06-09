@@ -188,35 +188,55 @@ def plot_history(history, every):
     axes[1].set_title('Accuracy')
     axes[1].set_xlabel('Epochs')
 
-def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None):
+def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=None):
     checkpoint = {
-      'epoch': epoch,
-      'model_state_dict': model.state_dict(),
-      'optimizer_state_dict': optimizer.state_dict(),
+        'epoch': epoch,
+        'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
     }
     if scheduler is not None:
         checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+    if cfg is not None:
+        checkpoint['freeze_time_attn'] = getattr(cfg.network, 'freeze_time_attn', False)
+    
     checkpoint.update(dict_)
     torch.save(checkpoint, PATH)
 
 
-def load_checkpoint(model, optimizer, PATH, device, scheduler=None):
+def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True):
     data = torch.load(PATH, map_location=torch.device(device))
-    model.load_state_dict(data['model_state_dict'])
+    
+    # Only load model weights if explicitly requested (prevents double-loading in Step 5)
+    if load_model_weights:
+        model.load_state_dict(data['model_state_dict'])
+        
     if optimizer is not None:
-        optimizer.load_state_dict(data['optimizer_state_dict'])
-        optimizer.__setattr__('lr', data['lr'])
+        try:
+            optimizer.load_state_dict(data['optimizer_state_dict'])
+            # Properly update the learning rate in PyTorch's parameter groups
+            if 'lr' in data:
+                for param_group in optimizer.param_groups:
+                    param_group['lr'] = data['lr']
+        except ValueError as e:
+            logging.warning(
+                f"Optimizer state not restored (parameter group mismatch, "
+                f"freeze config likely changed): {e}. Starting optimizer fresh."
+            )
+            
     if scheduler is not None and 'scheduler_state_dict' in data:
-        scheduler.load_state_dict(data['scheduler_state_dict'])
-        logging.info('Restored scheduler state')
+        try:
+            scheduler.load_state_dict(data['scheduler_state_dict'])
+            logging.info('Restored scheduler state')
+        except Exception as e:
+            logging.warning(f"Scheduler state not restored: {e}. Starting scheduler fresh.")
+            
     for key in data.keys():
         if key in ['model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict']:
             continue
         logging.info(f'Loading with {key} = {data[key]}')
-        if key == 'print_every':
-            print_every = data['print_every']
-        else:
-            print_every = 1
+        
+    print_every = data.get('print_every', 1)
+    
     return data['epoch'], print_every
 
 

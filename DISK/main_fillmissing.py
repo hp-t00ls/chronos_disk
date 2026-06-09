@@ -189,13 +189,11 @@ def my_app(_cfg: DictConfig) -> None:
 
     """ MODEL INITIALIZATION """
     logging.info('Initializing prediction model...')
-    # load model
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device)
 
     net_type = _cfg.network.type.lower()
     total_params = sum(p.numel() for p in model.parameters())
-    
-    # break down the parameter counts for hierarchical models
+
     if 'hierarchical' in net_type:
         w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
         w1_params = sum(p.numel() for p in model.transformer_model.parameters())
@@ -203,6 +201,15 @@ def my_app(_cfg: DictConfig) -> None:
             'Model_Type': _cfg.network.type,
             'Params_W0': w0_params,
             'Params_W1': w1_params,
+            'Params_Total': total_params
+        }
+    elif 'chronos_disk' in net_type:
+        time_params = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
+        space_params = sum(p.numel() for block in model.blocks for p in block.group_attn.parameters())
+        param_stats = {
+            'Model_Type': _cfg.network.type,
+            'Params_Time_Attn': time_params,
+            'Params_Space_Attn': space_params,
             'Params_Total': total_params
         }
     else:
@@ -217,6 +224,9 @@ def my_app(_cfg: DictConfig) -> None:
     if 'Params_W0' in param_stats:
         logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
         logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
+    elif 'Params_Time_Attn' in param_stats:
+        logging.info(f"  > Time Attention:         {param_stats['Params_Time_Attn']:,} params")
+        logging.info(f"  > Space Attention:        {param_stats['Params_Space_Attn']:,} params")
     logging.info(f"  > TOTAL PARAMETERS:       {param_stats['Params_Total']:,} params")
     logging.info("="*50)
 
@@ -224,98 +234,109 @@ def my_app(_cfg: DictConfig) -> None:
     with open(stats_path, 'w') as f:
         json.dump(param_stats, f, indent=4)
 
-    # Add the network configuration path to config.yaml
-    hydra_config_yaml = os.path.join(outputdir, '.hydra', 'config.yaml')
-    conf_missing_path = os.path.join(basedir, 'DISK', 'conf', 'conf_missing.yaml')
-    
-    if os.path.exists(hydra_config_yaml) and os.path.exists(conf_missing_path):
-        with open(conf_missing_path, 'r') as f:
-            conf_data = yaml.safe_load(f)
-        
-        # Extract network config path from defaults
-        if conf_data and 'defaults' in conf_data:
-            for item in conf_data['defaults']:
-                if isinstance(item, dict) and 'network' in item:
-                    network_config_name = item['network']
-                    network_conf_file = os.path.join(basedir, 'DISK', 'conf', 'network', f'{network_config_name}.yaml')
-                    
-                    # Convert to relative path format: everything after network/
-                    if 'network/' in network_conf_file:
-                        relative_conf_network = network_conf_file.split('network/')[-1]
-                    else:
-                        relative_conf_network = f'{network_config_name}.yaml'
-                    
-                    # Read current config and insert conf_network after network section
-                    with open(hydra_config_yaml, 'r') as f:
-                        lines = f.readlines()
-                    
-                    # Find the line after the network section ends
-                    insert_index = 0
-                    in_network_section = False
-                    for i, line in enumerate(lines):
-                        if line.startswith('network:'):
-                            in_network_section = True
-                        elif in_network_section and line and not line.startswith(' ') and not line.startswith('\t'):
-                            insert_index = i
-                            break
-                    
-                    # Insert the conf_network line
-                    if insert_index > 0:
-                        lines.insert(insert_index, f'conf_network: {relative_conf_network}\n')
-                        with open(hydra_config_yaml, 'w') as f:
-                            f.writelines(lines)
-                        logging.info(f'Network config recorded: {relative_conf_network}')
-                    break
 
-    #logging.info(f'{model}')
-    #logging.info(f'Nb of NN parameters: {np.sum([p.numel() for p in model.parameters() if p.requires_grad])}')
-
-    optimizer = torch.optim.Adam(filter(lambda p: p.requires_grad, model.parameters()),
-                                 lr=_cfg.training.learning_rate)
-
+    # ── loss criterion (no optimizer dependency) ──────────────────────────────
     if _cfg.training.loss.type == 'l1':
         criterion_seq = nn.L1Loss(reduction='none')
     elif _cfg.training.loss.type == 'l2':
         criterion_seq = nn.MSELoss(reduction='none')
     else:
-        raise NotImplementedError(f'[ERROR][MAIN_FILLMISSING] Loss type _cfg.training.loss.type should be "l1" or "l2". '
-                                  f'Given: {_cfg.training.loss.type}')
+        raise NotImplementedError(
+            f'[ERROR][MAIN_FILLMISSING] Loss type should be "l1" or "l2". '
+            f'Given: {_cfg.training.loss.type}'
+        )
 
     start = time.time()
-    lambda1 = lambda ith_epoch: _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
-    if _cfg.training.model_scheduler.type == 'lambdalr':
-        model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
-    elif _cfg.training.model_scheduler.type == 'transformer':
-        total_steps = int(_cfg.training.epochs * len(train_loader))
-        warmup_steps = int(total_steps / 10)
-        model_scheduler = TransformerLRScheduler(optimizer, init_lr=1e-4, peak_lr=_cfg.training.learning_rate,
-                                                 final_lr=1e-6, final_lr_scale=0.05,
-                                                 warmup_steps=warmup_steps, decay_steps=total_steps - warmup_steps)
     past_val_rmse = np.inf
-
     start_epoch = 1
-    # Load a saved model
+
+    # ── Step 1: load model weights only, before optimizer exists ─────────────
     if _cfg.training.load:
         for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
             if item.startswith('model_epoch') and not item.endswith('txt'):
-                # Pull the starting epoch from the file name
-                print('Loading model from', item)
-                start_epoch, loaded_print_every = load_checkpoint(model, optimizer, os.path.join(basedir, _cfg.training.load, item), device, scheduler=model_scheduler)
+                logging.info(f'Loading model weights from {item}')
+                start_epoch, loaded_print_every = load_checkpoint(
+                    model, None,
+                    os.path.join(basedir, _cfg.training.load, item),
+                    device, scheduler=None
+                )
                 start_epoch += 1
-                # found a model, so stop looking in the folders
                 break
 
+    # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────
+    if 'hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False):
+        for p in model.pk_encoder.parameters():
+            p.requires_grad = False
+        frozen    = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        logging.info(f'[transfer] W0 frozen: frozen={frozen:,}  trainable={trainable:,}')
+    elif 'chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False):
+        model._apply_freeze()
+
+    # ── Step 3: build optimizer against correct requires_grad flags ───────────
+    optimizer = torch.optim.Adam(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=_cfg.training.learning_rate
+    )
+
+    # ── Step 4: build scheduler (needs optimizer) ─────────────────────────────
+    lambda1 = lambda ith_epoch: (
+        _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
+    )
+    if _cfg.training.model_scheduler.type == 'lambdalr':
+        model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
+    elif _cfg.training.model_scheduler.type == 'transformer':
+        total_steps  = int(_cfg.training.epochs * len(train_loader))
+        warmup_steps = int(total_steps / 10)
+        model_scheduler = TransformerLRScheduler(
+            optimizer, init_lr=1e-4, peak_lr=_cfg.training.learning_rate,
+            final_lr=1e-6, final_lr_scale=0.05,
+            warmup_steps=warmup_steps, decay_steps=total_steps - warmup_steps
+        )
+
+    # ─ Step 5: load optimizer and scheduler state if possible, with handling for freeze changes ─────
+    if _cfg.training.load:
+        for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
+            if item.startswith('model_epoch') and not item.endswith('txt'):
+                checkpoint_path = os.path.join(basedir, _cfg.training.load, item)
+                ckpt = torch.load(checkpoint_path, map_location=device)
+                
+                saved_freeze = ckpt.get('freeze_time_attn', False)
+                current_freeze = getattr(_cfg.network, 'freeze_time_attn', False)
+                
+                # Check the explicit user flag
+                want_optimizer = _cfg.training.get('load_optimizer', True)
+
+                if not want_optimizer:
+                    logging.info(
+                        f"Config flag 'load_optimizer' is False. "
+                        f"Discarding saved optimizer and starting fresh."
+                    )
+                elif saved_freeze == current_freeze:
+                    logging.info("Freeze config matches and load_optimizer=True. Restoring optimizer state...")
+                    if 'optimizer_state_dict' in ckpt and optimizer is not None:
+                        optimizer.load_state_dict(ckpt['optimizer_state_dict'])
+                    if 'scheduler_state_dict' in ckpt and model_scheduler is not None:
+                        model_scheduler.load_state_dict(ckpt['scheduler_state_dict'])
+                else:
+                    logging.info(
+                        f"freeze_time_attn changed ({saved_freeze} → {current_freeze}), "
+                        f"optimizer state discarded, starting fresh."
+                    )
+                break
+
+    # ── Training loss file ────────────────────────────────────────────────────
     if _cfg.training.load:
         file_output = open(f'training_losses.txt', 'a')
         for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
             if item.startswith('training_losses'):
-                previous_content = open(os.path.join(basedir, _cfg.training.load, item), 'r').readlines()
+                previous_content = open(
+                    os.path.join(basedir, _cfg.training.load, item), 'r'
+                ).readlines()
                 file_output.writelines(previous_content[:(start_epoch - 1) // loaded_print_every])
-                # found a model, stop looking in the folders
                 break
     else:
         file_output = open(f'training_losses.txt', 'w')
-
 
     for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
         ave_loss_per_kp_train = None 
@@ -344,7 +365,10 @@ def my_app(_cfg: DictConfig) -> None:
             ave_rmse_per_kp_train = rmse_per_kp.detach() if ave_rmse_per_kp_train is None else ave_rmse_per_kp_train + rmse_per_kp.detach()
 
             total_loss.backward()
-            clip_grad_norm_(model.parameters(), 25, norm_type=2)
+            clip_grad_norm_(
+                [p for p in model.parameters() if p.requires_grad],
+                25, norm_type=2
+            )
             optimizer.step()
             if torch.stack([torch.isnan(p).any() for p in model.parameters()]).any():
                 raise ValueError('[ERROR][MAIN_FILLMISSING][main train loop] Nans in the model weights after optimizer '
