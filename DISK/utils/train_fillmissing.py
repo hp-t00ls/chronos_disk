@@ -453,7 +453,7 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
     # ---------------------------------------------------------
     elif cfg.network.type == 'hierarchical_disk':
         pk_encoder = PKEncoder(
-            input_size=dim, 
+            input_size=dim,
             max_seq_len=dataset_constants.SEQ_LENGTH,
             cfg=cfg,
             device=device
@@ -469,36 +469,7 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
             device=device
         )
 
-        model = HierarchicalDISK(pk_encoder, skel_transformer).to(device)
-
-        # Optional: Load frozen W0 weights for transfer learning
-        w0_checkpoint_path = cfg.network.get('w0_weights_path', None)
-        if w0_checkpoint_path:
-            # Auto-resolve directory → best epoch file, mirroring training.load logic
-            if os.path.isdir(w0_checkpoint_path):
-                candidates = [
-                    f for f in os.listdir(w0_checkpoint_path)
-                    if f.startswith('model_epoch') and not f.endswith('.txt')
-                ]
-                if not candidates:
-                    raise FileNotFoundError(f"No model_epoch* file found in {w0_checkpoint_path}")
-                if len(candidates) > 1:
-                    logging.warning(f"Multiple checkpoints in {w0_checkpoint_path}, picking: {candidates[0]}")
-                w0_checkpoint_path = os.path.join(w0_checkpoint_path, candidates[0])
-
-            logging.info(f"Loading pre-trained W0 weights from {w0_checkpoint_path}")
-            data = torch.load(w0_checkpoint_path, map_location=device)
-            w0_state_dict = {
-                k.replace('pk_encoder.', ''): v
-                for k, v in data['model_state_dict'].items()
-                if k.startswith('pk_encoder.')
-            }
-            model.pk_encoder.load_state_dict(w0_state_dict)
-
-            if cfg.network.get('freeze_w0', False):
-                logging.info("Freezing W0 (PKEncoder) parameters...")
-                for param in model.pk_encoder.parameters():
-                    param.requires_grad = False
+        model = HierarchicalDISK(pk_encoder, skel_transformer, cfg).to(device)
 
     else:
         raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder'

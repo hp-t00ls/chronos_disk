@@ -231,13 +231,11 @@ class HierarchicalDISK(nn.Module):
     W1 = TransformerModel: full skeleton reasoning 
     takes the concatenated PKEncoder outputs for all keypoints and processes them together to capture inter-keypoint relationships
     """
-    def __init__(self, pk_encoder: PKEncoder, transformer_model: TransformerModel):
+    def __init__(self, pk_encoder: PKEncoder, transformer_model: TransformerModel, cfg: DictConfig):
         super(HierarchicalDISK, self).__init__()
         self.pk_encoder = pk_encoder
         self.transformer_model = transformer_model
 
-        #print(f"[HierarchicalDISK] W0 d_latent:       {pk_encoder.d_latent}")
-        #print(f"[HierarchicalDISK] W1 input_size:      {transformer_model.proj_input.input_size}")
         assert pk_encoder.d_latent == transformer_model.proj_input.input_size, (
             f"MISMATCH: d_latent={pk_encoder.d_latent} != input_size={transformer_model.proj_input.input_size}"
         )
@@ -394,10 +392,15 @@ class AlternSTTransformer(nn.Module):
         self.n_keypoints = n_keypoints
         self.max_seq_len = max_seq_len
 
-        self.in_proj = nn.Linear(input_size + 1, self.d_model).to(device)
+        self.in_proj = nn.Linear(input_size, self.d_model).to(device)
 
-        self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
-        self.register_buffer('time_pos', torch.arange(self.max_seq_len))
+        self.use_rope = getattr(cfg.network, "use_rope", False)
+
+        # Only initialize absolute embeddings if RoPE is OFF
+        if not self.use_rope:
+            self.max_seq_len = max_seq_len
+            self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
+            self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
         self.blocks = nn.ModuleList([
             AlternSTBlock(
@@ -423,51 +426,25 @@ class AlternSTTransformer(nn.Module):
 
         self.out_proj = nn.Linear(self.d_model, output_size).to(device)
         self._init_weights()
-
-        # freeze after init_weights so xavier is still applied
-        # weights are initialised first so a pretrained checkpoint can be loaded
-        # on top; if loading a checkpoint, call load_state_dict() BEFORE this
-        # constructor exits — or call _apply_freeze() manually after loading.
-        self.freeze_time_attn: bool = getattr(cfg.network, "freeze_time_attn", False)
-        if self.freeze_time_attn:
-            self._apply_freeze()
     
     def _init_weights(self) -> None:
         for p in self.parameters():
             if p.dim() > 1:
                 xavier_uniform_(p)
 
-    def _apply_freeze(self) -> None:
-        """Freeze every TimeSelfAttention parameter across all blocks."""
-        for block in self.blocks:
-            for p in block.time_attn.parameters():
-                p.requires_grad = False
-        self._log_param_stats()
-
-    def _log_param_stats(self) -> None:
-        total     = sum(p.numel() for p in self.parameters())
-        frozen    = sum(p.numel() for p in self.parameters() if not p.requires_grad)
-        trainable = total - frozen
-        print(
-            f"[AlternSTTransformer] "
-            f"total={total:,}  frozen={frozen:,}  trainable={trainable:,} "
-            f"({trainable / total:.1%} trainable)"
-        )
-
     def forward(self, x: torch.Tensor, missing_mask: torch.Tensor, **kwargs):
         B, T, K, C = x.shape
         assert K == self.n_keypoints, f"Expected K={self.n_keypoints}, got K={K}"
-        assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
 
         x = torch.nan_to_num(x, nan=0.0)
 
-        mask_channel = missing_mask.unsqueeze(-1).to(x.dtype)
-        x_combined   = torch.cat([x, mask_channel], dim=-1)   # (B, T, K, 4)
+        h = self.in_proj(x)
 
-        h = self.in_proj(x_combined)
-
-        t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
-        h = h + t_emb
+        # Only check limits and add absolute embeddings if RoPE is OFF
+        if not self.use_rope:
+            assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
+            t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
+            h = h + t_emb
 
         h = h.reshape(B, T * K, self.d_model)
 

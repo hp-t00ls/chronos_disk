@@ -10,19 +10,21 @@
 hydra:
   run:
     # TOCHANGE: output directory
+    # dir: results/models/transformer/test/test_transformer_Zero-shot_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
+    dir: results/models/chronos_disk/test/test_chronos_disk_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
     # dir: results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
     # dir : results/models/transformer/test/test_transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
     # dir: results/models/transformer/test/test_transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs_og_coord
     # dir: results/models/hierarchical_disk/test/test_hierarchical_disk_FAKE_IDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # dir: results/models/hierarchical_disk/test/test_hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    dir: results/models/chronos_disk/test/test_chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # dir: results/models/chronos_disk/test/test_chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   job:
     chdir: True
 
 dataset:
   # name: INH2B_FL2_300_stride150_300Hz
-  # name : INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
-  name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  name : INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  # name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
   # a smaller stride will produce more segments and with a higher overlap
   stride: 30
@@ -39,7 +41,7 @@ feed_data:
         # to compare with linear interpolation it should be put to (1, 1) because linear interpolation requires at
         # least 2 anchor point on both sides of the gap
         - 1
-        - 1
+        - 0
       files:
         # TOCHANGE: proba missing files
         # order matters: first proba_missing, then proba_missing_length
@@ -65,6 +67,8 @@ evaluate:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
+    - results/models/chronos_disk/train/chronos_disk_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_FAKE_sIDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_fresh_VI+Rodrig_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_fixed_VI_1500_epochs
@@ -80,7 +84,7 @@ evaluate:
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs
-      - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_1_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs

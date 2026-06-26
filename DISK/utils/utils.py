@@ -198,22 +198,21 @@ def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=No
         checkpoint['scheduler_state_dict'] = scheduler.state_dict()
     if cfg is not None:
         checkpoint['freeze_time_attn'] = getattr(cfg.network, 'freeze_time_attn', False)
-    
+        checkpoint['freeze_w0'] = getattr(cfg.network, 'freeze_w0', False)
+
     checkpoint.update(dict_)
     torch.save(checkpoint, PATH)
 
-
-def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True):
+def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True, cfg=None):
     data = torch.load(PATH, map_location=torch.device(device))
-    
-    # Only load model weights if explicitly requested (prevents double-loading in Step 5)
+
     if load_model_weights:
         model.load_state_dict(data['model_state_dict'])
-        
+        logging.info(f"Loaded full model state dict from {PATH}.")
+
     if optimizer is not None:
         try:
             optimizer.load_state_dict(data['optimizer_state_dict'])
-            # Properly update the learning rate in PyTorch's parameter groups
             if 'lr' in data:
                 for param_group in optimizer.param_groups:
                     param_group['lr'] = data['lr']
@@ -222,23 +221,48 @@ def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_w
                 f"Optimizer state not restored (parameter group mismatch, "
                 f"freeze config likely changed): {e}. Starting optimizer fresh."
             )
-            
+
     if scheduler is not None and 'scheduler_state_dict' in data:
         try:
             scheduler.load_state_dict(data['scheduler_state_dict'])
             logging.info('Restored scheduler state')
         except Exception as e:
             logging.warning(f"Scheduler state not restored: {e}. Starting scheduler fresh.")
-            
+
     for key in data.keys():
         if key in ['model_state_dict', 'optimizer_state_dict', 'scheduler_state_dict']:
             continue
         logging.info(f'Loading with {key} = {data[key]}')
-        
-    print_every = data.get('print_every', 1)
-    
-    return data['epoch'], print_every
 
+    print_every = data.get('print_every', 1)
+    epoch = data['epoch']
+
+    return epoch, print_every
+
+def apply_freeze(model, net_type):
+    """Freeze the appropriate parameters based on model type."""
+    if 'hierarchical' in net_type:
+        for p in model.pk_encoder.parameters():
+            p.requires_grad = False
+    elif 'chronos_disk' in net_type:
+        for block in model.blocks:
+            for p in block.time_attn.parameters():
+                p.requires_grad = False
+    else:
+        raise ValueError(f'[apply_freeze] freeze not supported for net_type={net_type}')
+    log_param_stats(model, net_type)
+
+
+def log_param_stats(model, net_type):
+    """Log total, frozen, and trainable parameter counts."""
+    total     = sum(p.numel() for p in model.parameters())
+    frozen    = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+    trainable = total - frozen
+    logging.info(
+        f'[{net_type}] '
+        f'total={total:,}  frozen={frozen:,}  trainable={trainable:,} '
+        f'({trainable / total:.1%} trainable)'
+    )
 
 def asMinutes(s):
     if s >= 61 * 60:

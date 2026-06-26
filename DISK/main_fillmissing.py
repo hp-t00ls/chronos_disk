@@ -17,7 +17,7 @@ import json
 
 from DISK.utils.dataset_utils import load_datasets
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
-    save_checkpoint, compute_present_timepoints_pct
+    save_checkpoint, compute_present_timepoints_pct, apply_freeze,  log_param_stats
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -204,13 +204,23 @@ def my_app(_cfg: DictConfig) -> None:
             'Params_Total': total_params
         }
     elif 'chronos_disk' in net_type:
-        time_params = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
+        time_params  = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
         space_params = sum(p.numel() for block in model.blocks for p in block.group_attn.parameters())
+        ffn_params   = sum(p.numel() for block in model.blocks for p in block.ffn.parameters())
+        embed_params = sum(p.numel() for p in model.in_proj.parameters())
+        if hasattr(model, 'time_emb'):
+            embed_params += sum(p.numel() for p in model.time_emb.parameters())
+        norm_params  = sum(p.numel() for p in model.final_norm.parameters()) if hasattr(model, 'final_norm') else 0
+        out_params   = sum(p.numel() for p in model.out_proj.parameters())
+
         param_stats = {
-            'Model_Type': _cfg.network.type,
-            'Params_Time_Attn': time_params,
+            'Model_Type'       : _cfg.network.type,
+            'Params_Embed'     : embed_params,
+            'Params_Time_Attn' : time_params,
             'Params_Space_Attn': space_params,
-            'Params_Total': total_params
+            'Params_FFN'       : ffn_params,
+            'Params_Norm_Out'  : norm_params + out_params,
+            'Params_Total'     : total_params,
         }
     else:
         param_stats = {
@@ -225,8 +235,16 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
         logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
     elif 'Params_Time_Attn' in param_stats:
+        logging.info(f"  > Input Projection:       {param_stats['Params_Embed']:,} params")
         logging.info(f"  > Time Attention:         {param_stats['Params_Time_Attn']:,} params")
         logging.info(f"  > Space Attention:        {param_stats['Params_Space_Attn']:,} params")
+        logging.info(f"  > Feed-Forward (FFN):     {param_stats['Params_FFN']:,} params")
+        logging.info(f"  > Output + Norm:          {param_stats['Params_Norm_Out']:,} params")
+
+        # Sanity check
+        accounted = sum(param_stats[k] for k in param_stats if k.startswith('Params_') and k != 'Params_Total')
+        if accounted != total_params:
+            logging.warning(f"  [!] Unaccounted params: {total_params - accounted:,}")
     logging.info(f"  > TOTAL PARAMETERS:       {param_stats['Params_Total']:,} params")
     logging.info("="*50)
 
@@ -251,6 +269,8 @@ def my_app(_cfg: DictConfig) -> None:
     start_epoch = 1
 
     # ── Step 1: load model weights only, before optimizer exists ─────────────
+    w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
+
     if _cfg.training.load:
         for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
             if item.startswith('model_epoch') and not item.endswith('txt'):
@@ -258,20 +278,19 @@ def my_app(_cfg: DictConfig) -> None:
                 start_epoch, loaded_print_every = load_checkpoint(
                     model, None,
                     os.path.join(basedir, _cfg.training.load, item),
-                    device, scheduler=None
+                    device, scheduler=None, cfg=_cfg
                 )
                 start_epoch += 1
                 break
+            
 
     # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────
-    if 'hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False):
-        for p in model.pk_encoder.parameters():
-            p.requires_grad = False
-        frozen    = sum(p.numel() for p in model.parameters() if not p.requires_grad)
-        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        logging.info(f'[transfer] W0 frozen: frozen={frozen:,}  trainable={trainable:,}')
-    elif 'chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False):
-        model._apply_freeze()
+    freeze_requested = (
+        ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False)) or
+        ('chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False))
+    )
+    if freeze_requested:
+        apply_freeze(model, net_type)
 
     # ── Step 3: build optimizer against correct requires_grad flags ───────────
     optimizer = torch.optim.Adam(
@@ -300,14 +319,29 @@ def my_app(_cfg: DictConfig) -> None:
             if item.startswith('model_epoch') and not item.endswith('txt'):
                 checkpoint_path = os.path.join(basedir, _cfg.training.load, item)
                 ckpt = torch.load(checkpoint_path, map_location=device)
-                
-                saved_freeze = ckpt.get('freeze_time_attn', False)
-                current_freeze = getattr(_cfg.network, 'freeze_time_attn', False)
-                
-                # Check the explicit user flag
+
                 want_optimizer = _cfg.training.get('load_optimizer', True)
 
-                if not want_optimizer:
+                if 'hierarchical' in net_type:
+                    saved_freeze = ckpt.get('freeze_w0', False)
+                    current_freeze = getattr(_cfg.network, 'freeze_w0', False)
+                    freeze_key_name = 'freeze_w0'
+                elif 'chronos_disk' in net_type:
+                    saved_freeze = ckpt.get('freeze_time_attn', False)
+                    current_freeze = getattr(_cfg.network, 'freeze_time_attn', False)
+                    freeze_key_name = 'freeze_time_attn'
+                else:
+                    saved_freeze = current_freeze = False
+                    freeze_key_name = None
+
+                if current_freeze:
+                    # W0-only transfer (or frozen time-attn transfer): W1/other params
+                    # were reset and the optimizer's param set differs from the
+                    # checkpoint's — always start fresh, regardless of load_optimizer.
+                    logging.info(
+                        f"{freeze_key_name}=True: optimizer/scheduler state discarded, starting fresh."
+                    )
+                elif not want_optimizer:
                     logging.info(
                         f"Config flag 'load_optimizer' is False. "
                         f"Discarding saved optimizer and starting fresh."
@@ -320,13 +354,13 @@ def my_app(_cfg: DictConfig) -> None:
                         model_scheduler.load_state_dict(ckpt['scheduler_state_dict'])
                 else:
                     logging.info(
-                        f"freeze_time_attn changed ({saved_freeze} → {current_freeze}), "
+                        f"{freeze_key_name} changed ({saved_freeze} → {current_freeze}), "
                         f"optimizer state discarded, starting fresh."
                     )
                 break
 
     # ── Training loss file ────────────────────────────────────────────────────
-    if _cfg.training.load:
+    if _cfg.training.load and not w0_only_transfer:
         file_output = open(f'training_losses.txt', 'a')
         for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
             if item.startswith('training_losses'):
@@ -559,14 +593,6 @@ def my_app(_cfg: DictConfig) -> None:
             cmd.extend(transform_overrides)
         
         logging.info(f"Running command: \n {' '.join(cmd)}")
-        
-        try:
-            # check=True ensures an exception is raised if the test script fails
-            # cwd=basedir ensures the subprocess runs from the project root
-            subprocess.run(cmd, check=True, cwd=basedir)
-            logging.info("Automatic evaluation completed successfully.")
-        except subprocess.CalledProcessError as e:
-            logging.error(f"[ERROR][MAIN_FILLMISSING] Evaluation subprocess failed with exit code {e.returncode}")
         
         try:
             # check=True ensures an exception is raised if the test script fails

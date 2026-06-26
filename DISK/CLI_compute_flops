@@ -1,0 +1,93 @@
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs \
+  --config     results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs/.hydra/config.yaml \
+  --dataset    INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     1000
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500 
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs \
+  --config     results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs/.hydra/config.yaml \
+  --dataset    INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     1000
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_not_so_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_not_so_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_not_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs \
+  --config     results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs/.hydra/config.yaml \
+  --dataset    INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     1000
+
+  
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/transformer/train/transformer_FFT_reset_optim_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     results/models/transformer/train/transformer_FFT_reset_optim_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_not_so_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs \
+  --config     results/models/hierarchical_disk/train/hierarchical_disk_not_so_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs/.hydra/config.yaml \
+  --dataset    INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     1000
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/chronos_disk/train/chronos_disk_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs \
+  --config     results/models/chronos_disk/train/chronos_disk_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs/.hydra/config.yaml \
+  --dataset    INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     500
+
+python DISK/compute_flops.py \
+  --checkpoint results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs \
+  --config     results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs/.hydra/config.yaml \
+  --dataset    INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper \
+  --basedir    /home/hippolyte/projects/my_DISK \
+  --epochs     1000

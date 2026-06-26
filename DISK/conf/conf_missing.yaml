@@ -8,23 +8,26 @@ defaults:
   # TOCHANGE: this loads the default config for a given backbone
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
-  - network: transformer
+  # - network: transformer
   # - network: hierarchical_disk/hd_4_two-stage-train
   # - network: hierarchical_disk/hd_3_two-stage-train
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  # - network: chronos_disk
+  - network: chronos_disk
+  # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
   job:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    # dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    dir : results/models/${network.type}/train/${network.type}_FFT_reset_optim_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
-    # dir: results/models/${network.type}/train/${network.type}_v0_with_Rope_mask_in_${dataset.name}_${training.epochs}_epochs
-    # dir: results/models/${network.type}/train/${network.type}_v0_LOGGINGGGG_with_Rope_mask_in__INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_not_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_disk_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_FFT_reset_optim_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_v0_with_exclusive_Rope_mask_in_INH2B_FL2_freeze_time_attn_to_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_v0_LOGGINGGGG_with_Rope_mask_in__INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs   
     # dir: results/models/${network.type}/train/${network.type}_3_two-stage-train_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_FFT_INH2B_FL2_fixed_VI_rotation_no_NC_to_${dataset.name}_VI_fixed_no_NC_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_3_w0_${dataset.name}_${training.epochs}_epochs
@@ -38,9 +41,12 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
+  name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper 
+  # rat7M_60_stride30_30Hz_to_30Hz_seq
   # name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
-  # name: INH2B_FL2_300_stride150_300Hz
-  name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  # name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # path from datasets folder, can be left blank if not using st_gcn as network
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
@@ -53,7 +59,11 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  load: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  # /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_exclusive_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   #/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_no_NC_1000_epochs
   load_optimizer: false 
