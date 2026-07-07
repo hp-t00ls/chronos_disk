@@ -16,7 +16,6 @@ class InputEncoding(nn.Module):
         self.max_seq_len = max_seq_len
         self.input_size = input_size
 
-
 class InputEncodingMixed(InputEncoding):
     def __init__(self, input_size: int, d_model: int, n_keypoints: int, max_seq_len: int, device: str, enc_type: str):
         super(InputEncodingMixed, self).__init__(input_size, d_model, n_keypoints, max_seq_len)
@@ -31,7 +30,6 @@ class InputEncodingMixed(InputEncoding):
         x = self.in_proj(x)
         x = self.pos_encoder(x)
         return x
-
 
 class InputEncodingIndependent(InputEncoding):
     def __init__(self, input_size: int, d_model: int, n_keypoints: int, max_seq_len: int, device: str):
@@ -62,7 +60,6 @@ class InputEncodingIndependent(InputEncoding):
 
         x = x + t + k + self.given_emb(missing_mask)
         return x
-
 
 class TransformerModel(nn.Module):
     def __init__(self, input_size: int, output_size: int, max_seq_len: int, n_keypoints: int, cfg: DictConfig,
@@ -344,31 +341,28 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-    def forward(self, x: torch.Tensor, T: int, K: int):
-        B, S, D = x.shape
-        x = x.view(B, T, K, D)
+    def forward(self, x: torch.Tensor, T: int, group_ids: torch.Tensor):
+        # x shape: (BK, T, D): each keypoint is already its own row
+        BK, T_, D = x.shape
 
-        # 1. TIME ATTENTION
-        x_time = x.transpose(1, 2).reshape(B * K, T, D)
-        
-        # Generate position_ids for RoPE along the time dimension
-        position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(B * K, T)
-        
-        x_time = self.time_attn(x_time, attention_mask=None, position_ids=position_ids)
-        x = x_time.view(B, K, T, D).transpose(1, 2)
+        # 1. TIME ATTENTION — unchanged, already operates per-row
+        position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(BK, T)
+        x = self.time_attn(x, attention_mask=None, position_ids=position_ids)
+        # x: (BK, T, D)
 
         # 2. GROUP (SPATIAL) ATTENTION
-        x_space = x.reshape(B * T, K, D)
-        
-        # The model must learn to distribute attention based on the 4th input channel.
-        x_space = self.group_attn(x_space, attention_mask=None)
+        # group_mask[i, j] = True if keypoint i and j belong to the same skeleton
+        group_mask = (group_ids[:, None] == group_ids[None, :])  # (BK, BK)
+        attn_mask = torch.zeros(BK, BK, device=x.device, dtype=x.dtype)
+        attn_mask = attn_mask.masked_fill(~group_mask, float('-inf'))  # (BK, BK)
 
-        x = x_space.view(B, T, K, D)
+        # transpose so attention operates over the BK (keypoints) dimension at each timestep
+        x = x.transpose(0, 1)                                    # (T, BK, D)
+        x = self.group_attn(x, attention_mask=attn_mask)         # (T, BK, D)
+        x = x.transpose(0, 1)                                    # (BK, T, D)
 
-        # 3. FEED FORWARD
-        x = x.view(B, S, D)
+        # 3. FEED FORWARD — unchanged
         x = self.ffn(x)
-        
         return x
 
 class AlternSTTransformer(nn.Module):
@@ -432,27 +426,23 @@ class AlternSTTransformer(nn.Module):
             if p.dim() > 1:
                 xavier_uniform_(p)
 
-    def forward(self, x: torch.Tensor, missing_mask: torch.Tensor, **kwargs):
-        B, T, K, C = x.shape
-        assert K == self.n_keypoints, f"Expected K={self.n_keypoints}, got K={K}"
+    def forward(self, x_tokens: torch.Tensor, missing_mask_tokens: torch.Tensor, group_ids: torch.Tensor, **kwargs):
+        # x_tokens: (N_tokens, T, C)
+        N_tokens, T, C = x_tokens.shape
 
-        x = torch.nan_to_num(x, nan=0.0)
+        h = torch.nan_to_num(x_tokens, nan=0.0)
+        h = self.in_proj(h)  # (N_tokens, T, d_model)
 
-        h = self.in_proj(x)
-
-        # Only check limits and add absolute embeddings if RoPE is OFF
         if not self.use_rope:
             assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
-            t_emb = self.time_emb(self.time_pos[:T]).view(1, T, 1, self.d_model)
+            t_emb = self.time_emb(self.time_pos[:T]).unsqueeze(0)  # (1, T, d_model)
             h = h + t_emb
 
-        h = h.reshape(B, T * K, self.d_model)
-
         for block in self.blocks:
-            h = block(h, T=T, K=K)
+            h = block(h, T=T, group_ids=group_ids)  # (N_tokens, T, d_model)
 
         if self.norm_first:
             h = self.final_norm(h)
 
-        out = self.out_proj(h).reshape(B, T, K, -1)
-        return out
+        out_tokens = self.out_proj(h)  # (N_tokens, T, output_size)
+        return out_tokens

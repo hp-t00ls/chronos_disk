@@ -1,7 +1,9 @@
+from chronos.chronos2 import model
 import numpy as np
 import torch
 import logging
 import os
+import itertools
 
 from DISK.models.TCN import TemporalConvNet
 from DISK.models.stgcn_AE import STGCN_Model
@@ -24,7 +26,6 @@ def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
 
     return rmse
 
-
 def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     """Compute RMSE per keypoint.
     
@@ -43,6 +44,30 @@ def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     rmse_per_kp = torch.sqrt(torch.clamp(rmse_per_kp / torch.clamp(n_missing_per_kp, min=1e-8), min=0))
     
     return rmse_per_kp
+
+def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids):
+    """
+    data, de_out, mask_holes_tensor: (BK, T, D)
+    group_ids: (BK,) -- which skeleton instance each row belongs to
+    Returns: rmse per skeleton instance (one value per unique group_id), mirroring
+    the original _rmse's one-value-per-sample-in-batch semantics.
+    """
+    sq_err = ((de_out - data) ** 2) * mask_holes_tensor          # (BK, T, D)
+    sq_err = torch.sum(sq_err[:, 1:, :], dim=2)                   # (BK, T-1) -- sum over D, keep T offset as before
+
+    n_groups = group_ids.max().item() + 1
+    rmse_per_group = []
+    for g in range(n_groups):
+        row_mask = (group_ids == g)
+        group_sq_err_sum = torch.sum(sq_err[row_mask])            # scalar: sum over this group's rows and time
+        n_missing = torch.sum(mask_holes_tensor[row_mask][:, 1:, :])
+        if n_missing > 0:
+            rmse_per_group.append(torch.sqrt(group_sq_err_sum / n_missing))
+
+    rmse = torch.stack(rmse_per_group) if rmse_per_group else torch.zeros(0, device=data.device)
+    if torch.any(torch.isnan(rmse)):
+        raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse_mixed_k function] !!!! nan in RMSE !!!!')
+    return rmse
 
 def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor, criterion_seq, cfg):
     """
@@ -107,6 +132,25 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
 
     return loss, loss_original, loss_per_kp
 
+def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg):
+    loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
+    mask_loss = mask_holes_tensor[:, 1:, :] if cfg.training.loss.get('mask') else torch.ones_like(mask_holes_tensor[:, 1:, :])
+
+    n_groups = group_ids.max().item() + 1
+    per_group_losses = []
+    for g in range(n_groups):
+        row_mask = (group_ids == g)
+        n_missing = torch.sum(mask_loss[row_mask][..., -1])
+        if n_missing == 0:
+            raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
+        group_loss = torch.sum(loss[row_mask] * mask_loss[row_mask]) / n_missing
+        per_group_losses.append(torch.clamp(group_loss, -20, 20))
+
+    loss_original = torch.mean(torch.stack(per_group_losses))
+    loss = loss_original
+    if cfg.training.loss.get('factor'):
+        loss = loss * cfg.training.loss.factor
+    return loss, loss_original  # loss_per_kp deferred -- see per-keypoint identity question above
 
 def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full=None, criterion_seq=None, **kwargs):
@@ -176,7 +220,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         de_out = torch.moveaxis(de_out, 3, 2)\
             .reshape(input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1, n_dim)
 
-    elif cfg.network.type in ['transformer', 'chronos_disk']:
+    elif cfg.network.type in 'transformer':
         de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
         if cfg.training.mu_sigma:
             de_out, uncertainty_estimate = de_out
@@ -189,6 +233,18 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             de_out = de_out.view(
                 (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
     
+    elif cfg.network.type == 'chronos_disk':
+        group_ids = kwargs.get('group_ids', None)
+
+        if group_ids is None:
+            raise ValueError("chronos_disk requires group_ids for tokenized training.")
+
+        # prevent double pass into model
+        model_kwargs = dict(kwargs)
+        model_kwargs.pop('group_ids', None)
+
+        de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids, **model_kwargs)
+
     # we need to handle the hierarchical disk and standalone pk_encoder cases 
     # because the output shape is different (they don't have the mask channel)
     elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
@@ -220,13 +276,25 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         return de_out, uncertainty_estimate
     else:
         mask_holes_tensor = torch.repeat_interleave(mask_holes, n_dim, dim=-1).reshape(data_full.shape)
-        n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
 
-        rmse = _rmse(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
-        rmse_per_kp = _rmse_per_keypoint(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
+        if cfg.network.type == 'chronos_disk':
+            group_ids_local = kwargs.get('group_ids', None)
+            if group_ids_local is None:
+                raise ValueError("chronos_disk requires group_ids for tokenized training.")
+            rmse = _rmse_mixed_k(data_full, de_out, mask_holes_tensor, group_ids_local)
+            loss_per_kp = None
+            rmse_per_kp = None
+            loss, loss_original = _loss_mixed_k(
+                data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg
+            )
+        else:
+            n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
 
-        loss, loss_original, loss_per_kp = _loss(data_full, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor,
-                                    criterion_seq, cfg)
+            rmse = _rmse(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
+            rmse_per_kp = _rmse_per_keypoint(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
+
+            loss, loss_original, loss_per_kp = _loss(data_full, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor,
+                                        criterion_seq, cfg)
 
         return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp, rmse_per_kp
 
@@ -310,74 +378,118 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
     rmse : [optional, only if ground truth data_full is not None] rmse per sample
     loss_per_kp : [optional] per-keypoint loss tensor of shape (K,)
     """
-    if cfg.feed_data.mask:
-        input_tensor_with_holes = torch.cat([data_with_holes[..., :n_dim],
-                                             torch.unsqueeze(mask_holes, dim=-1)], dim=3)
+    is_4d = data_with_holes.dim() == 4
+    
+    # 1. Build input_tensor_with_holes dynamically based on dimensions
+    if is_4d:
+        if cfg.feed_data.mask:
+            input_tensor_with_holes = torch.cat([data_with_holes[..., :n_dim], mask_holes.unsqueeze(-1)], dim=-1)
+        else:
+            input_tensor_with_holes = data_with_holes[..., :n_dim].float()
+        input_tensor_with_holes[:, 1:, :, :] = input_tensor_with_holes[:, :-1, :, :].clone()
     else:
-        input_tensor_with_holes = data_with_holes[..., :3].detach().clone().type(torch.float32)
-    input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
-    if data_full is None or mask_holes is None or criterion_seq is None:
-        de_out, uncertainty_estimate = apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
-                                                   data_full=None, criterion_seq=None)
+        if cfg.feed_data.mask:
+            input_tensor_with_holes = torch.cat([data_with_holes[..., :n_dim], mask_holes.unsqueeze(-1)], dim=-1)
+        else:
+            input_tensor_with_holes = data_with_holes[..., :n_dim].float()
+        input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
 
-        return de_out, uncertainty_estimate
+    # 2. Auto-reshape 4D test data to 3D for chronos_disk
+    reshaped_for_chronos = False
+    if is_4d and cfg.network.type == 'chronos_disk':
+        B, T, K, D_in = input_tensor_with_holes.shape
+        # Flatten Batch and Keypoints (B, T, K, D) -> (B*K, T, D)
+        input_tensor_with_holes = input_tensor_with_holes.transpose(1, 2).reshape(B * K, T, D_in)
+        mask_holes = mask_holes.transpose(1, 2).reshape(B * K, T)
+        if data_full is not None:
+            data_full = data_full.transpose(1, 2).reshape(B * K, T, data_full.shape[-1])
+        
+        # Inject group_ids for the test script
+        if 'group_ids' not in kwargs:
+            kwargs['group_ids'] = torch.arange(B, device=data_with_holes.device).repeat_interleave(K)
+        reshaped_for_chronos = True
+
+    # 3. Apply model
+    if data_full is None or criterion_seq is None:
+        ret = apply_model(
+            model, input_tensor_with_holes, mask_holes, n_dim, cfg,
+            data_full=None, criterion_seq=None, **kwargs
+        )
     else:
-        de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp, rmse_per_kp = apply_model(model, input_tensor_with_holes,
-                                                                                   mask_holes, n_dim, cfg,
-                                                                                   data_full=data_full,
-                                                                                   criterion_seq=criterion_seq,
-                                                                                   **kwargs)
+        ret = apply_model(
+            model, input_tensor_with_holes, mask_holes, n_dim, cfg,
+            data_full=data_full, criterion_seq=criterion_seq, **kwargs
+        )
 
-        return de_out, uncertainty_estimate, loss, loss_original, list_rmse, loss_per_kp, rmse_per_kp
+    # 4. Un-reshape back to 4D for the evaluation metrics
+    if reshaped_for_chronos:
+        de_out = ret[0]
+        D_out = de_out.shape[-1]
+        de_out = de_out.view(B, K, T, D_out).transpose(1, 2)
+        
+        uncertainty = ret[1]
+        if uncertainty is not None:
+            uncertainty = uncertainty.view(B, K, T, -1).transpose(1, 2)
+        
+        if len(ret) == 2:
+            return de_out, uncertainty
+        else:
+            return de_out, uncertainty, ret[2], ret[3], ret[4], ret[5], ret[6]
+    
+    # 5. Standard return
+    if len(ret) == 2:
+        return ret[0], ret[1]
+    else:
+        return ret[0], ret[1], ret[2], ret[3], ret[4], ret[5], ret[6]
 
 
-def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device):
-    """
-    Compute average loss for all the data in the loader (iterates on the loader)
-
-    :args model: torch model object
-    :args data_loader: torch data loader
-    :args criterion_seq: torch loss function
-    :args device: device on which the model is loaded ('cpu' or 'cuda' e.g.)
-
-    :return: average loss, average rmse, loss_original, loss_per_kp, rmse_per_kp
-    """
+def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_steps=None):
     total_loss = 0
     total_rmse = 0
     loss_original = 0
     accum_loss_per_kp = None
     accum_rmse_per_kp = None
-    
-    for ind, data_dict in enumerate(data_loader):
+
+    try:
+        n_steps = len(data_loader)
+        iterator = data_loader
+    except TypeError:
+        # IterableDataset (e.g. MultiSkeletonIterableDataset) has no len()
+        batch_size = cfg.training.batch_size
+        n_steps = len(data_loader.flat_index) // batch_size
+        if n_steps == 0:
+            n_steps = 100  # safety fallback, same as training loop
+        iterator = itertools.islice(data_loader, n_steps)
+
+    for ind, data_dict in enumerate(iterator):
         data_with_holes = data_dict['X'].to(device)
         data_full = data_dict['x_supp'].to(device)
         mask_holes = data_dict['mask_holes'].to(device)
-
+        extra_kwargs = {}
+        if 'group_ids' in data_dict:
+            extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
         max_len = (data_full.shape[0])
         data_full = data_full[:max_len]
         data_with_holes = data_with_holes[:max_len]
         mask_holes = mask_holes[:max_len]
-
-        _, _, tl, lo, lr, loss_kp, rmse_kp = feed_forward(data_with_holes, mask_holes, n_dim, model, cfg, data_full=data_full,
-                                        criterion_seq=criterion_seq)
-        total_loss += tl.item()
-        total_rmse += torch.mean(lr).item()
-        loss_original += lo.item()
-        
-        # Accumulate per-keypoint loss and RMSE
+        de_out, _, batch_loss, batch_loss_orig, batch_rmse, batch_loss_kp, batch_rmse_kp = feed_forward(
+            data_with_holes, mask_holes, n_dim, model, cfg,
+            data_full=data_full, criterion_seq=criterion_seq, **extra_kwargs)
+        total_loss += batch_loss.item()
+        total_rmse += torch.mean(batch_rmse).item()
+        loss_original += batch_loss_orig.item()
         if accum_loss_per_kp is None:
-            accum_loss_per_kp = loss_kp.detach().cpu()
-            accum_rmse_per_kp = rmse_kp.detach().cpu()
+            accum_loss_per_kp = batch_loss_kp.detach().cpu() if batch_loss_kp is not None else torch.zeros(1)
+            accum_rmse_per_kp = batch_rmse_kp.detach().cpu() if batch_rmse_kp is not None else torch.zeros(1)
         else:
-            accum_loss_per_kp += loss_kp.detach().cpu()
-            accum_rmse_per_kp += rmse_kp.detach().cpu()
+            if batch_loss_kp is not None: accum_loss_per_kp += batch_loss_kp.detach().cpu()
+            if batch_rmse_kp is not None: accum_rmse_per_kp += batch_rmse_kp.detach().cpu()
 
     ave_loss = total_loss / (ind + 1)
     ave_rmse = total_rmse / (ind + 1)
     loss_original = loss_original / (ind + 1)
     ave_loss_per_kp = accum_loss_per_kp / (ind + 1)
     ave_rmse_per_kp = accum_rmse_per_kp / (ind + 1)
-
     return ave_loss, ave_rmse, loss_original, ave_loss_per_kp, ave_rmse_per_kp
 
 

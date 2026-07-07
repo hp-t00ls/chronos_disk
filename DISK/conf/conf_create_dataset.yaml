@@ -4,7 +4,8 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
+dataset_name: ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper
+#rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
 
 # frequencies (in Hz):
@@ -28,20 +29,221 @@ drop_keypoints: #['left_ankle','right_ankle'] # should be a list with formatting
 
 sequential: false 
 # type_file should be one of the following: mat_dannce, mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5
-file_type: mat_dannce 
+file_type: npy 
+#mat_dannce 
 #mat_qualisys
 
 # Automatically generate probability missing files after dataset creation
 auto_create_proba_missing_files: true
 dlc_likelihood_threshold: 0.8
 input_files:
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s1-d1.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d1.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d2.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s3-d1.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s4-d1.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d1.mat
-- /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d2.mat
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_000.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_001.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_002.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_003.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_004.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_005.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_006.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_007.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_008.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_009.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_010.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_011.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_012.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_013.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_014.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_015.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_016.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_017.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_018.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_019.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_020.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_021.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_022.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_023.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_024.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_025.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_026.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_027.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_028.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_029.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_030.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_031.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_032.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_033.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_034.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_035.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_036.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_037.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_038.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_039.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_040.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_041.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_042.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_043.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_044.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_045.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_046.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_047.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_048.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_049.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_050.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_051.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_052.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_053.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_054.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_055.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_056.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_057.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_058.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_059.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_060.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_061.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_062.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_063.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_064.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_065.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_066.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_067.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_068.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_069.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_070.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_071.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_072.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_073.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_074.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_075.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_076.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_077.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_078.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_079.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_080.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_081.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_082.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_083.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_084.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_085.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_086.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_087.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_088.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_089.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_090.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_091.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_092.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_093.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_094.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_095.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_096.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_097.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_098.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_099.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_100.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_101.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_102.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_103.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_104.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_105.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_106.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_107.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_108.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_109.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_110.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_111.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_112.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_113.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_114.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_115.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_116.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_117.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_118.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_119.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_120.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_121.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_122.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_123.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_124.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_125.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_126.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_127.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_128.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_129.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_130.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_131.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_132.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_133.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_134.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_135.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_136.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_137.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_138.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_139.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_140.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_141.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_142.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_143.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_144.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_145.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_146.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_147.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_148.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_149.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_150.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_151.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_152.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_153.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_154.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_155.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_156.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_157.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_158.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_159.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_160.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_161.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_162.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_163.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_164.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_165.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_166.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_167.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_168.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_169.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_170.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_171.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_172.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_173.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_174.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_175.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_176.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_177.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_178.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_179.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_180.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_181.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_182.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_183.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_184.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_185.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_186.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_187.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_188.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_189.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_190.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_191.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_192.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_193.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_194.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_195.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_196.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_197.npy
+- /home/hippolyte/projects/behavior_data/npy_bogna/ruoyu_split_FL2/clip_198.npy
+# - /home/hippolyte/projects/behavior_data/npy bogna/data_FL2_concat.npy
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s1-d1.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d1.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d2.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s3-d1.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s4-d1.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d1.mat
+# - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d2.mat
 # - /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S1_M1_MC9_CLB_09_03_2020_bij_proc_13_04_2020_F.mat
 # - /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S2_M2_MC9_CLB_09_03_2020_proc_bij_13_04_2020__E.mat
 # - /home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S3_M3_MC9_CLB_09_03_2020_proc_bij_13_04_2020_D.mat

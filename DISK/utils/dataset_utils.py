@@ -17,7 +17,6 @@ from DISK.utils.transforms import transform_x
 from DISK.utils.utils import find_holes
 from DISK.models.graph import Graph
 
-
 def create_dataset_summary(dataset_path):
     """
     Generate and save a summary TSV file for a dataset.
@@ -663,4 +662,75 @@ class ImputeDataset(FullLengthDataset):
                 f'[WARNING] NOT Updating {i_file[ii][0]} at pos {i_pos[ii][0]}: {i_pos[ii][0] + len_[ii][0]} '
                 f'with vector with {np.sum(m)} NaN and uncertainty {unc}')
 
+class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
+    """
+    Wraps multiple existing SupervisedDataset instances (e.g. rat7M, FL2, CLB),
+    each already built via load_datasets() with its own constants.py.
+    Iterates by drawing random samples across all of them until a target
+    row-count (BK) is reached, mirroring Chronos2Dataset._generate_train_batches.
+    """
+    def __init__(self, datasets: list, batch_size: int, divider: int):
+        super().__init__()
+        self.datasets = datasets          # list of SupervisedDataset, already constructed
+        self.batch_size = batch_size      # target BK (row-count), not sample count
+        self.divider = divider
+        # flat index: (dataset_idx, sample_idx) for every sample across every dataset
+        self.flat_index = [
+            (d_idx, s_idx)
+            for d_idx, ds in enumerate(datasets)
+            for s_idx in range(len(ds))
+        ]
 
+    def _draw_one(self):
+        d_idx, s_idx = self.flat_index[np.random.randint(len(self.flat_index))]
+        sample = self.datasets[d_idx][s_idx]   # calls SupervisedDataset.__getitem__ unmodified,
+                                                 # full transform/augmentation pipeline runs as-is
+        return sample
+
+    def _build_batch(self, samples: list):
+        # each sample['X'] is (T, K_i, divider) -- K_i varies per dataset
+        x_rows, mask_rows, group_ids = [], [], []
+        max_T = max(s['X'].shape[0] for s in samples)
+
+        x_supp_rows, orig_mask_rows = [], []
+        for group_id, s in enumerate(samples):
+            T_i, K_i, C = s['X'].shape
+            x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C) -- flatten keypoints into rows
+            m = s['mask_holes'].permute(1, 0)          # (K_i, T_i)
+
+            if T_i < max_T:
+                # left-pad to the batch's own max length, mirroring left_pad_and_cat_2D
+                pad_x = torch.zeros(K_i, max_T - T_i, C)
+                pad_m = torch.ones(K_i, max_T - T_i, dtype=m.dtype)  # pad as "missing"
+                x = torch.cat([pad_x, x], dim=1)
+                m = torch.cat([pad_m, m], dim=1)
+
+            x_rows.append(x)
+            mask_rows.append(m)
+            group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
+
+            if 'x_supp' in s:
+                xs = s['x_supp'].permute(1, 0, 2)
+                if T_i < max_T:
+                    xs = torch.cat([torch.zeros(K_i, max_T - T_i, C), xs], dim=1)
+                x_supp_rows.append(xs)
+            om = s['original_mask'].permute(1, 0)
+            if T_i < max_T:
+                om = torch.cat([torch.zeros(K_i, max_T - T_i, dtype=om.dtype), om], dim=1)
+            orig_mask_rows.append(om)
+
+        return {
+            'X': torch.cat(x_rows, dim=0),
+            'mask_holes': torch.cat(mask_rows, dim=0),
+            'group_ids': torch.cat(group_ids, dim=0),
+            'x_supp': torch.cat(x_supp_rows, dim=0) if x_supp_rows else None,
+            'original_mask': torch.cat(orig_mask_rows, dim=0),
+        }
+
+    def __iter__(self):
+        while True:
+            samples = []
+            # Draw EXACTLY self.batch_size number of skeletons
+            for _ in range(self.batch_size):
+                samples.append(self._draw_one())
+            yield self._build_batch(samples)

@@ -14,8 +14,10 @@ import hydra
 from omegaconf import DictConfig
 import yaml
 import json
+from tqdm import tqdm
+import itertools
 
-from DISK.utils.dataset_utils import load_datasets
+from DISK.utils.dataset_utils import load_datasets, MultiSkeletonIterableDataset
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
     save_checkpoint, compute_present_timepoints_pct, apply_freeze,  log_param_stats
 from DISK.utils.transforms import init_transforms
@@ -50,9 +52,10 @@ def my_app(_cfg: DictConfig) -> None:
     if not os.path.exists(constant_file_path):
         raise ValueError(f'no constant file found in', constant_file_path)
     dataset_constants = read_constant_file(constant_file_path)
-
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info("Device: {}".format(device))
+
+    net_type = _cfg.network.type.lower()
 
     print_every = _cfg.training.get('print_every', 1)
 
@@ -63,8 +66,11 @@ def my_app(_cfg: DictConfig) -> None:
     global_step = 0
 
     """ DATA """
-    transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
-                                 dataset_constants.SEQ_LENGTH, basedir, outputdir)
+    # ── Determine single vs multi-skeleton training ──────────────────────────
+    is_multi_skeleton = 'chronos_disk' in net_type and hasattr(_cfg.dataset, 'names') and _cfg.dataset.names is not None
+    dataset_names = _cfg.dataset.names if is_multi_skeleton else [_cfg.dataset.name]
+    primary_dataset_name = dataset_names[0]
+    train_datasets, val_datasets = [], []
 
     logging.info('Loading datasets...')
     if _cfg.dataset.skeleton_file is not None:
@@ -74,93 +80,114 @@ def my_app(_cfg: DictConfig) -> None:
     else:
         skeleton_file_path = None
 
-    train_dataset, val_dataset, test_dataset = load_datasets(dataset_name=_cfg.dataset.name,
-                                                             dataset_constants=dataset_constants,
-                                                             transform=transforms,
-                                                             dataset_type='supervised',
-                                                             suffix='_w-0-nans',
-                                                             root_path=basedir,
-                                                             outputdir=outputdir,
-                                                             skeleton_file=skeleton_file_path,
-                                                             label_type='all',  # don't care, not using
-                                                             verbose=_cfg.feed_data.verbose)
+    for name in dataset_names:
+        constant_file_path = os.path.join(basedir, 'datasets', name, 'constants.py')
+        ds_constants = read_constant_file(constant_file_path)
+        
+        # Pass `dataset_name=name` to override the CSV paths
+        dataset_transforms, _ = init_transforms(
+            _cfg, ds_constants.KEYPOINTS, ds_constants.DIVIDER,
+            ds_constants.SEQ_LENGTH, basedir, outputdir, dataset_name=name
+        )
+        
+        tr_ds, val_ds, _ = load_datasets(
+            dataset_name=name, 
+            dataset_constants=ds_constants,
+            transform=dataset_transforms,
+            dataset_type='supervised',
+            suffix='_w-0-nans', 
+            root_path=basedir, 
+            outputdir=outputdir,
+            skeleton_file=skeleton_file_path, 
+            label_type='all',
+            verbose=_cfg.feed_data.verbose
+        )
+        train_datasets.append(tr_ds)
+        val_datasets.append(val_ds)
 
-    train_loader = DataLoader(train_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
-                              num_workers=_cfg.training.n_cpus)
-    val_loader = DataLoader(val_dataset, batch_size=_cfg.training.batch_size, shuffle=True,
-                            num_workers=_cfg.training.n_cpus)
+    if is_multi_skeleton:
+        train_loader = MultiSkeletonIterableDataset(train_datasets, batch_size=_cfg.training.batch_size,
+                                                    divider=ds_constants.DIVIDER)
+        val_loader = MultiSkeletonIterableDataset(val_datasets, batch_size=_cfg.training.batch_size,
+                                                divider=ds_constants.DIVIDER)
+    else:
+        train_loader = DataLoader(train_datasets[0], batch_size=_cfg.training.batch_size, shuffle=True,
+                                num_workers=_cfg.training.n_cpus)
+        val_loader = DataLoader(val_datasets[0], batch_size=_cfg.training.batch_size, shuffle=True,
+                                num_workers=_cfg.training.n_cpus)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
-    logging.info("\n" + "="*70)
-    logging.info("DATA SANITY CHECK: Missingness Analysis")
-    logging.info("="*70)
+    if _cfg.training.get('do_sanity_check', True):
+        logging.info("\n" + "="*70)
+        logging.info("DATA SANITY CHECK: Missingness Analysis")
+        logging.info("="*70)
     
-    missing_per_kp = np.zeros(dataset_constants.N_KEYPOINTS)
-    n_distinct_missing_per_sample = []
-    total_samples = 0
+        missing_per_kp = np.zeros(dataset_constants.N_KEYPOINTS)
+        n_distinct_missing_per_sample = []
+        total_samples = 0
     
-    for data_dict in train_loader:
-        mask_holes = data_dict['mask_holes'].numpy()  # shape: (batch, time, keypoints)
-        missing_per_kp += np.sum(mask_holes, axis=(0, 1))  # sum over batch and time
+        for data_dict in train_loader:
+            mask_holes = data_dict['mask_holes'].numpy()  # shape: (batch, time, keypoints)
+            missing_per_kp += np.sum(mask_holes, axis=(0, 1))  # sum over batch and time
+            
+            # Count distinct keypoints missing per sample (not total missing values)
+            for i in range(mask_holes.shape[0]):
+                n_distinct = np.sum(np.any(mask_holes[i], axis=0))  # how many keypoints have at least one missing
+                n_distinct_missing_per_sample.append(n_distinct)
+            
+            total_samples += mask_holes.shape[0]
+    
+        total_timepoints = total_samples * dataset_constants.SEQ_LENGTH
+        pct_missing_per_kp = (missing_per_kp / total_timepoints) * 100
         
-        # Count distinct keypoints missing per sample (not total missing values)
-        for i in range(mask_holes.shape[0]):
-            n_distinct = np.sum(np.any(mask_holes[i], axis=0))  # how many keypoints have at least one missing
-            n_distinct_missing_per_sample.append(n_distinct)
+        # TABLE 1: Per-Keypoint Statistics
+        logging.info(f"\nTABLE 1: Per-Keypoint Missing Statistics ({total_samples} samples analyzed)")
+        logging.info("-" * 45)
+        logging.info(f"{'Keypoint Name':<25} | {'Missing %':>10}")
+        logging.info("-" * 45)
+        for i, kp in enumerate(dataset_constants.KEYPOINTS):
+            logging.info(f"{kp:<25} | {pct_missing_per_kp[i]:>9.2f}%")
+        logging.info("-" * 45)
         
-        total_samples += mask_holes.shape[0]
-    
-    total_timepoints = total_samples * dataset_constants.SEQ_LENGTH
-    pct_missing_per_kp = (missing_per_kp / total_timepoints) * 100
-    
-    # TABLE 1: Per-Keypoint Statistics
-    logging.info(f"\nTABLE 1: Per-Keypoint Missing Statistics ({total_samples} samples analyzed)")
-    logging.info("-" * 45)
-    logging.info(f"{'Keypoint Name':<25} | {'Missing %':>10}")
-    logging.info("-" * 45)
-    for i, kp in enumerate(dataset_constants.KEYPOINTS):
-        logging.info(f"{kp:<25} | {pct_missing_per_kp[i]:>9.2f}%")
-    logging.info("-" * 45)
-    
-    # TABLE 2: Distribution of # Distinct Missing Keypoints per Sample
-    n_distinct_array = np.array(n_distinct_missing_per_sample)
-    unique_counts, count_freq = np.unique(n_distinct_array, return_counts=True)
-    pct_samples = (count_freq / len(n_distinct_array)) * 100
-    
-    logging.info(f"\nTABLE 2: Distribution of Distinct # Missing Keypoints per Sample")
-    logging.info("-" * 50)
-    logging.info(f"{'# Distinct Missing KPs':<25} | {'% of Samples':>20}")
-    logging.info("-" * 50)
-    for count, freq, pct in zip(unique_counts, count_freq, pct_samples):
-        logging.info(f"{int(count):<25} | {pct:>19.2f}%")
-    logging.info("-" * 50)
-    
-    logging.info(f"\nSummary:")
-    logging.info(f"  Total samples: {total_samples}")
-    logging.info(f"  Total timepoints: {total_timepoints}")
-    logging.info(f"  Avg # distinct missing keypoints/sample: {np.mean(n_distinct_array):.2f}")
-    logging.info(f"  Overall missing rate: {(np.sum(missing_per_kp) / total_timepoints / dataset_constants.N_KEYPOINTS) * 100:.2f}%")
-    logging.info("="*70 + "\n")
-    
-    # Log present timepoints statistics
-    logging.info("\n" + "="*70)
-    logging.info("PRESENT TIMEPOINTS ANALYSIS")
-    logging.info("="*70)
-    present_stats = compute_present_timepoints_pct(torch.cat([data_dict['mask_holes'] for data_dict in train_loader]).numpy(), dataset_constants.SEQ_LENGTH)
-    logging.info(f"Train set - Present timepoints per sample (averaged over keypoints):")
-    logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
-    logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
-    logging.info(f"  Range: {present_stats['min_count']:.0f}-{present_stats['max_count']:.0f} timepoints ({present_stats['min_pct']:.1f}%-{present_stats['max_pct']:.1f}%)")
-    
-    # Per-keypoint table
-    logging.info(f"\nTABLE: Per-Keypoint Present Timepoints (averaged over {len(present_stats['per_sample_pct'])} samples)")
-    logging.info("-" * 50)
-    logging.info(f"{'Keypoint Name':<25} | {'Present Count':>10} | {'Present %':>10}")
-    logging.info("-" * 50)
-    for i, kp in enumerate(dataset_constants.KEYPOINTS):
-        logging.info(f"{kp:<25} | {present_stats['per_keypoint_count'][i]:>10.1f} | {present_stats['per_keypoint_pct'][i]:>9.1f}%")
-    logging.info("-" * 50)
-    logging.info("="*70 + "\n")
+        # TABLE 2: Distribution of # Distinct Missing Keypoints per Sample
+        n_distinct_array = np.array(n_distinct_missing_per_sample)
+        unique_counts, count_freq = np.unique(n_distinct_array, return_counts=True)
+        pct_samples = (count_freq / len(n_distinct_array)) * 100
+        
+        logging.info(f"\nTABLE 2: Distribution of Distinct # Missing Keypoints per Sample")
+        logging.info("-" * 50)
+        logging.info(f"{'# Distinct Missing KPs':<25} | {'% of Samples':>20}")
+        logging.info("-" * 50)
+        for count, freq, pct in zip(unique_counts, count_freq, pct_samples):
+            logging.info(f"{int(count):<25} | {pct:>19.2f}%")
+        logging.info("-" * 50)
+        
+        logging.info(f"\nSummary:")
+        logging.info(f"  Total samples: {total_samples}")
+        logging.info(f"  Total timepoints: {total_timepoints}")
+        logging.info(f"  Avg # distinct missing keypoints/sample: {np.mean(n_distinct_array):.2f}")
+        logging.info(f"  Overall missing rate: {(np.sum(missing_per_kp) / total_timepoints / dataset_constants.N_KEYPOINTS) * 100:.2f}%")
+        logging.info("="*70 + "\n")
+        
+        # Log present timepoints statistics
+        logging.info("\n" + "="*70)
+        logging.info("PRESENT TIMEPOINTS ANALYSIS")
+        logging.info("="*70)
+        present_stats = compute_present_timepoints_pct(torch.cat([data_dict['mask_holes'] for data_dict in train_loader]).numpy(), dataset_constants.SEQ_LENGTH)
+        logging.info(f"Train set - Present timepoints per sample (averaged over keypoints):")
+        logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
+        logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
+        logging.info(f"  Range: {present_stats['min_count']:.0f}-{present_stats['max_count']:.0f} timepoints ({present_stats['min_pct']:.1f}%-{present_stats['max_pct']:.1f}%)")
+        
+        # Per-keypoint table
+        logging.info(f"\nTABLE: Per-Keypoint Present Timepoints (averaged over {len(present_stats['per_sample_pct'])} samples)")
+        logging.info("-" * 50)
+        logging.info(f"{'Keypoint Name':<25} | {'Present Count':>10} | {'Present %':>10}")
+        logging.info("-" * 50)
+        for i, kp in enumerate(dataset_constants.KEYPOINTS):
+            logging.info(f"{kp:<25} | {present_stats['per_keypoint_count'][i]:>10.1f} | {present_stats['per_keypoint_pct'][i]:>9.1f}%")
+        logging.info("-" * 50)
+        logging.info("="*70 + "\n")
     
     # override val_loader with fixed holes if requested
     fixed_val = _cfg.feed_data.transforms.add_missing.get('fixed_val', False)
@@ -191,7 +218,6 @@ def my_app(_cfg: DictConfig) -> None:
     logging.info('Initializing prediction model...')
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device)
 
-    net_type = _cfg.network.type.lower()
     total_params = sum(p.numel() for p in model.parameters())
 
     if 'hierarchical' in net_type:
@@ -379,7 +405,17 @@ def my_app(_cfg: DictConfig) -> None:
         ave_rmse_train = 0
 
         ### TRAINING LOOP
-        for data_dict in train_loader:
+        try:
+            steps_per_epoch = len(train_loader)
+            batch_iterator = train_loader
+        except TypeError:
+            # IterableDataset has no len() -> Calculate based on total samples and slice it
+            steps_per_epoch = len(train_loader.flat_index) // _cfg.training.batch_size
+            if steps_per_epoch == 0: steps_per_epoch = 100 # safety fallback
+            import itertools
+            batch_iterator = itertools.islice(train_loader, steps_per_epoch)
+
+        for step, data_dict in enumerate(batch_iterator):
             torch.cuda.empty_cache()
             optimizer.zero_grad()
             data_with_holes = data_dict['X'].to(device)
@@ -389,14 +425,25 @@ def my_app(_cfg: DictConfig) -> None:
             data_full = data_dict['x_supp'].to(device)
             mask_holes = data_dict['mask_holes'].to(device)
 
+            extra_kwargs = {}
+                
+            if 'group_ids' in data_dict:
+                extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
+        
             de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
                                                                            mask_holes, dataset_constants.DIVIDER,
                                                                            model, _cfg, data_full=data_full,
-                                                                           criterion_seq=criterion_seq)
+                                                                           criterion_seq=criterion_seq,
+                                                                           **extra_kwargs)
+            
             ave_loss_train += total_loss.item()
             ave_rmse_train += list_rmse.mean().item()
-            ave_loss_per_kp_train = loss_per_kp.detach() if ave_loss_per_kp_train is None else ave_loss_per_kp_train + loss_per_kp.detach()
-            ave_rmse_per_kp_train = rmse_per_kp.detach() if ave_rmse_per_kp_train is None else ave_rmse_per_kp_train + rmse_per_kp.detach()
+            if ave_loss_per_kp_train is None:
+                ave_loss_per_kp_train = loss_per_kp.detach() if loss_per_kp is not None else torch.zeros(1, device=device)
+                ave_rmse_per_kp_train = rmse_per_kp.detach() if rmse_per_kp is not None else torch.zeros(1, device=device)
+            else:
+                if loss_per_kp is not None: ave_loss_per_kp_train += loss_per_kp.detach()
+                if rmse_per_kp is not None: ave_rmse_per_kp_train += rmse_per_kp.detach()
 
             total_loss.backward()
             clip_grad_norm_(
@@ -407,18 +454,24 @@ def my_app(_cfg: DictConfig) -> None:
             if torch.stack([torch.isnan(p).any() for p in model.parameters()]).any():
                 raise ValueError('[ERROR][MAIN_FILLMISSING][main train loop] Nans in the model weights after optimizer '
                                  'step')
+            
+            if step % 100 == 0:
+                logging.info(f"Epoch {ith_epoch} | Step {step}/{steps_per_epoch} | Batch Loss: {total_loss.item():.4f}")
 
         model_scheduler.step()
-        ave_loss_train /= len(train_loader)
-        ave_rmse_train /= len(train_loader)
-        ave_loss_per_kp_train /= len(train_loader)
-        ave_rmse_per_kp_train /= len(train_loader)
+        ave_loss_train /= steps_per_epoch
+        ave_rmse_train /= steps_per_epoch
+        ave_loss_per_kp_train /= steps_per_epoch
+        ave_rmse_per_kp_train /= steps_per_epoch
+
+        logging.info(f"Finished training Epoch {ith_epoch}. Running validation and saving model...")
 
         ### EVALUATION
         if ith_epoch % print_every == 0 and ith_epoch != start_epoch:
             with torch.no_grad():
-                ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(model, val_loader, dataset_constants.DIVIDER,
-                                                               criterion_seq, _cfg, device)
+                ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(
+                    model, val_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device
+                )
 
                 logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
                 logging.info(f'{"":>11}TrainRMSE {ave_rmse_train:.6f} EvalRMSE {ave_rmse_eval:.6f} ')
@@ -547,7 +600,8 @@ def my_app(_cfg: DictConfig) -> None:
             f"evaluate.checkpoints=[{outputdir}]",
             
             # 3. Dataset Overrides
-            f"dataset.name={_cfg.dataset.name}",  
+            #f"dataset.name={_cfg.dataset.name}",  
+            f"dataset.name={primary_dataset_name}",
             "dataset.stride=30",
             
             # 4. Hardware & Batching

@@ -255,6 +255,8 @@ def evaluate(_cfg: DictConfig) -> None:
     else:
         all_segments = False
 
+    logging.info(f"Loading full-length datasets and computing normalizations...")
+
     # return full length dataset for imputation
     train_dataset, val_dataset, test_dataset = load_datasets(dataset_name=_cfg.dataset.name,
                                                              dataset_constants=dataset_constants,
@@ -275,7 +277,7 @@ def evaluate(_cfg: DictConfig) -> None:
 
     """LOOPING ON DATA"""
     with torch.no_grad():
-        for subset, dataset in {'test': test_dataset, 'val': val_dataset, 'train': train_dataset}.items():
+        for subset, dataset in tqdm({'test': test_dataset, 'val': val_dataset, 'train': train_dataset}.items(), desc="Overall Progress (Splits)"):
             logging.info(f'Loading data {subset}')
             data_loader = DataLoader(dataset, batch_size=_cfg.feed_data.batch_size, shuffle=False)
             # num_workers = _cfg.evaluate.n_cpus, persistent_workers = True)
@@ -288,12 +290,21 @@ def evaluate(_cfg: DictConfig) -> None:
 
                     transformed_data = data_dict['X'].to(device)
                     mask_holes = data_dict['mask_holes'].to(device)
-                    lengths = data_dict['length_seq'].to(device)
+                    # Ensure lengths is strictly 1D: shape [batch_size]
+                    lengths = data_dict['length_seq'].to(device).view(-1)
                     assert not torch.any(torch.isnan(transformed_data))
+
+                    # 1. Create the boolean mask for frames: shape (batch_size, seq_len)
+                    max_len = transformed_data.shape[1]
+                    frame_mask = torch.arange(max_len, device=device).unsqueeze(0) >= lengths.unsqueeze(1)
+                    
+                    # 2. Expand mask to cover all keypoints per frame: shape (batch_size, seq_len * n_keypoints)
+                    num_keypoints = dataset_constants.N_KEYPOINTS
+                    bool_padding_mask = frame_mask.unsqueeze(-1).expand(-1, -1, num_keypoints).reshape(lengths.shape[0], -1)
 
                     de_out = feed_forward(transformed_data, mask_holes,  # 1 for missing, 0 for non-missing
                                           dataset_constants.DIVIDER, model, cfg_model,
-                                          key_padding_mask=lengths)
+                                          key_padding_mask=bool_padding_mask)
                     # References for key_padding_mask for transformer
                     # https://pytorch.org/docs/stable/_modules/torch/nn/modules/activation.html#MultiheadAttention
                     # https://stackoverflow.com/questions/62629644/what-the-difference-between-att-mask-and-key-padding-mask-in-multiheadattnetion
@@ -402,8 +413,7 @@ def evaluate(_cfg: DictConfig) -> None:
                              X=dataset.X, y=dataset.y, time=dataset.time)
 
                 if dataset.files is not None:
-                    for i_f, f in enumerate(dataset.files):
-                        print(f)
+                    for i_f, f in tqdm(enumerate(dataset.files), desc=f"Saving {subset} to original format", total=len(dataset.files)):
                         save_data_original_format(dataset.X[i_f], dataset.time[i_f],
                                                   os.path.join(basedir, _cfg.evaluate.path_to_original_files, f),
                                                   dataset_constants, data_subpath)
@@ -412,7 +422,7 @@ def evaluate(_cfg: DictConfig) -> None:
                 new_dataset = []
                 new_lengths = []
                 new_y = []
-                for i_recording in range(dataset.X.shape[0]):
+                for i_recording in tqdm(range(dataset.X.shape[0]), desc=f"Chunking {subset} sequences"):
                     mask_t = dataset.time[i_recording] > -1
                     logging.debug(f'LINE 412 in IMPUTE_DATASET - shape: {mask_t.shape} {dataset.X[i_recording].shape} {dataset.X[i_recording][mask_t].shape}')
                     x = dataset.X[i_recording]

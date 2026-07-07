@@ -114,13 +114,13 @@ hydra:
     - hydra.job.chdir=False
     - hydra.mode=RUN
     task:
-    - dataset_name=rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
+    - dataset_name=ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper
     - indep_keypoints=True
     - merge_keypoints=False
   job:
     name: create_proba_missing_files
     chdir: false
-    override_dirname: dataset_name=rat7M_60_stride30_30Hz_to_30Hz_like_in_paper,indep_keypoints=True,merge_keypoints=False
+    override_dirname: dataset_name=ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper,indep_keypoints=True,merge_keypoints=False
     id: ???
     num: ???
     config_name: conf_proba_missing_files

@@ -8,13 +8,13 @@ defaults:
   # TOCHANGE: this loads the default config for a given backbone
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
-  # - network: transformer
+  - network: transformer
   # - network: hierarchical_disk/hd_4_two-stage-train
   # - network: hierarchical_disk/hd_3_two-stage-train
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: chronos_disk
+  # - network: chronos_disk
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -22,7 +22,8 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs_
     # dir: results/models/${network.type}/train/${network.type}_not_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_disk_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_FFT_reset_optim_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
@@ -41,7 +42,14 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  name: ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
+  # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  # rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
+  alias: # CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
+  names: 
+  # - INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  # - INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  # - rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
   # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper 
   # rat7M_60_stride30_30Hz_to_30Hz_seq
@@ -51,7 +59,8 @@ dataset:
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
 training: # a priori not to be changed
-  epochs: 500
+  do_sanity_check: true
+  epochs: 1000
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -59,7 +68,8 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  load: 
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   # /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
@@ -77,7 +87,7 @@ training: # a priori not to be changed
     type: lambdalr
     steps_epoch: 500
     rate: 0.95
-  print_every: 5
+  print_every: 1
   # print_every modifies the frequency at which the model infers on the validation set and the frequency at which
   # models can be saved (save when validation loss is better than previous one)
   plot_per_keypoint: true  # if true, creates additional plots for per-keypoint loss/RMSE

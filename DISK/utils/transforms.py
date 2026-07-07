@@ -8,7 +8,7 @@ import logging
 from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 
-def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, add_missing=True):
+def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, dataset_name=None, add_missing=True):
     transforms = []
     if _cfg.feed_data.transforms.viewinvariant:
         
@@ -17,27 +17,33 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                                         outputdir=outputdir))
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
-        length_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', _cfg.feed_data.transforms.add_missing.files[1]))
+        # Fallback to config if dataset_name is missing (for backward compatibility)
+        d_name = dataset_name if dataset_name else _cfg.dataset.name
+        
+        file_0 = _cfg.feed_data.transforms.add_missing.files[0].replace(_cfg.dataset.name, d_name)
+        file_1 = _cfg.feed_data.transforms.add_missing.files[1].replace(_cfg.dataset.name, d_name)
+
+        length_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_1))
         if 'length' not in length_proba_df.columns:
-            raise ValueError(f'No "length" column in file {_cfg.feed_data.transforms.add_missing.files[1]}.')
+            raise ValueError(f'No "length" column in file {file_1}.')
+            
         length_proba_df['length'] = length_proba_df['length'].astype('int')
         length_proba_df['keypoint'] = length_proba_df['keypoint'].astype('str')
-        if _cfg.feed_data.transforms.add_missing.files[0].endswith('.txt'):
-            init_proba = np.loadtxt(os.path.join(basedir, 'datasets', _cfg.feed_data.transforms.add_missing.files[0]))
+        
+        if file_0.endswith('.txt'):
+            init_proba = np.loadtxt(os.path.join(basedir, 'datasets', file_0))
             init_proba_df = pd.DataFrame(columns=('keypoint',), data=keypoints)
             init_proba_df.loc[:, 'proba'] = init_proba
-        elif _cfg.feed_data.transforms.add_missing.files[0].endswith('.csv'):
-            init_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', _cfg.feed_data.transforms.add_missing.files[0]),
-                                        dtype={'keypoint': str})
+        elif file_0.endswith('.csv'):
+            init_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_0), dtype={'keypoint': str})
         else:
-            raise ValueError('[init_transforms] First missing file should be a txt file or a csv file with a valid '
-                             'extension')
+            raise ValueError('Invalid missing file extension.')
 
-        indep_keypoints = False if 'set_keypoint' in _cfg.feed_data.transforms.add_missing.files[1] else True
+        indep_keypoints = False if 'set_keypoint' in file_1 else True
 
         if len(_cfg.feed_data.transforms.add_missing.files) > 2:
-            proba_n_missing = np.loadtxt(
-                os.path.join(basedir, 'datasets', _cfg.feed_data.transforms.add_missing.files[2]))
+            file_2 = _cfg.feed_data.transforms.add_missing.files[2].replace(_cfg.dataset.name, d_name)
+            proba_n_missing = np.loadtxt(os.path.join(basedir, 'datasets', file_2))
         else:
             proba_n_missing = None
 
@@ -607,10 +613,12 @@ class AddMissing_LengthProba(Transform):
                         start_missing = buffer + inter_lengths
                         end_missing = start_missing + lengths
                         buffer = int(end_missing)
-                        if len(rd_kp) > 1:
-                            index_rd_kp = np.array([self.list_keypoints.index(k) for k in rd_kp])
+                        if isinstance(rd_kp, (np.ndarray, list)):
+                            rd_kp = str(rd_kp[0])
                         else:
-                            index_rd_kp = self.list_keypoints.index(rd_kp)
+                            rd_kp = str(rd_kp)
+                            
+                        index_rd_kp = self.list_keypoints.index(rd_kp)
                         x_with_holes[start_missing:end_missing, index_rd_kp, :] = missing_values_placeholder
                 else:
                     # new behavior - pre-select n_distinct_missing keypoints, independent buffer per keypoint
