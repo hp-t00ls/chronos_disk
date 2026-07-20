@@ -8,13 +8,13 @@ defaults:
   # TOCHANGE: this loads the default config for a given backbone
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
-  - network: transformer
+  # - network: transformer
   # - network: hierarchical_disk/hd_4_two-stage-train
   # - network: hierarchical_disk/hd_3_two-stage-train
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  # - network: chronos_disk
+  - network: chronos_disk
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -23,6 +23,15 @@ hydra:
   run:
     # TOCHANGE: specify the output
     dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_with_RoPe_and_Pad_handled_${dataset.alias}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.alias}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs_
     # dir: results/models/${network.type}/train/${network.type}_not_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_disk_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
@@ -42,13 +51,23 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
+  name: MoS1aD_CLB_drop_ankles_60_stride30_300Hz_to_60Hz
+  # CLB_drop_ankles_60_stride30_300Hz_to_60Hz
+  # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+  # INH2B_CLB_60_stride30_300Hz_to_60Hz_random_kp
+  # ruoyu_CLB_stride30_30Hz_to_30Hz_like_in_paper
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
-  alias: # CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
+  alias: 8_kps_FL2_and_CLB_60_30
+  #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   names: 
-  # - INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
-  # - INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+    - CLB_drop_ankles_60_stride30_300Hz_to_60Hz
+    - FL2_drop_ankles_60_stride30_300Hz_to_60Hz
+    #- INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+    #- INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+    #- rat7M_120_stride60_30Hz_to_30Hz
+
   # - rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
   # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper 
@@ -60,7 +79,7 @@ dataset:
 
 training: # a priori not to be changed
   do_sanity_check: true
-  epochs: 1000
+  epochs: 500
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -68,12 +87,13 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: 
-  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
-  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
-  # /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
-  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_exclusive_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
+  load: #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_and_CLB_60_30_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_with_RoPe_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
+  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
+  # /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_exclusive_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   #/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_no_NC_1000_epochs
   load_optimizer: false 

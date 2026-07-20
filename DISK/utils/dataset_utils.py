@@ -611,8 +611,8 @@ class ImputeDataset(FullLengthDataset):
         m[:len_] = self.mask[i_file, i_pos: i_pos + len_] # False when missing
         logging.debug(f'[WARNING] Updating {i_file} at pos {i_pos + 1}: {i_pos + len_} '
                      f'with vector with {np.sum(np.isnan(x[:len_])) // 4} NaN')
-        if not np.all(~np.isnan(x[0])):
-            raise ValueError(f'no missing data in sample')
+        # if not np.all(~np.isnan(x[0])):
+        #     raise ValueError(f'no missing data in sample')
         z = np.array([len_])  # we add this to fit the other supervised dataset item format
         sample = {'x': x,
                   'm': m,
@@ -688,41 +688,46 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
         return sample
 
     def _build_batch(self, samples: list):
-        # each sample['X'] is (T, K_i, divider) -- K_i varies per dataset
-        x_rows, mask_rows, group_ids = [], [], []
+        x_rows, mask_rows, group_ids, attention_masks = [], [], [], []
         max_T = max(s['X'].shape[0] for s in samples)
-
         x_supp_rows, orig_mask_rows = [], []
         for group_id, s in enumerate(samples):
             T_i, K_i, C = s['X'].shape
-            x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C) -- flatten keypoints into rows
+            x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C)
             m = s['mask_holes'].permute(1, 0)          # (K_i, T_i)
+            valid = torch.ones(K_i, T_i, dtype=torch.float32)   # NEW: 1 = real frame
 
             if T_i < max_T:
-                # left-pad to the batch's own max length, mirroring left_pad_and_cat_2D
-                pad_x = torch.zeros(K_i, max_T - T_i, C)
-                pad_m = torch.ones(K_i, max_T - T_i, dtype=m.dtype)  # pad as "missing"
-                x = torch.cat([pad_x, x], dim=1)
-                m = torch.cat([pad_m, m], dim=1)
+                pad_len = max_T - T_i
+                pad_x = torch.zeros(K_i, pad_len, C)
+                pad_m = torch.zeros(K_i, pad_len, dtype=m.dtype)          # CHANGED: was torch.ones — padding isn't a hole
+                pad_valid = torch.zeros(K_i, pad_len, dtype=torch.float32)  # NEW: 0 = padding
+                # Right-pad: actual data first, padding second
+                x = torch.cat([x, pad_x], dim=1)
+                m = torch.cat([m, pad_m], dim=1)
+                valid = torch.cat([valid, pad_valid], dim=1)              # NEW
 
             x_rows.append(x)
             mask_rows.append(m)
+            attention_masks.append(valid)                                 # NEW: actually populate it
             group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
 
             if 'x_supp' in s:
                 xs = s['x_supp'].permute(1, 0, 2)
                 if T_i < max_T:
-                    xs = torch.cat([torch.zeros(K_i, max_T - T_i, C), xs], dim=1)
+                    xs = torch.cat([xs, torch.zeros(K_i, max_T - T_i, C)], dim=1)
                 x_supp_rows.append(xs)
+
             om = s['original_mask'].permute(1, 0)
             if T_i < max_T:
-                om = torch.cat([torch.zeros(K_i, max_T - T_i, dtype=om.dtype), om], dim=1)
+                om = torch.cat([om, torch.zeros(K_i, max_T - T_i, dtype=om.dtype)], dim=1)
             orig_mask_rows.append(om)
 
         return {
             'X': torch.cat(x_rows, dim=0),
             'mask_holes': torch.cat(mask_rows, dim=0),
             'group_ids': torch.cat(group_ids, dim=0),
+            'attention_mask': torch.cat(attention_masks, dim=0),   # now correctly populated
             'x_supp': torch.cat(x_supp_rows, dim=0) if x_supp_rows else None,
             'original_mask': torch.cat(orig_mask_rows, dim=0),
         }

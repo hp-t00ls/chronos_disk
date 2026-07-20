@@ -265,6 +265,7 @@ def create_dataset(_cfg: DictConfig) -> None:
             fulllength_time[(n, t)] = []
             fulllength_maxlength[(n, t)] = []
 
+    canonical_keypoint_order = None
 
     # and we want to count the number of effective files
     for i_file, f in tqdm.tqdm(enumerate(_cfg.input_files)):
@@ -278,7 +279,20 @@ def create_dataset(_cfg: DictConfig) -> None:
         else:
             partition = 'train'
 
-        data, keypoints = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
+        try:
+            data, keypoints = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
+        except OSError as e:
+            logging.error(f"[ERROR] Skipping corrupted or unreadable file {f}: {e}")
+            continue
+        except NotImplementedError as e:
+            # Handles v7.3 HDF5 mat files if that error ever occurs with scipy.io
+            logging.error(f"[ERROR] Skipping file {f} (unsupported format): {e}")
+            continue
+        except Exception as e:
+            logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
+            continue
+
+        # data, keypoints = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
 
         # shape (keypoints, coordinates + residual, timepoints)
         begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0
@@ -303,6 +317,17 @@ def create_dataset(_cfg: DictConfig) -> None:
             data = data[:, other_indices]
             logging.debug(f'After removing keypoints, data shape {data.shape} from file {f}')
             keypoints = [keypoints[i] for i in other_indices]
+
+        if _cfg.get('random_kp', False):
+            if canonical_keypoint_order is None:
+                rng = np.random.RandomState(_cfg.get('keypoint_order_seed', 42))
+                canonical_keypoint_order = list(keypoints)
+                rng.shuffle(canonical_keypoint_order)
+                logging.info(f'[RANDOM KEYPOINT ORDER] canonical order: {canonical_keypoint_order}')
+            # reindex by NAME so it's robust even if a file's native/pre-sorted order differs
+            reorder_indices = [keypoints.index(k) for k in canonical_keypoint_order]
+            data = data[:, reorder_indices]
+            keypoints = [keypoints[i] for i in reorder_indices]
 
         if i_file == 0:
             logging.info(f'Found keypoints:  {keypoints}')
@@ -447,9 +472,10 @@ def create_dataset(_cfg: DictConfig) -> None:
                     txt += f"STRIDE = {_cfg.stride}\n"
                     txt += f"W_RESIDUALS = False\n"  # for compatibility reasons (see dataset classes)
                     txt += f"FILE_TYPE = '{_cfg.file_type}'\n"
-                    txt += f"DLC_LIKELIHOOD_THRESHOLD = {_cfg.dlc_likelihood_threshold}"
+                    txt += f"DLC_LIKELIHOOD_THRESHOLD = {_cfg.dlc_likelihood_threshold}\n" 
+                    txt += f"RANDOMIZED_KEYPOINT_ORDER = {_cfg.get('random_kp', False)}\n"
+                    txt += f"KEYPOINT_ORDER_SEED = {_cfg.get('random_kp_seed', 42)}\n"
                     opened_file.write(txt)
-
 
     create_skeleton_file = input('Would you like to create a skeleton file [y/n]? \n'
           '(If this is the first time creating a dataset for a specific data, then type y. \n'

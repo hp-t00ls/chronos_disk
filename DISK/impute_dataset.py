@@ -30,7 +30,7 @@ def save_data_original_format(data, time, file, dataset_constants, new_folder):
     :args data: numpy array of 2 dimensions (timepoints, keypoints * 2D or 3D)
     :args time: numpy array with timepoints
     """
-    new_file = os.path.join(new_folder, os.path.basename(file))
+    new_file = os.path.join(new_folder, f"imputed_{os.path.basename(file)}")
 
     data = data[time != -1]
     time = time[time != -1]
@@ -118,8 +118,16 @@ def save_data_original_format(data, time, file, dataset_constants, new_folder):
 
     elif dataset_constants.FILE_TYPE == 'npy':
         ## for human MoCap files
-        np.save(new_file, np.array(data, dtype=[(k, np.float64) for k in dataset_constants.KEYPOINTS]))
-        print('saved in ', new_file)
+        dt = [(k, np.float64) for k in dataset_constants.KEYPOINTS]
+        # Initialize an empty structured array of shape (time, dims)
+        struct_data = np.empty((data.shape[0], data.shape[2]), dtype=dt)
+        
+        # Populate each keypoint sequentially
+        for i, k in enumerate(dataset_constants.KEYPOINTS):
+            struct_data[k] = data[:, i, :]
+            
+        np.save(new_file, struct_data)
+        logging.info(f'saved in {new_file}')
 
     elif dataset_constants.FILE_TYPE == 'df3d_pkl':
         ## for DeepFly data
@@ -241,7 +249,7 @@ def evaluate(_cfg: DictConfig) -> None:
 
     """RMSE computation"""
     """Visualization 3D, one timepoint each"""
-    data_subpath = os.path.join(dataset_path, 'original_data_format')
+    data_subpath = os.path.join(dataset_path, 'imputed_original_data_format')
     if not os.path.exists(data_subpath):
         os.mkdir(data_subpath)
 
@@ -405,11 +413,11 @@ def evaluate(_cfg: DictConfig) -> None:
 
             if _cfg.evaluate.save_dataset:
                 if dataset.y is None:
-                    np.savez(os.path.join(dataset_path, f'{subset}_fulllength_dataset_imputed.npz'),
+                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_fulllength_dataset.npz'),
                              X=dataset.X, time=dataset.time)
 
                 else:
-                    np.savez(os.path.join(dataset_path, f'{subset}_fulllength_dataset_imputed.npz'),
+                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_fulllength_dataset.npz'),
                              X=dataset.X, y=dataset.y, time=dataset.time)
 
                 if dataset.files is not None:
@@ -418,7 +426,6 @@ def evaluate(_cfg: DictConfig) -> None:
                                                   os.path.join(basedir, _cfg.evaluate.path_to_original_files, f),
                                                   dataset_constants, data_subpath)
 
-                # saving new chunked dataset
                 new_dataset = []
                 new_lengths = []
                 new_y = []
@@ -442,10 +449,10 @@ def evaluate(_cfg: DictConfig) -> None:
 
                 logging.info(f'New dataset {subset} has shape {np.stack(new_dataset, axis=0).shape}.')
                 if dataset.y is None:
-                    np.savez(os.path.join(dataset_path, f'{subset}_dataset_imputed.npz'), X=np.stack(new_dataset, axis=0),
+                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
                              lengths=np.stack(new_lengths))
                 else:
-                    np.savez(os.path.join(dataset_path, f'{subset}_dataset_imputed.npz'), X=np.stack(new_dataset, axis=0),
+                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
                              y=np.stack(new_y), lengths=np.stack(new_lengths))
 
 

@@ -41,169 +41,7 @@ def _():
     from omegaconf import DictConfig, OmegaConf
     import logging
 
-
-    return OmegaConf, Path, hydra, logging, np, os, pd, plt, re
-
-
-@app.cell
-def _():
-    # Shared constants - Training metrics column mapping
-    METRICS_COL_MAPPING = {
-        'train_loss': 0,
-        'train_rmse': 1,
-        'eval_loss': 2,
-        'eval_rmse': 3,
-        'lr': 4
-    }
-    return (METRICS_COL_MAPPING,)
-
-
-@app.cell
-def _():
-    def _calc_transformer_layer_params(d_model, dim_ff):
-        """Calculate parameters for a single transformer layer."""
-        return (4 * d_model +                          # 2x LayerNorm
-                4 * (d_model**2 + d_model) +           # Q,K,V,O attention
-                2 * (d_model * dim_ff + dim_ff))       # FFN
-
-    def count_transformer_parameters(config, seq_len=60, n_keypoints=10):
-        """
-        Count parameters for non-hierarchical (transformer) models from config dict.
-
-        Parameters:
-        -----------
-        config : dict
-            Configuration dictionary (from .hydra/config.yaml)
-        seq_len : int
-            Sequence length for embeddings
-        n_keypoints : int
-            Number of keypoints for embeddings
-
-        Returns:
-        --------
-        int : Total parameter count
-        """
-        net = config.get('network', config)
-        d_model = net.get('d_model', 128)
-        dim_ff = net.get('dim_ff', 128)
-        num_layers = net.get('num_layers', 4)
-        input_size = 3
-        output_size = 3
-
-        # Input encoding
-        input_enc = (input_size * d_model + d_model +  # in_proj
-                     seq_len * d_model +                # time_emb
-                     n_keypoints * d_model +            # keypoints_emb
-                     2 * d_model)                       # given_emb
-
-        # Encoder layers
-        encoder_layers = num_layers * _calc_transformer_layer_params(d_model, dim_ff)
-
-        # Final: norm + output projection
-        final = 2 * d_model + d_model * output_size + output_size
-
-        return input_enc + encoder_layers + final
-
-    def count_hierarchical_disk_parameters_from_config(config, seq_len=60, n_keypoints=10):
-        """
-        Count W0/W1 parameters from config dict (not yaml path).
-
-        Parameters:
-        -----------
-        config : dict
-            Configuration dictionary (from .hydra/config.yaml)
-        seq_len : int
-            Sequence length for embeddings
-        n_keypoints : int
-            Number of keypoints for embeddings
-
-        Returns:
-        --------
-        dict : {'W0': w0_total, 'W1': w1_total, 'total': total}
-        """
-        net = config.get('network', config)
-
-        # W1 config
-        w1_d_model = net.get('d_model', 128)
-        w1_dim_ff = net.get('dim_ff', 128)
-        w1_num_layers = net.get('num_layers', 4)
-
-        # W0 config
-        pk = net.get('pk_encoder', {})
-        w0_d_model = pk.get('d_model', 64)
-        w0_dim_ff = pk.get('dim_ff', 64)
-        w0_num_layers = pk.get('num_layers', 2)
-        w0_d_latent = pk.get('d_latent', 32)
-
-        # W0 parameters
-        w0_total = (3 * w0_d_model + w0_d_model +              # in_proj
-                    seq_len * w0_d_model +                      # time_emb
-                    2 * w0_d_model +                            # given_emb
-                    w0_num_layers * _calc_transformer_layer_params(w0_d_model, w0_dim_ff) +
-                    2 * w0_d_model +                            # final_norm
-                    w0_d_model * w0_d_latent + w0_d_latent)     # out_proj
-
-        # W1 parameters
-        w1_total = (w0_d_latent * w1_d_model + w1_d_model +    # in_proj (from latent)
-                    seq_len * w1_d_model +                      # time_emb
-                    n_keypoints * w1_d_model +                  # keypoints_emb
-                    2 * w1_d_model +                            # given_emb
-                    w1_num_layers * _calc_transformer_layer_params(w1_d_model, w1_dim_ff) +
-                    2 * w1_d_model +                            # final_norm
-                    2 * (w1_d_model * 3 + 3))                   # parameter_projection
-
-        return {'W0': w0_total, 'W1': w1_total, 'total': w0_total + w1_total}
-
-    return
-
-
-@app.cell
-def _(np, os):
-    # TSV files for missingness probabilities (for downstream use in missingness-aware training and testing)
-    K = 10
-    n_missing_probs_dir = '/home/hippolyte/projects/my_DISK/datasets/bogna_n_missing_probs'
-    for i in range(1, K + 1):
-        # Create an array of zeros of length K
-        probs = np.zeros(K)
-
-        # Set the exact index to 1.0 (e.g., if i=1, index 0 becomes 1.0)
-        probs[i - 1] = 1.0
-
-        # Define the filename and path
-        if i == K:
-            tsv_path = os.path.join(n_missing_probs_dir, f'all_missing.tsv')
-        else:
-            tsv_path = os.path.join(n_missing_probs_dir, f'{i}_missing.tsv')
-
-        # Save as Tab-Separated Values
-        np.savetxt(tsv_path, probs, delimiter='\t', fmt='%.4f')
-    return
-
-
-@app.cell
-def _(
-    CP1A_clb,
-    CP1A_fl2,
-    CP1B_clb,
-    CP1B_fl2,
-    CalMS21_task1,
-    INH1A_clb,
-    INH1A_fl2,
-    INH2B_clb,
-    INH2B_fl2,
-    MoS1aD_clb,
-    MoS1aD_fl2,
-    PAIRS,
-    rat7M,
-    rodent3D,
-):
-    # 1. Combine all the lists
-    all_paths = INH1A_clb + INH2B_clb + MoS1aD_clb + CP1B_clb + CP1A_clb + rodent3D + rat7M + CP1A_fl2 + CP1B_fl2 + INH1A_fl2 + INH2B_fl2 + MoS1aD_fl2 + PAIRS + CalMS21_task1
-
-    # 2. Print them in YAML format for copy-pasting
-    for p in all_paths:
-        print(f"- {p}")
-    return
+    return h5py, logging, np, os, pd, pickle, scipy, tqdm
 
 
 @app.cell(hide_code=True)
@@ -226,192 +64,305 @@ def _(mo):
 def _():
     # CP1A Climbing - 16 files
     CP1A_clb = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S1_M14_MC2_CLB_12_09_2018_1300_proc_bij_8.11.2018_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S2_M15_MC2_CLB_12_09_2018_1350_proc_bij_9.11.2018_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S3_M1_MC3_CLB_12_09_2018_1450_proc_bij_12.11.2018_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S4_M19_MC2_CLB_12_09_2018_1540_proc_bij_13.11.2018_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S5_M14_MC2_CLB_14_09_2018_1000_proc_bij_26.11.2018_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S6_M15_MC2_CLB_14_09_2018_1100_proc_bij_13.11.2018_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S7_M1_MC3_CLB_14_09_2018_1430__proc_bij_15.11.2018_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S8_M19_MC2_CLB_14_09_2018_1530_proc_bij_15.11.2018_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S9_M14_MC2_CLB_18_09_2018_1330_proc_bij_16.11.2018_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S10_M15_MC2_CLB_18_09_2018_1430_proc_bij_16.11.2018_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S11_M1_MC3_CLB_18_09_2018_1530_proc_bij_19.11.2018_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S12_M19_MC3_CLB_18_09_2018_1600_proc_bij_19.11.2018_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S13_M14_MC2_CLB_21_09_2018_1300_proc_bij_19.11.2018_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S14_M15_MC2_CLB_21_09_2018_1400_proc_bij_19.11.2018_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S15_M1_MC3_CLB_21_09_2018_1500_proc_bij_20.11.2018_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S16_M19_MC3_CLB_21_09_2018_1530_bij_proc_23.11.2018_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S1_M14_MC2_CLB_12_09_2018_1300_proc_bij_8.11.2018_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S2_M15_MC2_CLB_12_09_2018_1350_proc_bij_9.11.2018_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S3_M1_MC3_CLB_12_09_2018_1450_proc_bij_12.11.2018_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S4_M19_MC2_CLB_12_09_2018_1540_proc_bij_13.11.2018_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S5_M14_MC2_CLB_14_09_2018_1000_proc_bij_26.11.2018_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S6_M15_MC2_CLB_14_09_2018_1100_proc_bij_13.11.2018_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S7_M1_MC3_CLB_14_09_2018_1430__proc_bij_15.11.2018_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S8_M19_MC2_CLB_14_09_2018_1530_proc_bij_15.11.2018_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S9_M14_MC2_CLB_18_09_2018_1330_proc_bij_16.11.2018_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S10_M15_MC2_CLB_18_09_2018_1430_proc_bij_16.11.2018_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S11_M1_MC3_CLB_18_09_2018_1530_proc_bij_19.11.2018_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S12_M19_MC3_CLB_18_09_2018_1600_proc_bij_19.11.2018_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S13_M14_MC2_CLB_21_09_2018_1300_proc_bij_19.11.2018_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S14_M15_MC2_CLB_21_09_2018_1400_proc_bij_19.11.2018_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S15_M1_MC3_CLB_21_09_2018_1500_proc_bij_20.11.2018_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_climbing_proc/CP1_S16_M19_MC3_CLB_21_09_2018_1530_bij_proc_23.11.2018_D.mat",
     ]
 
     # CP1B Climbing - 26 files
     CP1B_clb = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S1_M1_MC4_CLB_31_01_2019_12_00_proc_bij_2_04_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S2_M2_MC4_CLB_31_01_2019_14_00_proc_bij_3_4_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S3_M3_MC4_CLB_31_01_2019_16_00_proc_bij_3_4_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S4_M4_MC5_CLB_1_02_2019_15_00_proc_bij_3_4_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S5_M5_MC5_CLB_1_02_2019_16_00_proc_bij_4_4_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S6_M6_MC5_CLB_1_02_2019_17_00_proc_bij_4_4_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S7_M1_MC4_CLB_4_02_2019_10_00_proc_bij_4_4_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S8_M2_MC4_CLB_4_02_2019_11_00_proc_bij_5_4_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S9_M3_MC4_CLB_4_02_2019_11_30_proc_bij_5_4_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S10_M4_MC5_CLB_4_02_2019_13_15_proc_BIJ_5.04_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S11_M5_MC5_CLB_4_02_2019_14_15_proc_bij_5_4_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S12_M6_MC5_CLB_4_02_2019_15_00_proc_bij_5_4_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S13_M1_MC4_CLB_7_02_2019_10_00_proc_bij_5_5_2019_B_UNFINISHED.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S14_M2_MC4_CLB_7_02_2019_11_30_proc_bij_9_4_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S15_M3_MC4_CLB_7_02_2019_12_30_proc_bij_11_4_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S16_M4_MC5_CLB_7_02_2019_1400_proc_bij_12_4_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S17_M5_MC5_CLB_7_02_2019_1440_proc_bij_14_04_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S18_M6_MC5_CLB_7_02_2019_1540_proc_bij_30_05_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S19_M1_MC4_CLB_12_02_2019_10_00_proc_bij_30_05_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S21_M3_MC4_CLB_12_02_2019_14_00_proc_bij_31_05_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S22_M4_MC5_CLB_12_02_2019_15_00_proc_bij_31_05_2019_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S23_M5_MC5_CLB_12_02_2019_16_00_proc_bij_31_05_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S24_M6_MC5_CLB_13_02_2019_10_00_proc_bij_31_05_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S25_M1_MC4_CLB_13_02_2019_13_00_proc_bij_31_05_2019_D_replication_noCOORD.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S26_M2_MC4_CLB_13_02_2019_15_00_proc_bij_31_05_2019_B_NOBACK.mat",
-    ]
-
-    # MoS1aD Climbing - 26 files
-    MoS1aD_clb = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S1_M4_MC2_T1_CLB_2023_04_07_processed_THT_2024_01_23_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S2_M5_MC2_T2_CLB_2023_04_07_processed_THT_2024_04_09_bad_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S5_M8_MC3_T2_CLB_2023_04_07_processed_THT_2024_01_31_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S6_M9_MC3_T3_CLB_2023_04_07_processed_THT_2024_01_25_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S7_M10_MC3_T4_CLB_2023_04_07_processed_THT_2024_01_27_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S8_M4_MC2_T1_CLB_2023_04_11_processed_THT_2024_01_27_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S9_M5_MC2_T2_CLB_2023_04_11_processed_THT_2024_01_27_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S10_M6_MC2_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S12_M9_MC3_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S13_M10_MC3_T4_CLB_2023_04_11_processed_THT_2024_02_01_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S15_M5_MC2_T2_CLB_2023_04_14_processed_THT_2024_02_01_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S16_M6_MC2_T3_CLB_2023_04_14_processed_THT_2024_02_01_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S19_M10_MC3_T4_CLB_2023_04_14_processed_THT_2024_02_02_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S22_M6_MC2_T3_CLB_2023_04_18_processed_THT_2024_02_02_bij_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S23_M8_MC3_T2_CLB_2023_04_18_processed_THT_2024_02_03_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S26_M4_MC2_T1_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S29_M8_MC3_T2_CLB_2023_04_21_processed_THT_2024_02_03_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S30_M9_MC3_T3_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S32_M4_MC2_T1_CLB_2023_04_25_processed_THT_2024_02_04_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S33_M5_MC2_T2_CLB_2023_04_25_processed_THT_2024_02_26_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S34_M5_MC2_T3_CLB_2023_04_25_processed_THT_2024_02_28_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S35_M8_MC3_T2_CLB_2023_04_25_processed_THT_2024_03_29_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S39_M10_MC3_T4_CLB_2023_04_28_25S_processed_THT_2024_04_01_bij_A1.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S40_M9_MC2_T3_CLB_2023_05_02_processed_THT_2024_04_01_bij_A2.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S41_M10_MC3_T4_CLB_2023_05_02_processed_THT_2024_04_01_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S1_M1_MC4_CLB_31_01_2019_12_00_proc_bij_2_04_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S2_M2_MC4_CLB_31_01_2019_14_00_proc_bij_3_4_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S3_M3_MC4_CLB_31_01_2019_16_00_proc_bij_3_4_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S4_M4_MC5_CLB_1_02_2019_15_00_proc_bij_3_4_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S5_M5_MC5_CLB_1_02_2019_16_00_proc_bij_4_4_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S6_M6_MC5_CLB_1_02_2019_17_00_proc_bij_4_4_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S7_M1_MC4_CLB_4_02_2019_10_00_proc_bij_4_4_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S8_M2_MC4_CLB_4_02_2019_11_00_proc_bij_5_4_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S9_M3_MC4_CLB_4_02_2019_11_30_proc_bij_5_4_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S10_M4_MC5_CLB_4_02_2019_13_15_proc_BIJ_5.04_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S11_M5_MC5_CLB_4_02_2019_14_15_proc_bij_5_4_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S12_M6_MC5_CLB_4_02_2019_15_00_proc_bij_5_4_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S13_M1_MC4_CLB_7_02_2019_10_00_proc_bij_5_5_2019_B_UNFINISHED.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S14_M2_MC4_CLB_7_02_2019_11_30_proc_bij_9_4_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S15_M3_MC4_CLB_7_02_2019_12_30_proc_bij_11_4_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S16_M4_MC5_CLB_7_02_2019_1400_proc_bij_12_4_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S17_M5_MC5_CLB_7_02_2019_1440_proc_bij_14_04_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S18_M6_MC5_CLB_7_02_2019_1540_proc_bij_30_05_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S19_M1_MC4_CLB_12_02_2019_10_00_proc_bij_30_05_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S21_M3_MC4_CLB_12_02_2019_14_00_proc_bij_31_05_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S22_M4_MC5_CLB_12_02_2019_15_00_proc_bij_31_05_2019_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S23_M5_MC5_CLB_12_02_2019_16_00_proc_bij_31_05_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S24_M6_MC5_CLB_13_02_2019_10_00_proc_bij_31_05_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S25_M1_MC4_CLB_13_02_2019_13_00_proc_bij_31_05_2019_D_replication_noCOORD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_climbing_proc/CP1B_S26_M2_MC4_CLB_13_02_2019_15_00_proc_bij_31_05_2019_B_NOBACK.mat",
     ]
 
     # INH1A Climbing - 30 files
     INH1A_clb = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S1_M1_MC6_CLB_17_04_2019_proc_bij_7_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S2_M2_MC6_CLB_17_04_2019_proc_bij_7_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S3_M3_MC6_CLB_17_04_2019_proc_bij_7_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S4_M4_MC7_CLB_17_04_2019_proc_bij_7_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S5_M5_MC7_CLB_18_04_2019_proc_bij_12_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S6_M6_MC7_CLB_18_04_2019_proc_bij_12_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S7_M7_MC8_CLB_18_04_2019_proc_bij_13_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S8_M8_MC8_CLB_18_04_2019_proc_bij_13_11-2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S9_M9_MC8_CLB_18_04_2019_proc_bij_14_1_2019_B_BAD.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S10_M10_MC8_CLB_18_04_2019_proc_bij_14_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S11_M1_MC6_CLB_22_04_2019_proc_bij_14_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S12_M2_MC6_CLB_22_04_2019_proc_bij_14_11_2019_A_NO_BACK.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S13_M3_MC6_CLB_22_04_2019_proc_bij_15_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S14_M4_MC7_CLB_22_04_2019_proc_bij_15_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S15_M5_MC7_CLB_22_04_2019_proc_bij_15_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S16_M6_MC7_CLB_22_04_2019_proc_bij_15_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S17_M7_MC8_CLB_22_04_2019_proc_bij_18_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S18_M8_MC8_CLB_22_04_2019_proc_bij_19_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S19_M9_MC8_CLB_22_04_2019_proc_bij_19_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S20_M10_MC8_CLB_2_04_2019_proc_bij_19_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S21_M1_MC6_CLB_25_04_2019_proc_bij_19_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S22_M2_MC6_CLB_25_04_2019_proc_bij_19_11_2019_B_No_BACK.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S23_M3_MC6_CLB_25_04_2019_proc_bij_20_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S24_M4_MC7_CLB_25_04_2019_proc_bij_20_11_2019_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S25_M5_MC7_CLB_25_04_2019_proc_bij_20_11_2019_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S26_M6_MC7_CLB_25_04_2019_proc_bij_20_11_2019_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S27_M7_MC8_CLB_25_04_2019_proc_bij_20_11_2019_C_NOT GOOD.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S28_M8_MC8_CLB_25_04_2019_PROC_BIJ_22_11_2019_B_NO_COORDINATES.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S29_M9_MC8_CLB_25_04_2019_proc_bij_28_11_2019_A_Very_BAD.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S30_M10_MC8_CLB_25_04_2019_proc_bij_6_01_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S1_M1_MC6_CLB_17_04_2019_proc_bij_7_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S2_M2_MC6_CLB_17_04_2019_proc_bij_7_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S3_M3_MC6_CLB_17_04_2019_proc_bij_7_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S4_M4_MC7_CLB_17_04_2019_proc_bij_7_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S5_M5_MC7_CLB_18_04_2019_proc_bij_12_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S6_M6_MC7_CLB_18_04_2019_proc_bij_12_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S7_M7_MC8_CLB_18_04_2019_proc_bij_13_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S8_M8_MC8_CLB_18_04_2019_proc_bij_13_11-2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S9_M9_MC8_CLB_18_04_2019_proc_bij_14_1_2019_B_BAD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S10_M10_MC8_CLB_18_04_2019_proc_bij_14_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S11_M1_MC6_CLB_22_04_2019_proc_bij_14_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S12_M2_MC6_CLB_22_04_2019_proc_bij_14_11_2019_A_NO_BACK.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S13_M3_MC6_CLB_22_04_2019_proc_bij_15_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S14_M4_MC7_CLB_22_04_2019_proc_bij_15_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S15_M5_MC7_CLB_22_04_2019_proc_bij_15_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S16_M6_MC7_CLB_22_04_2019_proc_bij_15_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S17_M7_MC8_CLB_22_04_2019_proc_bij_18_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S18_M8_MC8_CLB_22_04_2019_proc_bij_19_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S19_M9_MC8_CLB_22_04_2019_proc_bij_19_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S20_M10_MC8_CLB_2_04_2019_proc_bij_19_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S21_M1_MC6_CLB_25_04_2019_proc_bij_19_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S22_M2_MC6_CLB_25_04_2019_proc_bij_19_11_2019_B_No_BACK.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S23_M3_MC6_CLB_25_04_2019_proc_bij_20_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S24_M4_MC7_CLB_25_04_2019_proc_bij_20_11_2019_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S25_M5_MC7_CLB_25_04_2019_proc_bij_20_11_2019_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S26_M6_MC7_CLB_25_04_2019_proc_bij_20_11_2019_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S27_M7_MC8_CLB_25_04_2019_proc_bij_20_11_2019_C_NOT GOOD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S28_M8_MC8_CLB_25_04_2019_PROC_BIJ_22_11_2019_B_NO_COORDINATES.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S29_M9_MC8_CLB_25_04_2019_proc_bij_28_11_2019_A_Very_BAD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_climbing_proc/INH1A_S30_M10_MC8_CLB_25_04_2019_proc_bij_6_01_2020_B.mat",
     ]
 
     # INH2B Climbing - 72 files
     INH2B_clb = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S1_M1_MC9_CLB_09_03_2020_bij_proc_13_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S2_M2_MC9_CLB_09_03_2020_proc_bij_13_04_2020__E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S3_M3_MC9_CLB_09_03_2020_proc_bij_13_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S4_M4_MC9_CLB_09_03_2020_proc_bij_13_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S5_M5_MC10_CLB_10_03_2020_proc_bij_13_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S6_M6_MC10_CLB_10_03_2020_proc_bij_13_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S7_M7_MC10_CLB_10_03_2020_proc_bij_13_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S8_M8_MC10_CLB_10_03_2020_proc_bij_13_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S9_M9_MC11_CLB_10_03_2020_proc_bij_14_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S10_M10_MC11_CLB_10_03_2020_proc_bij_14_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S11_M11_MC11_CLB_10_03_2020_proc_bij_14_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S12_M12_MC11_CLB_10_03_2020_proc_bij_14_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S13_M1_MC9_CLB_13_03_2020_proc_bij_14_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S14_M2_MC9_CLB_13_03_2020_proc_bij_14_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S15_M3_MC9_CLB_13_03_2020_proc_bij_14_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S16_M4_MC9_CLB_13_03_2020_proc_bij_14_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S17_M5_MC10_CLB_13_03_2020_proc_bij_14_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S18_M6_MC10_CLB_13_03_2020_bij_proc_14_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S19_M7_MC10_CLB_13_03_2020_proc_bij_14_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S20_M8_MC10_CLB_13_03_2020_proc_bij14_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S21_M9_MC11_CLB_13_03_2020_proc_bij_15_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S22_M10_MC11_CLB_13_03_2020_proc_bij_15_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S23_M11_MC11_CLB_13_03_2020_proc_bij_15_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S24_M12_MC11_CLB_13_03_2020_proc_bij_15_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S25_M1_MC9_CLB_16_03_2020_proc_bij_15_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S26_M2_MC9_CLB_16_03_2020_proc_bij_15_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S27_M3_MC9_CLB_16_03_2020_proc_bij_15_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S28_M4_MC9_CLB_16_03_2020_proc_bij_15_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S29_M5_MC10_CLB_16_03_2020_proc_bij_16_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S30_M6_MC10_CLB_16_03_2020_proc_bij_16_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S31_M7_MC10_CLB_16_03_2020_proc_bij_16_03_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S32_M8_MC10_CLB_16_03_2020_proc_bij_16_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S33_M9_MC11_CLB_16_03_2020_proc_bij_16_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S34_M10_MC11_CLB_16_03_2020_proc_bij_16_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S35_M11_MC11_CLB_16_03_2020_proc_bij_16_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S36_M12_MC11_CLB_16_03_2020_proc_bij_16_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S37_M1_MC9_CLB_19_03_2020_proc_bij_16_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S38_M2_MC9_CLB_19_03_2020_proc_bij_16_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S39_M3_MC9_CLB_19_03_2020_proc_bij_21_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S40_M4_MC9_CLB_19_03_2020_proc_bij_21_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S41_M5_MC10_CLB_19_03_2020_proc_bij_21_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S42_M6_MC10_CLB_19_03_2020_proc_bij_21_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S43_M7_MC10_CLB_19_03_2020_proc_bij_21_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S44_M8_MC10_CLB_19_03_2020_proc_bij_21_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S45_M9_MC11_CLB_19_03_2020_proc_bij_21_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S46_M10_MC11_CLB_19_03_2020_proc_bij_22_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S47_M11_MC11_CLB_19_03_2020_proc_bij_22_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S48_M12_MC11_CLB_19_03_2020_proc_bij_22_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S49_M1_MC9_CLB_23_03_2020_proc_bij_22_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S50_M2_MC9_CLB_23_03_2020_proc_bij_22_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S51_M3_MC9_CLB_23_03_2020_proc_bij_22_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S52_M4_MC9_CLB_23_03_2020_proc_bij_22_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S53_M5_MC10_CLB_23_03_2020_proc_bij_22_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S54_M6_MC10_CLB_23_03_2020_proc_bij_22_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S55_M7_MC10_CLB_23_03_2020_proc_bij_23_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S56_M8_MC10_CLB_23_03_2020_proc_bij_23_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S57_M9_MC11_CLB_23_03_2020_proc_bij_23_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S58_M10_MC11_CLB_23_03_2020_proc_bij_23_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S59_M11_MC11_CLB_23_03_2020_proc_bij_24_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S60_M12_MC11_CLB_23_03_2020_proc_bij_24_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S61_M1_MC9_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S62_M2_MC9_CLB_26_03_2020_proc_bij_24_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S63_M3_MC9_CLB_26_03_2020_proc_bij_24_04_2020_E.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S64_M4_MC9_CLB_26_03_2020_proc_bij_24_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S65_M5_MC10_CLB_26_03_2020_proc_bij_24_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S66_M6_MC10_CLB_26_03_2020_proc_bij_24_04_2020_B.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S67_M7_MC10_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S68_M8_MC10_CLB_26_03_2020_proc_bij_24_04_2020_F.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S69_M9_MC11_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S70_M10_MC11_CLB_26_03_2020_proc_bij_24_04_2020_D.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S71_M11_MC11_CLB_26_03_2020_proc_bij_24_04_2020_C.mat",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S72_M12_MC11_CLB_26_03_2020_proc_bij_24_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S1_M1_MC9_CLB_09_03_2020_bij_proc_13_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S2_M2_MC9_CLB_09_03_2020_proc_bij_13_04_2020__E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S3_M3_MC9_CLB_09_03_2020_proc_bij_13_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S4_M4_MC9_CLB_09_03_2020_proc_bij_13_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S5_M5_MC10_CLB_10_03_2020_proc_bij_13_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S6_M6_MC10_CLB_10_03_2020_proc_bij_13_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S7_M7_MC10_CLB_10_03_2020_proc_bij_13_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S8_M8_MC10_CLB_10_03_2020_proc_bij_13_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S9_M9_MC11_CLB_10_03_2020_proc_bij_14_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S10_M10_MC11_CLB_10_03_2020_proc_bij_14_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S11_M11_MC11_CLB_10_03_2020_proc_bij_14_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S12_M12_MC11_CLB_10_03_2020_proc_bij_14_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S13_M1_MC9_CLB_13_03_2020_proc_bij_14_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S14_M2_MC9_CLB_13_03_2020_proc_bij_14_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S15_M3_MC9_CLB_13_03_2020_proc_bij_14_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S16_M4_MC9_CLB_13_03_2020_proc_bij_14_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S17_M5_MC10_CLB_13_03_2020_proc_bij_14_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S18_M6_MC10_CLB_13_03_2020_bij_proc_14_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S19_M7_MC10_CLB_13_03_2020_proc_bij_14_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S20_M8_MC10_CLB_13_03_2020_proc_bij14_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S21_M9_MC11_CLB_13_03_2020_proc_bij_15_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S22_M10_MC11_CLB_13_03_2020_proc_bij_15_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S23_M11_MC11_CLB_13_03_2020_proc_bij_15_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S24_M12_MC11_CLB_13_03_2020_proc_bij_15_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S25_M1_MC9_CLB_16_03_2020_proc_bij_15_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S26_M2_MC9_CLB_16_03_2020_proc_bij_15_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S27_M3_MC9_CLB_16_03_2020_proc_bij_15_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S28_M4_MC9_CLB_16_03_2020_proc_bij_15_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S29_M5_MC10_CLB_16_03_2020_proc_bij_16_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S30_M6_MC10_CLB_16_03_2020_proc_bij_16_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S31_M7_MC10_CLB_16_03_2020_proc_bij_16_03_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S32_M8_MC10_CLB_16_03_2020_proc_bij_16_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S33_M9_MC11_CLB_16_03_2020_proc_bij_16_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S34_M10_MC11_CLB_16_03_2020_proc_bij_16_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S35_M11_MC11_CLB_16_03_2020_proc_bij_16_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S36_M12_MC11_CLB_16_03_2020_proc_bij_16_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S37_M1_MC9_CLB_19_03_2020_proc_bij_16_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S38_M2_MC9_CLB_19_03_2020_proc_bij_16_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S39_M3_MC9_CLB_19_03_2020_proc_bij_21_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S40_M4_MC9_CLB_19_03_2020_proc_bij_21_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S41_M5_MC10_CLB_19_03_2020_proc_bij_21_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S42_M6_MC10_CLB_19_03_2020_proc_bij_21_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S43_M7_MC10_CLB_19_03_2020_proc_bij_21_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S44_M8_MC10_CLB_19_03_2020_proc_bij_21_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S45_M9_MC11_CLB_19_03_2020_proc_bij_21_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S46_M10_MC11_CLB_19_03_2020_proc_bij_22_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S47_M11_MC11_CLB_19_03_2020_proc_bij_22_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S48_M12_MC11_CLB_19_03_2020_proc_bij_22_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S49_M1_MC9_CLB_23_03_2020_proc_bij_22_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S50_M2_MC9_CLB_23_03_2020_proc_bij_22_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S51_M3_MC9_CLB_23_03_2020_proc_bij_22_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S52_M4_MC9_CLB_23_03_2020_proc_bij_22_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S53_M5_MC10_CLB_23_03_2020_proc_bij_22_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S54_M6_MC10_CLB_23_03_2020_proc_bij_22_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S55_M7_MC10_CLB_23_03_2020_proc_bij_23_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S56_M8_MC10_CLB_23_03_2020_proc_bij_23_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S57_M9_MC11_CLB_23_03_2020_proc_bij_23_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S58_M10_MC11_CLB_23_03_2020_proc_bij_23_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S59_M11_MC11_CLB_23_03_2020_proc_bij_24_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S60_M12_MC11_CLB_23_03_2020_proc_bij_24_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S61_M1_MC9_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S62_M2_MC9_CLB_26_03_2020_proc_bij_24_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S63_M3_MC9_CLB_26_03_2020_proc_bij_24_04_2020_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S64_M4_MC9_CLB_26_03_2020_proc_bij_24_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S65_M5_MC10_CLB_26_03_2020_proc_bij_24_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S66_M6_MC10_CLB_26_03_2020_proc_bij_24_04_2020_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S67_M7_MC10_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S68_M8_MC10_CLB_26_03_2020_proc_bij_24_04_2020_F.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S69_M9_MC11_CLB_26_03_2020_proc_bij_24_04_2020_A.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S70_M10_MC11_CLB_26_03_2020_proc_bij_24_04_2020_D.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S71_M11_MC11_CLB_26_03_2020_proc_bij_24_04_2020_C.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_climbing_proc/INH2B_S72_M12_MC11_CLB_26_03_2020_proc_bij_24_04_2020_B.mat",
+    ]
+
+    # MoS1aD Climbing - 26 files
+    MoS1aD_clb = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S1_M4_MC2_T1_CLB_2023_04_07_processed_THT_2024_01_23_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S2_M5_MC2_T2_CLB_2023_04_07_processed_THT_2024_04_09_bad_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S5_M8_MC3_T2_CLB_2023_04_07_processed_THT_2024_01_31_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S6_M9_MC3_T3_CLB_2023_04_07_processed_THT_2024_01_25_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S7_M10_MC3_T4_CLB_2023_04_07_processed_THT_2024_01_27_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S8_M4_MC2_T1_CLB_2023_04_11_processed_THT_2024_01_27_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S9_M5_MC2_T2_CLB_2023_04_11_processed_THT_2024_01_27_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S10_M6_MC2_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S12_M9_MC3_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S13_M10_MC3_T4_CLB_2023_04_11_processed_THT_2024_02_01_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S15_M5_MC2_T2_CLB_2023_04_14_processed_THT_2024_02_01_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S16_M6_MC2_T3_CLB_2023_04_14_processed_THT_2024_02_01_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S19_M10_MC3_T4_CLB_2023_04_14_processed_THT_2024_02_02_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S22_M6_MC2_T3_CLB_2023_04_18_processed_THT_2024_02_02_bij_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S23_M8_MC3_T2_CLB_2023_04_18_processed_THT_2024_02_03_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S26_M4_MC2_T1_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S29_M8_MC3_T2_CLB_2023_04_21_processed_THT_2024_02_03_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S30_M9_MC3_T3_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S32_M4_MC2_T1_CLB_2023_04_25_processed_THT_2024_02_04_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S33_M5_MC2_T2_CLB_2023_04_25_processed_THT_2024_02_26_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S34_M5_MC2_T3_CLB_2023_04_25_processed_THT_2024_02_28_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S35_M8_MC3_T2_CLB_2023_04_25_processed_THT_2024_03_29_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S39_M10_MC3_T4_CLB_2023_04_28_25S_processed_THT_2024_04_01_bij_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S40_M9_MC2_T3_CLB_2023_05_02_processed_THT_2024_04_01_bij_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S41_M10_MC3_T4_CLB_2023_05_02_processed_THT_2024_04_01_bij_A1.mat",
     ]
     return CP1A_clb, CP1B_clb, INH1A_clb, INH2B_clb, MoS1aD_clb
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## Bogna - TASK = TRM
+    """)
+    return
+
+
+@app.cell
+def _():
+    MoS1aD_TRM1 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM1/MOS1aD_S2_M5_MC2_T2_TRM_2023_04_07_1MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM1/MOS1aD_S26_M4_MC2_T1_TRM_2023_04_21_1MMIN_proc_bij_2024_02_20_E.mat",
+    ]
+
+    MoS1aD_TRM2_5 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM2_5/MOS1aD_S2_M5_MC2_T2_TRM_2023_04_07_2_5MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM2_5/MOS1aD_S26_M4_MC2_T1_TRM_2023_04_21_2_5MMIN_proc_bij_2024_02_20_E.mat",
+    ]
+
+    MoS1aD_TRM5 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM5/MOS1aD_S2_M5_MC2_T2_TRM_2023_04_07_5MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM5/MOS1aD_S10_M6_MC2_T3_TRM_2023_04_11_5MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM5/MOS1aD_S26_M4_MC2_T1_TRM_2023_04_21_5MMIN_proc_bij_2024_02_20_E.mat",
+    ]
+
+    MoS1aD_TRM10 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM10/MOS1aD_S2_M5_MC2_T2_TRM_2023_04_07_10MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM10/MOS1aD_S10_M6_MC2_T3_TRM_2023_04_11_10MMIN_proc_bij_2024_02_22_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM10/MOS1aD_S26_M4_MC2_T1_TRM_2023_04_21_10MMIN_proc_bij_2024_02_20_E.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM10/MOS1aD_S30_M9_MC3_T3_TRM_2023_04_21_10MMIN_proc_bij_2024_02_22_E.mat",
+    ]
+
+    MoS1aD_TRM15 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S3_M4_MC2_T1_TRM_2023_03_27_15MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S4_M5_MC2_T2_TRM_2023_03_27_15MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S5_M6_MC2_T3_TRM_2023_03_27_15MMIN_proc_bij_2023_03_27.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S6_M7_MC3_T1_TRM_2023_03_27_15MMIN_proc_bij_2023_03_27.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S8_M9_MC3_T3_TRM_2023_03_27_15MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S10_M1_MC1_T1_TRM_2023_03_27_15MMIN_proc_bij_2024_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S11_M2_MC1_T2_TRM_2023_03_27_15MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1a_S12_M3_MC1_T3_TRM_2023_03_27_15MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S1_M4_MC2_T1_TRM_2023_04_07_15MMIN_proc_bij_2024_01_26_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S6_M9_MC3_T3_TRM_2023_04_07_15MMIN_proc_bij_2024_01_31_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S8_M4_MC2_T1_TRM_2023_04_11_15MMIN_proc_bij_2024_01_29_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S9_M5_MC2_T2_TRM_2023_04_11_15MMIN_proc_bij_2024_01_31_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S12_M9_MC3_T3_TRM_2023_04_11_15MMIN_proc_bij_2024_01_30_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S15_M5_MC2_T2_TRM_2023_04_14_15MMIN_proc_bij_2024_01_30_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S16_M6_MC2_T3_TRM_2023_04_14_15MMIN_proc_bij_2024_01_31_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S22_M6_MC2_T3_TRM_2023_04_18_15MMIN_proc_bij_2024_02_1_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S32_M4_MC2_T1_TRM_2023_04_25_15MMIN_proc_bij_2024_02_07_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S33_M5_MC2_T1_TRM_2023_04_25_15MMIN_proc_bij_2024_02_07_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S34_M6_MC2_T3_TRM_2023_04_25_15MMIN_proc_bij_2024_02_08_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S40_M9_MC2_T3_TRM_2023_05_02_15MMIN_proc_bij_2024_02_08_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM15/MOS1aD_S41_M10_MC3_T4_TRM_2023_05_02_15MMIN_proc_bij_2024_02_13_A1.mat",
+    ]
+
+    MoS1aD_TRM20 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S3_M4_MC2_T1_TRM_2023_03_27_20MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S4_M5_MC2_T2_TRM_2023_03_27_20MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S5_M6_MC2_T3_TRM_2023_03_27_20MMIN_proc_bij_2023_03_27.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S6_M7_MC3_T1_TRM_2023_03_27_20MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S8_M9_MC3_T3_TRM_2023_03_27_20MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S9_M10_MC3_T4_TRM_2023_03_27_20MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S10_M1_MC1_T1_TRM_2023_03_27_20MMIN_proc_bij_2023_03_25_BAD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S11_M2_MC1_T2_TRM_2023_03_27_20MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1a_S12_M3_MC1_T3_TRM_2023_03_27_20MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S1_M4_MC2_T1_TRM_2023_04_07_20MMIN_proc_bij_2024_01_18_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S6_M9_MC3_T3_TRM_2023_04_07_20MMIN_proc_bij_2024_02_13_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S8_M4_MC2_T1_TRM_2023_04_11_20MMIN_proc_bij_2024_02_16_B.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S9_M5_MC2_T2_TRM_2023_04_11_20MMIN_proc_bij_2024_02_13_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S16_M6_MC2_T3_TRM_2023_04_14_20MMIN_proc_bij_2024_02_13_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S32_M4_MCL2_T1_TRM_2023_04_25_20MMIN_proc_bij_2024_02_13_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S33_M5_MC2_T1_TRM_2023_04_25_20MMIN_proc_bij_2024_02_13_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM20/MOS1aD_S41_M10_MC3_T4_TRM_2023_05_02_20MMIN_proc_bij_2024_02_16_A1.mat",
+    ]
+
+    MoS1aD_TRM30 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S3_M4_MC2_T1_TRM_2023_03_27_30MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S4_M5_MC2_T2_TRM_2023_03_27_30MMIN_proc_bij_2023_03_27.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S8_M9_MC3_T3_TRM_2023_03_27_30MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S9_M10_MC3_T4_TRM_2023_03_27_30MMIN_proc_bij_2023_03_29_BAD.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S10_M1_MC1_T1_TRM_2023_03_27_30MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S11_M2_MC1_T2_TRM_2023_03_27_30MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1a_S12_M3_MC1_T3_TRM_2023_03_27_30MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1aD_S1_M4_MC2_T1_TRM_2023_04_07_30MMIN_proc_bij_2024_02_19_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1aD_S6_M9_MC3_T3_TRM_2023_04_07_30MMIN_proc_bij_2024_02_19_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1aD_S16_M6_MC2_T3_TRM_2023_04_14_30MMIN_proc_bij_2024_02_19_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1aD_S32_M4_MC2_T1_TRM_2023_04_25_30MMIN_proc_bij_2024_02_19_A1.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM30/MOS1aD_S40_M9_MC2_T3_TRM_2023_05_02_30MMIN_proc_bij_2024_02_19_A2.mat",
+    ]
+
+    MoS1aD_TRM40 = [
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1a_S3_M4_MC2_T1_TRM_2023_03_27_40MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1a_S8_M9_MC3_T3_TRM_2023_03_27_40MMIN_proc_bij_2023_03_29.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1a_S10_M1_MC1_T1_TRM_2023_03_27_40MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1a_S11_M2_MC1_T2_TRM_2023_03_27_40MMIN_proc_bij_2023_03_25.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1a_S12_M3_MC1_T3_TRM_2023_03_27_40MMIN_proc_bij_2023_03_26.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1aD_S1_M4_MC2_T1_TRM_2023_04_07_40MMIN_proc_bij_2024_02_19_A2.mat",
+        "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_TRM40/MOS1aD_S32_M4_MC2_T1_TRM_2023_04_25_40MMIN_proc_bij_2024_02_19_A1.mat",
+    ]
+    return (
+        MoS1aD_TRM1,
+        MoS1aD_TRM10,
+        MoS1aD_TRM15,
+        MoS1aD_TRM20,
+        MoS1aD_TRM2_5,
+        MoS1aD_TRM30,
+        MoS1aD_TRM40,
+        MoS1aD_TRM5,
+    )
 
 
 @app.cell(hide_code=True)
@@ -424,196 +375,186 @@ def _(mo):
 
 @app.cell
 def _():
-    # ===== rat7M Open Field (FL2) - 7 files =====
-    rat7M = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s1-d1.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s2-d1.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s2-d2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s3-d1.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s4-d1.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s5-d1.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/rat7M_raw_data/mocap-s5-d2.mat",
-    ]
-
     # ===== CP1A Open Field (FL2) - 16 files =====
     CP1A_fl2 = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S1_M14_MC2_FL2_12_09_2018_1300_proc_BIJ_5_11_2018_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S2_M15_MC2_FL2_12_09_2018_1350_proc_bij_5_11_2018_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S3_M1_MC3_FL2_12_09_2018_1450_proc_BIJ_5_11_2018_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S4_M19_MC2_FL2_12_09_2018_1540_proc_bij_5_11_2018_v2_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S5_M14_MC2_FL2_14_09_2018_1000_proc_bij_15_11_2018_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S6_M15_MC2_FL2_14_09_2018_1100_proc_bij_5_11_2018_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S7_M1_MC3_FL2_14_09_2018_1430_proc_bij_5_11_2018_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S8_M19_MC3_FL2_14_09_2018_1530_proc_bij_5_11_2018_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S9_M14_MC2_FL2_18_09_2018_1330_proc_bij_5_11_2018_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S10_M15_MC2_FL2_18_09_2018_1430_proc_bij_7_11_2018_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S11_M1_MC3_FL2_18_09_2018_1530_proc_bij_7_11_2018_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S12_M19_MC3_FL2_18_09_2018_1600_proc_bij_7_11_2018_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S13_M14_MC2_FL2_21_09_2018_1300_proc_bij_8_02_2019_A_new.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S14_M15_MC2_FL2_21_09_2018_1400_proc_bij_7_11_2018_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S15_M1_MC3_FL2_21_09_2018_1500_proc_bij_7_11_2018_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S16_M19_MC3_FL2_21_09_2018_1530_proc_bij_7_11_2018_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S1_M14_MC2_FL2_12_09_2018_1300_proc_BIJ_5_11_2018_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S2_M15_MC2_FL2_12_09_2018_1350_proc_bij_5_11_2018_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S3_M1_MC3_FL2_12_09_2018_1450_proc_BIJ_5_11_2018_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S4_M19_MC2_FL2_12_09_2018_1540_proc_bij_5_11_2018_v2_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S5_M14_MC2_FL2_14_09_2018_1000_proc_bij_15_11_2018_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S6_M15_MC2_FL2_14_09_2018_1100_proc_bij_5_11_2018_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S7_M1_MC3_FL2_14_09_2018_1430_proc_bij_5_11_2018_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S8_M19_MC3_FL2_14_09_2018_1530_proc_bij_5_11_2018_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S9_M14_MC2_FL2_18_09_2018_1330_proc_bij_5_11_2018_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S10_M15_MC2_FL2_18_09_2018_1430_proc_bij_7_11_2018_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S11_M1_MC3_FL2_18_09_2018_1530_proc_bij_7_11_2018_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S12_M19_MC3_FL2_18_09_2018_1600_proc_bij_7_11_2018_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S13_M14_MC2_FL2_21_09_2018_1300_proc_bij_8_02_2019_A_new.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S14_M15_MC2_FL2_21_09_2018_1400_proc_bij_7_11_2018_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S15_M1_MC3_FL2_21_09_2018_1500_proc_bij_7_11_2018_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S16_M19_MC3_FL2_21_09_2018_1530_proc_bij_7_11_2018_D.mat",
     ]
 
     # ===== CP1B Open Field (FL2) - 24 files =====
     CP1B_fl2 = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S2_M2_MC4_FL2_31_01_2019_14_00_proc_bij_4_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S3_M3_MC4_FL2_31_01_2019_16_00_proc_bij_4_3_2019_B_UNFINISHED.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S4_M4_MC5_FL2_1_02_2019_15_00_proc_bij_5_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S5_M5_MC5_FL2_1_02_2019_16_00_proc_bij_5_3_2019_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S6_M6_MC5_FL2_1_02_2019_17_00_proc_bij_5_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S7_M1_MC4_FL2_4_02_2019_10_00_proc_bij_6_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S8_M2_MC4_FL2_4_02_2019_11_00_proc_bij_6_3_2019_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S9_M3_MC4_FL2_4_02_2019_11_30_proc_bij_6_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S10_M4_MC5_FL2_4_02_2019_13_15_proc_bij_7_3_2019_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S11_M5_MC5_FL2_4_02_2019_14_15_proc_bij_7_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S12_M6_MC5_FL2_4_02_2019_15_00_proc_bij_8_3_2019_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S13_M1_MC4_FL2_7_02_2019_10_00_proc_bij_8_3_2019_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S14_M2_MC4_FL2_7_02_2019_11_30_proc_bij_8_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S15_M3_MC4_FL2_7_02_2019_12_30_proc_bij_8_3_2019_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S16_M4_MC5_FL2_7_02_2019_1400_proc_bij_8_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S17_M5_MC5_FL2_7_02_2019_1440_proc_bij_8_3_2019_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S18_M6_MC5_FL2_7_02_2019_1530_proc_bij_11_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S19_M1_MC4_FL2_12_02_2019_1000_proc_bij_11_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S21_M3_MC4_FL2_12_02_2019_1200_proc_bij_12_3_2019_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S22_M4_MC5_FL2_12_02_2019_1500_proc_bij_12_3_2019_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S23_M5_MC5_FL2_12_02_2019_1600_proc_bij_12_3_2019_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S24_M6_MC5_FL2_13_02_2019_1000_proc_bij_12_3_2019_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S25_M1_MC4_FL2_13_02_2019_1200_proc_bij_12_3_2019_S1B_repl_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S26_M2_MC4_FL2_13_02_2019_1300_proc_bij_12_3_2019_S20B_repl_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S2_M2_MC4_FL2_31_01_2019_14_00_proc_bij_4_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S3_M3_MC4_FL2_31_01_2019_16_00_proc_bij_4_3_2019_B_UNFINISHED.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S4_M4_MC5_FL2_1_02_2019_15_00_proc_bij_5_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S5_M5_MC5_FL2_1_02_2019_16_00_proc_bij_5_3_2019_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S6_M6_MC5_FL2_1_02_2019_17_00_proc_bij_5_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S7_M1_MC4_FL2_4_02_2019_10_00_proc_bij_6_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S8_M2_MC4_FL2_4_02_2019_11_00_proc_bij_6_3_2019_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S9_M3_MC4_FL2_4_02_2019_11_30_proc_bij_6_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S10_M4_MC5_FL2_4_02_2019_13_15_proc_bij_7_3_2019_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S11_M5_MC5_FL2_4_02_2019_14_15_proc_bij_7_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S12_M6_MC5_FL2_4_02_2019_15_00_proc_bij_8_3_2019_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S13_M1_MC4_FL2_7_02_2019_10_00_proc_bij_8_3_2019_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S14_M2_MC4_FL2_7_02_2019_11_30_proc_bij_8_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S15_M3_MC4_FL2_7_02_2019_12_30_proc_bij_8_3_2019_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S16_M4_MC5_FL2_7_02_2019_1400_proc_bij_8_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S17_M5_MC5_FL2_7_02_2019_1440_proc_bij_8_3_2019_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S18_M6_MC5_FL2_7_02_2019_1530_proc_bij_11_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S19_M1_MC4_FL2_12_02_2019_1000_proc_bij_11_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S21_M3_MC4_FL2_12_02_2019_1200_proc_bij_12_3_2019_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S22_M4_MC5_FL2_12_02_2019_1500_proc_bij_12_3_2019_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S23_M5_MC5_FL2_12_02_2019_1600_proc_bij_12_3_2019_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S24_M6_MC5_FL2_13_02_2019_1000_proc_bij_12_3_2019_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S25_M1_MC4_FL2_13_02_2019_1200_proc_bij_12_3_2019_S1B_repl_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S26_M2_MC4_FL2_13_02_2019_1300_proc_bij_12_3_2019_S20B_repl_B.mat",
     ]
 
     # ===== INH1A Open Field (FL2) - 30 files =====
     INH1A_fl2 = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S1_M1_MC6_FL2_17_04_2019_proc_bij_6_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S2_M2_MC6_FL2_17_04_2019_proc-bij_6_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S3_M3_MC6_FL2_17_04_2019_proc_bij_7_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S4_M4_MC7_FL2_17_04_2019_proc_bij_7_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S5_M5_MC7_FL2_18_04_2019_proc_bij_6_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S6_M6_MC7_FL2_18_04_2019_proc_bij_8_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S7_M7_MC8_FL2_18_04_2019_proc_bij_8_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S8_M8_MC8_FL2_18_04_2019_proc_bij_8_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S9_M9_MC8_FL2_18_04_2019_proc_bij_8_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S10_M10_MC8_FL2_18_04_2019_proc_nij_8_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S11_M1_MC6_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S12_M2_MC6_FL2_22_04_2019_proc_bij_8_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S13_M3_MC6_FL2_22_04_2019_proc_bij_8_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S14_M4_MC7_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S15_M5_MC7_FL2_22_04_2019_proc_bij_8_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S16_M6_MC7_FL2_22_04_2019_proc_bij_8_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S17_M7_MC8_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S18_M8_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S19_M9_MC8_FL2_22_04_2019_proc_bij_9_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S20_M10_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S21_M1_MC6_FL2_25_04_2019_proc_bij_09_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S22_M2_MC6_FL2_25_04_2019_proc_bij_9_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S23_M3_MC6_FL2_25_04_2019_proc_bij_9_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S24_M4_MC7_FL2_25_04_2019_proc_bij_9_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S25_M5_MC7_FL2_25_04_2019_proc_13_08_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S26_M6_MC7_FL2_25_04_2019_proc-bij_9_09_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S27_M7_MC8_FL2_25_04_2019_proc_bij_9_08_19_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S28_M8_MC8_FL2_25_04_2019_proc_bij_9_09_19_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S29_M9_MC8_FL2_25_04_2019_proc_bij_9_08_19_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S30_M10_MC8_FL2_25_04_2019_proc_bij_9_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S1_M1_MC6_FL2_17_04_2019_proc_bij_6_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S2_M2_MC6_FL2_17_04_2019_proc-bij_6_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S3_M3_MC6_FL2_17_04_2019_proc_bij_7_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S4_M4_MC7_FL2_17_04_2019_proc_bij_7_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S5_M5_MC7_FL2_18_04_2019_proc_bij_6_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S6_M6_MC7_FL2_18_04_2019_proc_bij_8_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S7_M7_MC8_FL2_18_04_2019_proc_bij_8_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S8_M8_MC8_FL2_18_04_2019_proc_bij_8_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S9_M9_MC8_FL2_18_04_2019_proc_bij_8_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S10_M10_MC8_FL2_18_04_2019_proc_nij_8_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S11_M1_MC6_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S12_M2_MC6_FL2_22_04_2019_proc_bij_8_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S13_M3_MC6_FL2_22_04_2019_proc_bij_8_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S14_M4_MC7_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S15_M5_MC7_FL2_22_04_2019_proc_bij_8_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S16_M6_MC7_FL2_22_04_2019_proc_bij_8_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S17_M7_MC8_FL2_22_04_2019_proc_bij_8_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S18_M8_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S19_M9_MC8_FL2_22_04_2019_proc_bij_9_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S20_M10_MC8_FL2_22_04_2019_proc_bij_9_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S21_M1_MC6_FL2_25_04_2019_proc_bij_09_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S22_M2_MC6_FL2_25_04_2019_proc_bij_9_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S23_M3_MC6_FL2_25_04_2019_proc_bij_9_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S24_M4_MC7_FL2_25_04_2019_proc_bij_9_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S25_M5_MC7_FL2_25_04_2019_proc_13_08_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S26_M6_MC7_FL2_25_04_2019_proc-bij_9_09_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S27_M7_MC8_FL2_25_04_2019_proc_bij_9_08_19_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S28_M8_MC8_FL2_25_04_2019_proc_bij_9_09_19_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S29_M9_MC8_FL2_25_04_2019_proc_bij_9_08_19_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH1A_open_field_proc/INH1A_S30_M10_MC8_FL2_25_04_2019_proc_bij_9_08_19_B.mat",
     ]
 
     # ===== INH2B Open Field (FL2) - 72 files =====
     INH2B_fl2 = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S1_M1_MC9_FL2_09_03_2020_proc_31_03_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S2_M2_MC9_FL2_09_03_2020_prc_bij_31_03_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S3_M3_MC9_FL2_09_03_2020_proc_bij_31_03_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S4_M4_MC9_FL2_09_03_2020_proc_bij_31_03_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S5_M5_MC10_FL2_10_03_2020_proc_bij_31_03_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S6_M6_MC10_FL2_10_03_2020_proc_bij_31_03_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S7_M7_MC10_FL2_10_03_2020_proc_bij_31_03_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S8_M8_MC10_FL2_10_03_2020_proc_bij_31_03_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S9_M9_MC11_FL2_10_03_2020_proc_bij_31_03_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S10_M10_MC11_FL2_10_03_2020_proc_bij_31_03_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S11_M11_MC11_FL2_10_03_2020_proc_bij_31_03_2020__B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S12_M12_MC11_FL2_10_03_2020_proc_bij_31_03_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S13_M1_MC9_FL2_13_03_2020_proc_bij_1_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S14_M2_MC9_FL2_13_03_2020_proc_bij_1_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S15_M3_MC9_FL2_13_03_2020_proc_bij_1_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S16_M4_MC9_FL2_13_03_2020_proc_bij_1_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S17_M5_MC10_FL2_13_03_2020_proc_bij_6_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S18_M6_MC10_FL2_13_03_2020_proc_bij_6_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S19_M7_MC10_FL2_13_03_2020_proc_bij_6_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S20_M8_MC10_FL2_13_03_2020_proc_bij_6_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S21_M9_MC11_FL2_13_03_2020_proc_bij_6_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S22_M10_MC11_FL2_13_03_2020_proc_bij_6_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S23_M11_MC11_FL2_13_03_2020_proc_bij_6_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S24_M12_MC11_FL2_13_03_2020_proc_bij_6_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S25_M1_MC9_FL2_16_03_2020_proc_bij_6_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S26_M2_MC9_FL2_16_03_2020_proc_bij_6_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S27_M3_MC9_FL2_16_03_2020_proc_bij_11_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S28_M4_MC9_FL2_16_03_2020_proc_bij_6_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S29_M5_MC10_FL2_16_03_2020_proc_bij-6_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S30_M6_MC10_FL2_16_03_2020_proc_bij_6_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S31_M7_MC10_FL2_16_03_2020_proc_bij_7_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S32_M8_MC10_FL2_16_03_2020_proc_bij_7_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S33_M9_MC11_FL2_16_03_2020_proc_bij_7_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S34_M10_MC11_FL2_16_03_2020_proc_bij_7_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S35_M11_MC11_FL2_16_03_2020_proc_bij_7_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S36_M12_MC11_FL2_16_03_2020_proc_bij_7_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S37_M1_MC9_FL2_19_03_2020_proc_bij_7_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S38_M2_MC9_FL2_19_03_2020_proc_bij_7_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S39_M3_MC9_FL2_19_03_2020_proc_bij_7_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S40_M4_MC9_FL2_19_03_2020_proc_bij_7_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S41_M5_MC10_FL2_19_03_2020_proc_bij_7_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S42_M6_MC10_FL2_19_03_2020_proc_bij_7_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S43_M7_MC10_FL2_19_03_2020_proc_bij_7_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S44_M8_MC10_FL2_19_03_2020_proc_bij_7_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S46_M10_MC11_FL2_19_03_2020_proc_bij_7_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S47_M11_MC11_FL2_19_03_2020_proc_bij_8_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S48_M12_MC11_FL2_19_03_2020_pproc_bij_8_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S49_M1_MC9_FL2_23_03_2020_proc_bij_8_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S50_M2_MC9_FL2_23_03_2020_proc_bij_8_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S51_M3_MC9_FL2_23_03_2020_proc_bij_9_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S52_M4_MC9_FL2_23_03_2020_proc_bij_9_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S53_M5_MC10_FL2_23_03_2020_proc_bij_9_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S54_M6_MC10_FL2_23_03_2020_proc_bij_9_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S55_M7_MC10_FL2_23_03_2020_proc_bij_9_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S56_M8_MC10_FL2_23_03_2020_proc_bij_9_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S57_M9_MC11_FL2_23_03_2020_proc_bij_9_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S58_M10_MC11_FL2_23_03_2020_proc_bij_9_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S59_M11_MC11_FL2_23_03_2020_proc_bij_9_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S60_M12_MC11_FL2_23_03_2020_proc_bij_9_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S61_M1_MC9_FL2_26_03_2020_proc_bij_9_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S62_M2_MC9_FL2_26_03_2020_proc_bij_9_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S63_M3_MC9_FL2_26_03_2020_proc_bij_11_04_2020_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S64_M4_MC9_FL2_26_03_2020_proc_bij_11_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S65_M5_MC10_FL2_26_03_2020_proc_bij_11_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S66_M6_MC10_FL2_26_03_2020_proc_bij_11_04_2020_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S67_M7_MC10_FL2_26_03_2020_proc_bij_11_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S68_M8_MC10_FL2_26_03_2020_proc_bij_11_04_2020_F.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S69_M9_MC11_FL2_26_03_2020_proc_bij_11_04_2020_A.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S70_M10_MC11_FL2_26_03_2020_proc_bij_11_04_2020_D.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S71_M11_MC11_FL2_26_03_2020_proc_bij_11_04_2020_C.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S72_M12_MC11_FL2_26_03_2020_proc_bij_11_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S1_M1_MC9_FL2_09_03_2020_proc_31_03_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S2_M2_MC9_FL2_09_03_2020_prc_bij_31_03_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S3_M3_MC9_FL2_09_03_2020_proc_bij_31_03_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S4_M4_MC9_FL2_09_03_2020_proc_bij_31_03_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S5_M5_MC10_FL2_10_03_2020_proc_bij_31_03_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S6_M6_MC10_FL2_10_03_2020_proc_bij_31_03_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S7_M7_MC10_FL2_10_03_2020_proc_bij_31_03_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S8_M8_MC10_FL2_10_03_2020_proc_bij_31_03_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S9_M9_MC11_FL2_10_03_2020_proc_bij_31_03_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S10_M10_MC11_FL2_10_03_2020_proc_bij_31_03_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S11_M11_MC11_FL2_10_03_2020_proc_bij_31_03_2020__B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S12_M12_MC11_FL2_10_03_2020_proc_bij_31_03_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S13_M1_MC9_FL2_13_03_2020_proc_bij_1_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S14_M2_MC9_FL2_13_03_2020_proc_bij_1_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S15_M3_MC9_FL2_13_03_2020_proc_bij_1_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S16_M4_MC9_FL2_13_03_2020_proc_bij_1_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S17_M5_MC10_FL2_13_03_2020_proc_bij_6_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S18_M6_MC10_FL2_13_03_2020_proc_bij_6_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S19_M7_MC10_FL2_13_03_2020_proc_bij_6_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S20_M8_MC10_FL2_13_03_2020_proc_bij_6_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S21_M9_MC11_FL2_13_03_2020_proc_bij_6_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S22_M10_MC11_FL2_13_03_2020_proc_bij_6_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S23_M11_MC11_FL2_13_03_2020_proc_bij_6_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S24_M12_MC11_FL2_13_03_2020_proc_bij_6_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S25_M1_MC9_FL2_16_03_2020_proc_bij_6_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S26_M2_MC9_FL2_16_03_2020_proc_bij_6_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S27_M3_MC9_FL2_16_03_2020_proc_bij_11_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S28_M4_MC9_FL2_16_03_2020_proc_bij_6_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S29_M5_MC10_FL2_16_03_2020_proc_bij-6_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S30_M6_MC10_FL2_16_03_2020_proc_bij_6_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S31_M7_MC10_FL2_16_03_2020_proc_bij_7_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S32_M8_MC10_FL2_16_03_2020_proc_bij_7_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S33_M9_MC11_FL2_16_03_2020_proc_bij_7_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S34_M10_MC11_FL2_16_03_2020_proc_bij_7_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S35_M11_MC11_FL2_16_03_2020_proc_bij_7_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S36_M12_MC11_FL2_16_03_2020_proc_bij_7_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S37_M1_MC9_FL2_19_03_2020_proc_bij_7_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S38_M2_MC9_FL2_19_03_2020_proc_bij_7_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S39_M3_MC9_FL2_19_03_2020_proc_bij_7_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S40_M4_MC9_FL2_19_03_2020_proc_bij_7_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S41_M5_MC10_FL2_19_03_2020_proc_bij_7_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S42_M6_MC10_FL2_19_03_2020_proc_bij_7_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S43_M7_MC10_FL2_19_03_2020_proc_bij_7_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S44_M8_MC10_FL2_19_03_2020_proc_bij_7_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S45_M9_MC11_FL2_19_03_2020_proc_bij_7_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S46_M10_MC11_FL2_19_03_2020_proc_bij_7_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S47_M11_MC11_FL2_19_03_2020_proc_bij_8_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S48_M12_MC11_FL2_19_03_2020_pproc_bij_8_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S49_M1_MC9_FL2_23_03_2020_proc_bij_8_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S50_M2_MC9_FL2_23_03_2020_proc_bij_8_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S51_M3_MC9_FL2_23_03_2020_proc_bij_9_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S52_M4_MC9_FL2_23_03_2020_proc_bij_9_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S53_M5_MC10_FL2_23_03_2020_proc_bij_9_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S54_M6_MC10_FL2_23_03_2020_proc_bij_9_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S55_M7_MC10_FL2_23_03_2020_proc_bij_9_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S56_M8_MC10_FL2_23_03_2020_proc_bij_9_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S57_M9_MC11_FL2_23_03_2020_proc_bij_9_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S58_M10_MC11_FL2_23_03_2020_proc_bij_9_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S59_M11_MC11_FL2_23_03_2020_proc_bij_9_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S60_M12_MC11_FL2_23_03_2020_proc_bij_9_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S61_M1_MC9_FL2_26_03_2020_proc_bij_9_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S62_M2_MC9_FL2_26_03_2020_proc_bij_9_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S63_M3_MC9_FL2_26_03_2020_proc_bij_11_04_2020_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S64_M4_MC9_FL2_26_03_2020_proc_bij_11_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S65_M5_MC10_FL2_26_03_2020_proc_bij_11_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S66_M6_MC10_FL2_26_03_2020_proc_bij_11_04_2020_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S67_M7_MC10_FL2_26_03_2020_proc_bij_11_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S68_M8_MC10_FL2_26_03_2020_proc_bij_11_04_2020_F.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S69_M9_MC11_FL2_26_03_2020_proc_bij_11_04_2020_A.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S70_M10_MC11_FL2_26_03_2020_proc_bij_11_04_2020_D.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S71_M11_MC11_FL2_26_03_2020_proc_bij_11_04_2020_C.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/INH2B_open_field_proc/INH2B_S72_M12_MC11_FL2_26_03_2020_proc_bij_11_04_2020_B.mat",
     ]
 
     # ===== MoS1aD FL2 Cohort (n=16 elements) =====
     MoS1aD_fl2 = [
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S1_M4_MC2_T1_FL2_2023_04_07_proc_bij_2024_04_25_A2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S2_M5_MC2_T2_FL2_2023_04_07_proc_bij_2024_04_25_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S5_M8_MC3_T2_FL2_2023_04_07_proc_bij_2024_04_25_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S7_M10_MC3_T4_FL2_2023_04_07_proc_bij_2024_04_25_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S8_M4_MC2_T1_FL2_2023_04_11_proc_bij_2024_04_25_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S10_M6_MC2_T3_FL2_2023_04_11_proc_bij_2024_04_25_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S12_M9_MC3_T3_FL2_2023_04_11_proc_bij_2024_04_25_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S13_M10_MC3_T4_FL2_2023_04_11_proc_bij_2024_04-25_A2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S15_M5_MC2_T2_FL2_2023_04_14_proc_bij_2024_04_25_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S19_M10_MC3_T4_FL2_2023_04_14_proc_bij_2024_04_26_B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S22_M6_MC2_T3_FL2_2023_04_18_proc_bij_2024_04_26-B.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S23_M8_MC3_T2_FL2_2023_04_18_proc_bij_2024_04_26_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S26_M4_MC2_T1_FL2_2023_04_21_proc_bij_2024_04_26_E.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S29_M8_MC3_T2_FL2_2023_04_21_proc_bij_2024_05_07_A2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S30_M9_MC3_T3_FL2_2023_04_21_proc_bij_2024_05_07_E_BAD.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S33_M5_MCL2_T2_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S34_M5_MCL2_T3_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat",
-      "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S40_M9_MC2_T3_FL2_2023_05_02_proc_bij_2024_05_08_A2.mat"
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S1_M4_MC2_T1_FL2_2023_04_07_proc_bij_2024_04_25_A2.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S2_M5_MC2_T2_FL2_2023_04_07_proc_bij_2024_04_25_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S5_M8_MC3_T2_FL2_2023_04_07_proc_bij_2024_04_25_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S7_M10_MC3_T4_FL2_2023_04_07_proc_bij_2024_04_25_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S8_M4_MC2_T1_FL2_2023_04_11_proc_bij_2024_04_25_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S10_M6_MC2_T3_FL2_2023_04_11_proc_bij_2024_04_25_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S12_M9_MC3_T3_FL2_2023_04_11_proc_bij_2024_04_25_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S13_M10_MC3_T4_FL2_2023_04_11_proc_bij_2024_04-25_A2.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S15_M5_MC2_T2_FL2_2023_04_14_proc_bij_2024_04_25_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S19_M10_MC3_T4_FL2_2023_04_14_proc_bij_2024_04_26_B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S22_M6_MC2_T3_FL2_2023_04_18_proc_bij_2024_04_26-B.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S23_M8_MC3_T2_FL2_2023_04_18_proc_bij_2024_04_26_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S26_M4_MC2_T1_FL2_2023_04_21_proc_bij_2024_04_26_E.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S29_M8_MC3_T2_FL2_2023_04_21_proc_bij_2024_05_07_A2.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S30_M9_MC3_T3_FL2_2023_04_21_proc_bij_2024_05_07_E_BAD.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S33_M5_MCL2_T2_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S34_M5_MCL2_T3_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat",
+      "/home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S40_M9_MC2_T3_FL2_2023_05_02_proc_bij_2024_05_08_A2.mat"
     ]
-    return CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2, rat7M
+    return CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2
 
 
 @app.cell(hide_code=True)
@@ -627,10 +568,10 @@ def _(mo):
 @app.cell
 def _():
     CalMS21_task1 = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json"
+        "/home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json",
+        "/home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json"
     ]
-    return (CalMS21_task1,)
+    return
 
 
 @app.cell(hide_code=True)
@@ -643,487 +584,540 @@ def _(mo):
 
 @app.cell
 def _():
-    rodent3D = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_12600-14400.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_14400-16200.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_16200-18000.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_18000-19800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_19800-21600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_21600-23400.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_23400-25200.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_25200-27000.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_27000-28800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_28800-30600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10/OptiPose3D_30600-32343.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_0-1800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_1800-3600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_3600-5400.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_5400-7200.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_7200-9000.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_9000-10800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_10800-12600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_12600-14372.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_0-1800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_1800-3600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_3600-5400.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_5400-7200.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_7200-9000.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_9000-10800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_10800-12600.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_12600-14372.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10_1/OptiPose3D_0-1800.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/Rodent3D/2022_05_10_1/OptiPose3D_9000-10765.csv"
+
+    # ===== rat7M - 7 files =====
+    rat7M = [
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s1-d1.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d1.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d2.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s3-d1.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s4-d1.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d1.mat",
+        "/home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d2.mat",
     ]
-    return (rodent3D,)
+    rodent3D = [
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_12600-14400.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_14400-16200.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_16200-18000.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_18000-19800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_19800-21600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_21600-23400.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_23400-25200.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_25200-27000.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_27000-28800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_28800-30600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10/OptiPose3D_30600-32343.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_0-1800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_1800-3600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_3600-5400.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_5400-7200.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_7200-9000.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_9000-10800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_10800-12600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_1/OptiPose3D_12600-14372.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_0-1800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_1800-3600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_3600-5400.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_5400-7200.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_7200-9000.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_9000-10800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_10800-12600.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_11_2/OptiPose3D_12600-14372.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10_1/OptiPose3D_0-1800.csv",
+        "/home/hippolyte/projects/behavior_data/Rodent3D/2022_05_10_1/OptiPose3D_9000-10765.csv"
+    ]
+    return rat7M, rodent3D
 
 
 @app.cell
 def _():
     PAIRS = [
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR11m_social_wvid/markerDataset.csv"
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR10red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210222_Recording_SR10_SR11m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210219_Recording_SR9red_SR10_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR10_SR11m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR9_SR11m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR5_SR6m_wvid_social/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR4_SR6m_wvid_social_new/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR2_SR6m_wvid_social_new/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR1_SR6m_wvid_social_new/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR3_SR6m_wvid_social/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR2red_SR4_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR4_SR5red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR5red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR4red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR5_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR3_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR5_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR4_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR3_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR2_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR5_SR6m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR4_SR6m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR5red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR4red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR2_SR5red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR4red_SR5_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR2_SR4red_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR1_SR5_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210129_Recording_SR1_SR4_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR2+SR3redH/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1+SR2_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1_SR3_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210126_Recording_SR3_SR4m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210125_Recording_SR1_SR3_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR4m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR2_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR2_SR4m_social_wvid/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR1_SR2_social/markerDataset.csv",
-        "/home/hippolyte/conda/cloned-DISK-repo/cloned-DISK-repo/behavior_data/PAIRS/PAIR-R24M-Dataset/20210119_Recording_SR1_SR2_social_vidtwo/markerDataset.csv"
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR11m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR10red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210222_Recording_SR10_SR11m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210219_Recording_SR9red_SR10_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR10_SR11m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR9_SR11m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR5_SR6m_wvid_social/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR4_SR6m_wvid_social_new/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR2_SR6m_wvid_social_new/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR1_SR6m_wvid_social_new/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR3_SR6m_wvid_social/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR2red_SR4_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR4_SR5red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR5red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR4red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR5_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR3_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR5_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR4_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR3_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR2_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR5_SR6m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR4_SR6m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR5red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR4red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR2_SR5red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR4red_SR5_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR2_SR4red_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR1_SR5_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210129_Recording_SR1_SR4_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR2+SR3redH/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1+SR2_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1_SR3_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210126_Recording_SR3_SR4m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210125_Recording_SR1_SR3_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR4m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR2_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR2_SR4m_social_wvid/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR1_SR2_social/markerDataset.csv",
+        "/home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210119_Recording_SR1_SR2_social_vidtwo/markerDataset.csv"
     ]
     return (PAIRS,)
 
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # DATASET_SUMMARY
-    """)
-    return
-
-
 @app.cell
-def _(Path, np, pd, re):
-    base_path = Path('/home/hippolyte/projects/my_DISK/datasets/')
+def _(h5py, logging, np, pd, pickle, scipy):
+    def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
+        """
+        :args f: (str) path to data file
 
-    # get all dataset directories
-    dataset_names = [d.name for d in base_path.iterdir() if d.is_dir()]
-    dataset_names = sorted(dataset_names)
+        Supported formats:
+           - .mat from QUALISYS software
+           - .csv format with 3 columns per keypoints with names {kp}_x, {kp}_y, {kp}_z
 
-    # Regex to parse filename
-    filename_pattern = re.compile(r"^(.*)_dataset_(.*)\.npz$")
+        If keypoints not found in file, then they will be named '0', '1', '2', ...
 
-    master_summary_list = []
+        :return data: numpy array of shape (timesteps, n_keypoints, 2D or 3D)
+        :return keypoints: list of keypoint names as strings
+        """
+        if file_type == 'mat_dannce':
+            mat = scipy.io.loadmat(f)
+            # for Rat7M dataset
+            data = np.moveaxis(np.array(list(mat['mocap'][0][0])), 1, 0)
+            keypoints = list(mat['mocap'][0][0].dtype.fields.keys())
 
-    for dataset_name in dataset_names:
-        data_list = []
-        dataset_path = base_path / dataset_name
+        elif file_type == 'mat_qualisys':
+            # for in house mouse data, QUALISYS software
+            mat = scipy.io.loadmat(f)
+            exp_name = [m for m in mat.keys() if m[:2] != '__'][0]  ## TOCHANGE
+            data = np.moveaxis(mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0],
+                               2, 0)
+            keypoints = [label[0].replace('coordinate', 'coord') for label in
+                         mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Labels'][0, 0][0]]
 
-        if not dataset_path.exists():
-            continue
+            # very important
+            # make sure the keypoints are always in the same order even if not saved so in the original files
+            new_order = np.argsort(keypoints)
+            keypoints = [keypoints[n] for n in new_order]
+            data = data[:, new_order, :]
 
-        # 1. Dynamically find and load all NPZ files
-        for file_path in dataset_path.glob("*.npz"):
-            match = filename_pattern.match(file_path.name)
-            if not match: continue
+        elif file_type == 'simple_csv':
+            ## for fish data from Liam
+            df = pd.read_csv(f)  # columns time, keypoint_x, kp_y, kp_z
+            # sort the keypoints with np.unique
+            keypoints = list(np.unique([c.rstrip('_xyz') for c in df.columns if c.endswith('_x') or c.endswith('_y') or c.endswith('_z')]))
+            columns = []
+            for k in keypoints:
+                columns.extend([k + '_x', k + '_y', k + '_z'])
+            # get the columns corresponding to sorted keypoints so the data can be stacked
+            data = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), -1))
 
-            split_name = match.group(1) 
-            variant = match.group(2)    
+        elif file_type == 'npy':
+            ## for human MoCap files
+            data = np.array(np.load(f))
+            logging.info(f'[WARNING][CREATE_DATASET][OPEN_AND_EXTRACT_DATA function][NPY INPUT FILES] keypoints cannot be loaded from input files. '
+                         f'Expected behavior: the columns correspond to the keypoints and are in fixed order')
+            # WARNING - here no information about keypoint, so we expect that the columns match for every file
+            keypoints = [f'{i:02d}' for i in range(data.shape[1])]
 
-            try:
-                data = np.load(file_path)
-                X = data['X']
+        elif file_type == 'df3d_pkl':
+            ## for DeepFly data
+            with open(f, 'rb') as openedf:
+                pkl_content = pickle.load(openedf)
+            data = pkl_content['points3d']
+            logging.info(f'[WARNING][CREATE_DATASET][OPEN_AND_EXTRACT_DATA function][PKL INPUT FILES] keypoints cannot be loaded from input files. '
+                         f'Expected behavior: the columns correspond to the keypoints and are in fixed order')
+            keypoints = [f'{i:02d}' for i in range(data.shape[1])]
 
-                # Extract Lengths
-                if 'lengths' in data: 
-                    lengths = data['lengths']
-                    mean_length = f"{lengths.mean():.2f}"
-                    min_length = lengths.min()
-                    max_length = lengths.max()
+        elif file_type == 'dlc_csv':
+            ## for csv from DeepLabCut
+            df = pd.read_csv(f, header=[1, 2])
+            keypoints = [bp for bp in df.columns.levels[0] if bp != 'bodyparts']
+            keypoints.sort()
+            coordinates = [c for c in df.columns.levels[1] if c != 'likelihood' and c != 'coords']
+            likelihood_columns = []
+            for k in keypoints:
+                likelihood_columns.append((k, 'likelihood'))
+
+            columns = []
+            for k in keypoints:
+                for c in coordinates:
+                    df.loc[df.loc[:, (k, 'likelihood')] <= dlc_likelihood_threshold, (k, c)] = np.nan
+                    columns.append((k, c))
+            data = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), -1))
+
+        elif file_type == 'dlc_h5':
+            content = h5py.File(f)
+            extracted_content = np.vstack([c[1] for c in content['df_with_missing']['table'][:]])
+            mask_columns_likelihood = np.all((extracted_content <= 1) * (extracted_content >= 0), axis=0)
+            likelihood_columns = extracted_content[:, mask_columns_likelihood] <= dlc_likelihood_threshold
+            coordinates_columns = extracted_content[:, ~mask_columns_likelihood]
+            n_dim = coordinates_columns.shape[1] / likelihood_columns.shape[1]
+            assert int(n_dim) == n_dim
+            n_dim = int(n_dim)
+            for i_dim in range(n_dim):
+                coordinates_columns[:, i_dim::n_dim][likelihood_columns] = np.nan
+            data = coordinates_columns.reshape((coordinates_columns.shape[0], -1, n_dim))
+            keypoints = [f'{i:02d}' for i in range(data.shape[1])]
+
+        elif file_type == 'sleap_h5':
+            ## compatibility with SLEAP analysis h5 files
+            with h5py.File(f, 'r') as openedf:
+                if 'tracks_3D_smooth' in openedf.keys():
+                    data = openedf['tracks_3D_smooth'][:]
+                    # shape: ['numFrames' 'numFish' 'numBodyPoints' 'XYZ']
+                    data = np.moveaxis(data, 1, 3)
+                    # reshape in (numFrames, numBodyPoints, xyz, numFish
+                    keypoints = [str(i) for i in range(data.shape[1])]
                 else:
-                    mean_length = f"{X.shape[1]:.2f}" if X.ndim > 1 else "0.00"
-                    min_length = X.shape[1] if X.ndim > 1 else 0
-                    max_length = X.shape[1] if X.ndim > 1 else 0
+                    data = openedf['tracks'][:].T
+                    keypoints = [n.decode() for n in openedf["node_names"][:]]
 
-                data_list.append({
-                    'Split': split_name,
-                    'Variant': variant,
-                    'Num_Samples': X.shape[0],
-                    'Seq_Length': X.shape[1] if X.ndim > 1 else 0,
-                    'Num_Features': X.shape[2] if X.ndim > 2 else 0,
-                    'Mean_Length': mean_length,
-                })
-            except Exception as e:
-                print(f"Error reading {file_path.name}: {e}")
+            if data.shape[3] > 1:
+                # multi-animal scenario
+                new_keypoints = []
+                # data.shape[3] should be number of animals
+                for animal_id in range(data.shape[3]):
+                    new_keypoints.extend([f'animal{animal_id}_{k}' for k in keypoints])
+                keypoints = new_keypoints
+                # move number of animals from 3 to 1 to flatten the 2nd dimension in num animals x num keypoints
+                data = np.moveaxis(data, 3, 1).reshape(data.shape[0], -1, data.shape[2])
+            else:
+                # one animal, remove the last axis
+                data = data[..., 0]
 
-        # 2. Process Dataframe
-        df = pd.DataFrame(data_list)
+            # very important
+            # make sure the keypoints are always in the same order even if not saved so in the original files
+            new_order = np.argsort(keypoints)
+            keypoints = [keypoints[n] for n in new_order]
+            data = data[:, new_order]
 
-        if not df.empty:
-            # Calculate Corruption Ratio
-            clean_counts = df[df['Variant'] == 'w-0-nans'].set_index('Split')['Num_Samples']
-            total_counts = df[df['Variant'] == 'w-all-nans'].set_index('Split')['Num_Samples']
+        elif file_type == 'rodent3d_csv':
+            # OptiPose3D format: semicolon delimited, coordinates as string lists "[x, y, z]"
+            df = pd.read_csv(f, sep=';')
+            
+            # Identify valid keypoint columns (ignore empty names, the frame index, and the behaviour column)
+            keypoints = [c for c in df.columns if c and 'Unnamed' not in c and c.lower() != 'behaviour']
+            
+            n_frames = len(df)
+            n_keypoints = len(keypoints)
+            # Default to NaN to handle missing frames safely
+            data = np.full((n_frames, n_keypoints, 3), np.nan)
+            
+            for i, kp in enumerate(keypoints):
+                raw_col = df[kp].astype(str)
+                # Only parse rows that actually start with a bracket (avoids breaking on NaNs/empty strings)
+                valid_mask = raw_col.str.startswith('[')
+                
+                if valid_mask.any():
+                    # Strip the brackets, split by comma, and convert directly to floats
+                    parsed_coords = raw_col[valid_mask].str.strip('[]').str.split(',', expand=True).astype(float).values
+                    data[valid_mask, i, :parsed_coords.shape[1]] = parsed_coords
 
-            def get_ratio(row):
-                split = row['Split']
-                if split in clean_counts and split in total_counts:
-                    n_clean = clean_counts[split]
-                    n_total = total_counts[split]
-                    if n_total > 0:
-                        return 1.0 - (n_clean / n_total)
-                return None
+        elif file_type == 'pairs_csv':
+            df = pd.read_csv(f)
+            
+            # Isolate absolutePosition columns
+            raw_columns = [c for c in df.columns if c.startswith('absolutePosition') and c.endswith(('_x', '_y', '_z'))]
+            
+            # Detect unique animals dynamically from the column names (e.g., 'an1', 'an2')
+            animals = list(np.unique([c.split('_')[1] for c in raw_columns]))
+            
+            has_z = any(c.endswith('_z') for c in raw_columns)
+            n_dims = 3 if has_z else 2
+            
+            data_dict = {}
+            kp_dict = {}
+            
+            for animal in animals:
+                # Filter columns for this specific animal
+                animal_cols = [c for c in raw_columns if f'_{animal}_' in c]
+                keypoints = list(np.unique([c.rsplit('_', 1)[0] for c in animal_cols]))
+                
+                columns = []
+                for k in keypoints:
+                    columns.extend([k + '_x', k + '_y'])
+                    if has_z:
+                        columns.append(k + '_z')
+                
+                # Extract and reshape
+                data_dict[animal] = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), n_dims))
+                
+                # Clean up keypoint names (e.g., 'absolutePosition_an1_HeadB' -> 'HeadB')
+                kp_dict[animal] = [k.replace(f'absolutePosition_{animal}_', '') for k in keypoints]
+                
+            return data_dict, kp_dict
 
-            df['Corruption_Ratio'] = df.apply(get_ratio, axis=1)
-            df.sort_values(by=['Split', 'Variant'], inplace=True)
+        elif file_type == 'calms21_json':
+            with open(f, 'r') as file:
+                raw_data = json.load(file)
 
-            # Columns to display/save
-            cols_to_use = ['Split', 'Variant', 'Num_Samples', 'Mean_Length', 'Corruption_Ratio']
+            # Top-level key is the annotator ID
+            annotator_id = list(raw_data.keys())[0]
+            sequences = raw_data[annotator_id]
+            
+            data_dict = {}
+            kp_dict = {}
+            keypoints = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
+            
+            # Iterate over all sequences in the file
+            for seq_name, seq_data in sequences.items():
+                raw_kpts = np.array(seq_data['keypoints'])
+                
+                # Extract Mouse 0 (Resident)
+                mouse0_data = raw_kpts[:, 0, :, :]
+                if not np.all(np.isnan(mouse0_data)):
+                    animal_id = f"{seq_name}_mouse0"
+                    data_dict[animal_id] = mouse0_data
+                    kp_dict[animal_id] = keypoints
+                    
+                # Extract Mouse 1 (Intruder)
+                mouse1_data = raw_kpts[:, 1, :, :]
+                if not np.all(np.isnan(mouse1_data)):
+                    animal_id = f"{seq_name}_mouse1"
+                    data_dict[animal_id] = mouse1_data
+                    kp_dict[animal_id] = keypoints
 
-            # 3. PRINTING
-            print(f"Dataset: {dataset_name}")
-            print("=" * len(f"Dataset: {dataset_name}"))
-            print(df[cols_to_use].to_string(index=False))
-            print("\n")
+            return data_dict, kp_dict
 
-            # 4. SAVE INDIVIDUAL TSV (With Header Row)
-            output_path = dataset_path / f'{dataset_name}_SUMMARY.tsv'
-            with open(output_path, 'w') as f:
-                f.write(f"Dataset: {dataset_name}\n")  # <--- Header Row
-                df[cols_to_use].to_csv(f, sep='\t', index=False)
+        else:
+            raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
+                             f'mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5')
 
-            print(f"Created: {dataset_name}_SUMMARY.tsv")
+        # we replace the spaces by underscore because when dealing with set of keypoints we separate them by spaces (fake and orginal holes)
+        keypoints = [k.replace(' ', '_') for k in keypoints]
+        return data, keypoints
 
-            # 5. Collect stats for MASTER SUMMARY
-            train_row = df[(df['Split'] == 'train') & (df['Variant'] == 'w-all-nans')]
-            if not train_row.empty:
-                r = train_row.iloc[0]
-                master_summary_list.append({
-                    'Dataset': dataset_name,
-                    'Total_Train_Samples': r['Num_Samples'],
-                    'Features': r['Num_Features'],
-                    'Seq_Len': r['Seq_Length'],
-                    'Corruption_Ratio': r['Corruption_Ratio']
-                })
-
-    # 6. Print Master Comparison Table
-    if master_summary_list:
-        print("ALL DATASETS SUMMARY (Dataset as a Row)")
-        print("=" * 60)
-        master_df = pd.DataFrame(master_summary_list)
-        master_df['Corruption_Ratio'] = master_df['Corruption_Ratio'].apply(lambda x: f"{x:.1%}" if pd.notnull(x) else "N/A")
-        print(master_df.to_string(index=False))
-    return
+    return (open_and_extract_data,)
 
 
 @app.cell
-def _(METRICS_COL_MAPPING, np, os, plt, re):
-    def plot_disk_metrics(folders, metric='eval_rmse', print_every=5, save_path=None):
+def _(logging, np, open_and_extract_data, os, pd, tqdm):
+    def export_cohort_metadata_to_tsv(cohorts_dict, output_dir, dlc_likelihood_threshold=0.9):
+        output_dir = os.path.abspath(output_dir)
+        os.makedirs(output_dir, exist_ok=True)
+        print(f"Writing TSVs to: {output_dir}")
+
+        columns = ['File', 'Cohort', 'N_Keypoints', 'Keypoint_Config', 'File_Length', 'Sampling_Rate_Hz', 'Missing_Data']
+        all_cohorts_summary = []
+
+        for cohort_name, config in cohorts_dict.items():
+            # Unpack config: allow 2 or 3 elements (list, type, [rate])
+            file_list = config[0]
+            file_type = config[1]
+            sampling_rate = config[2] if len(config) > 2 else None
+            
+            cohort_rows = []
+            n_missing, n_errors = 0, 0
+
+            for filepath in tqdm(file_list, desc=f"Processing {cohort_name}"):
+                if not os.path.exists(filepath):
+                    n_missing += 1
+                    continue
+
+                try:
+                    extracted = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
+                    
+                    # Handle both single-animal (tuple) and multi-animal (dict) returns
+                    if isinstance(extracted[0], dict):
+                        data_dict, kp_dict = extracted
+                    else:
+                        # Wrap single animal in a dict with an empty string key to share the logic
+                        data_dict = {'': extracted[0]}
+                        kp_dict = {'': extracted[1]}
+
+                    # Loop through each animal found in the file
+                    for animal_id, data in data_dict.items():
+                        keypoints = kp_dict[animal_id]
+                        
+                        base_filename = os.path.basename(filepath)
+                        
+                        # If the file is generic, prepend the parent folder name to make it unique
+                        if base_filename == "markerDataset.csv":
+                            parent_folder = os.path.basename(os.path.dirname(filepath))
+                            base_filename = f"{parent_folder}_{base_filename}"
+                        
+                        # Append the animal ID to the filename if it exists (e.g., PAIRS)
+                        filename = f"{base_filename}_{animal_id}" if animal_id else base_filename
+                        
+                        n_keypoints = len(keypoints)
+                        kp_config = ", ".join(keypoints)
+                        file_length = data.shape[0]
+
+                        total_values = data.size
+                        missing_values = np.isnan(data).sum()
+                        missing_pct = (missing_values / total_values) * 100 if total_values > 0 else 0
+                        missing_str = f"{missing_pct:.2f}%"
+
+                        cohort_rows.append({
+                            'File': filename,
+                            'Cohort': cohort_name,
+                            'N_Keypoints': n_keypoints,
+                            'Keypoint_Config': kp_config,
+                            'File_Length': file_length,
+                            'Sampling_Rate_Hz': sampling_rate,
+                            'Missing_Data': missing_str
+                        })
+
+                except Exception as e:
+                    n_errors += 1
+                    logging.error(f"Failed to process {filepath} in {cohort_name}: {str(e)}")
+
+            print(f"[{cohort_name}] found={len(cohort_rows)} missing={n_missing} errors={n_errors} (of {len(file_list)})")
+
+            if cohort_rows:
+                df = pd.DataFrame(cohort_rows, columns=columns)
+                out_path = os.path.join(output_dir, f"{cohort_name}_metadata.tsv")
+                df.to_csv(out_path, sep='\t', index=False)
+                print(f"  -> saved {out_path}")
+                all_cohorts_summary.append(df)
+            else:
+                print(f"  -> SKIPPED, no valid files for {cohort_name}")
+
+        if all_cohorts_summary:
+            return pd.concat(all_cohorts_summary, ignore_index=True)
+        return pd.DataFrame(columns=columns)
+
+    return (export_cohort_metadata_to_tsv,)
+
+@app.cell
+def _(np, os, pd):
+    def aggregate_cohort_configs(combined_metadata_df, output_path=None):
         """
-        Plots training/evaluation curves from DISK training_losses.txt files.
-
-        Parameters:
-        -----------
-        folders : list of str
-            List of directory paths containing the training_losses.txt files.
-        metric : str
-            The metric to plot. Options: 'train_loss', 'train_rmse', 'eval_loss', 'eval_rmse', 'lr'.
-        print_every : int
-            The interval at which metrics were logged (usually 5 in DISK configs).
-        save_path : str, optional
-            If provided, saves the figure to this path.
+        Aggregates cohort metadata into two tables:
+        1. An aggregation table showing the % distribution of configs across cohorts.
+        2. A mapping table detailing the exact keypoints for each Config ID.
         """
+        if combined_metadata_df.empty:
+            print("DataFrame is empty, cannot aggregate.")
+            return pd.DataFrame(), pd.DataFrame()
+            
+        total_all_files = len(combined_metadata_df)
+        
+        # 1. Identify unique configs and create the mapping table
+        unique_configs = sorted(combined_metadata_df['Keypoint_Config'].unique())
+        config_col_map = {}
+        mapping_rows = []
+        
+        for i, config in enumerate(unique_configs):
+            n_kps = len([k for k in config.split(',') if k.strip()])
+            col_name = f"Config {i:02d} ({n_kps} KPs)"
+            config_col_map[config] = col_name
+            
+            mapping_rows.append({
+                'Config Name': col_name,
+                'N_Keypoints': n_kps,
+                'Keypoints Partition': config
+            })
+            
+        mapping_df = pd.DataFrame(mapping_rows)
+        
+        # 2. Count files per configuration per cohort
+        config_counts = combined_metadata_df.groupby(['Cohort', 'Keypoint_Config']).size().unstack(fill_value=0)
+        
+        # 3. Calculate total files per cohort
+        cohort_totals = combined_metadata_df.groupby('Cohort').size()
+        
+        # Calculate average file length per cohort
+        cohort_avg_length = combined_metadata_df.groupby('Cohort')['File_Length'].mean()
+        
+        # 4. Convert raw counts to percentages
+        config_pcts = config_counts.div(cohort_totals, axis=0) * 100
+        
+        # 5. Rename columns with clean headers
+        config_pcts = config_pcts.rename(columns=config_col_map)
+        
+        # 6. Add summary columns
+        config_pcts['# of files'] = cohort_totals
+        config_pcts['% of files'] = (cohort_totals / total_all_files) * 100
+        config_pcts['Avg File Length'] = cohort_avg_length
+        
+        # 7. Reset index
+        agg_df = config_pcts.reset_index()
+        
+        # 8. Reorder and round numerical columns
+        config_cols = [c for c in agg_df.columns if c.startswith('Config')]
+        final_cols = ['Cohort'] + config_cols + ['# of files', '% of files', 'Avg File Length']
+        agg_df = agg_df[final_cols]
+        
+        cols_to_round = config_cols + ['% of files', 'Avg File Length']
+        agg_df[cols_to_round] = agg_df[cols_to_round].round(2)
+        
+        # 9. Save to files
+        if output_path:
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+            
+            # Save main aggregated table
+            agg_df.to_csv(output_path, sep='\t', index=False)
+            print(f"Aggregated cohort table saved to: {output_path}")
+            
+            # Deduce mapping path and save mapping table
+            base, ext = os.path.splitext(output_path)
+            mapping_path = f"{base}_mapping{ext}"
+            mapping_df.to_csv(mapping_path, sep='\t', index=False)
+            print(f"Configuration mapping table saved to: {mapping_path}")
+            
+        return agg_df, mapping_df
 
-        if metric not in METRICS_COL_MAPPING:
-            raise ValueError(f"[ERROR] Metric must be one of {list(METRICS_COL_MAPPING.keys())}")
-
-        col_idx = METRICS_COL_MAPPING[metric]
-
-        # Initialize the plot
-        plt.figure(figsize=(12, 7))
-
-        # Color map for nice distinct colors (optional, matplotlib defaults are usually fine)
-        colors = plt.cm.tab10(np.linspace(0, 1, len(folders)))
-
-        for i, folder_path in enumerate(folders):
-            file_path = os.path.join(folder_path, 'training_losses.txt')
-
-            if not os.path.exists(file_path):
-                print(f"[WARNING] File not found: {file_path}")
-                continue
-
-            # Extract a clean label from the folder name (e.g., '1 missing', 'all missing')
-            folder_name = os.path.basename(folder_path.rstrip('/'))
-            match = re.search(r'60Hz_(.*?)_1500_epochs', folder_name)
-            label = match.group(1).replace('_', ' ').title() if match else folder_name
-
-            try:
-                # Load the data
-                data = np.loadtxt(file_path)
-
-                # Extract the specific column
-                y_values = data[:, col_idx]
-
-                # Reconstruct the true epochs for the X-axis (e.g., row 10 is epoch 50)
-                x_values = np.arange(len(y_values)) * print_every
-
-                # Plot the line
-                plt.plot(x_values, y_values, label=label, color=colors[i], linewidth=2)
-
-            except Exception as e:
-                print(f"[ERROR] Failed to process {file_path}: {e}")
-
-        # Formatting the plot
-        metric_title = metric.replace('_', ' ').upper()
-        plt.title(f"Comparison of {metric_title} Across Missing Keypoint Conditions", fontsize=16, pad=15)
-        plt.xlabel("Epochs", fontsize=14)
-        plt.ylabel(metric_title, fontsize=14)
-
-        # Add a grid for easier reading
-        plt.grid(True, linestyle='--', alpha=0.7)
-
-        # Add legend
-        plt.legend(title="Condition", fontsize=12, title_fontsize=13)
-        plt.tight_layout()
-
-        # Save or Show
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"[INFO] Plot saved successfully to {save_path}")
-        else:
-            plt.show()
-
-    # ==========================================
-    # HOW TO USE IT:
-    # ==========================================
-    if __name__ == "__main__":
-
-        # Your list of folders
-        base_dir = "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/"
-        # base_dir = "/home/hippolyte/projects/my_DISK/results/models/transformer/train/"
-        # model_folders = [
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1_missing_1500_epochs"),
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_2_missing_1500_epochs"),
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_3_missing_1500_epochs"),
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_6_missing_1500_epochs"),
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_8_missing_1500_epochs"),
-        #     os.path.join(base_dir, "hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_all_missing_1500_epochs")
-        # ]
-
-        # model_folders = [
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1_missing_1500_epochs"),
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_2_missing_1500_epochs"),
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_3_missing_1500_epochs"),
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_6_missing_1500_epochs"),
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_8_missing_1500_epochs"),
-        #     os.path.join(base_dir, "transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_all_missing_1500_epochs")
-        # ]
-
-        # model_folders = [
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_2_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_3_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_6_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_8_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_all_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1500_epochs",
-        # ]
-
-        # model_folders = [
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_2_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_3_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_6_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_8_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_all_missing_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1500_epochs"
-        # ]
-
-        # model_folders = [
-        # "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1500_epochs",
-        # "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1500_epochs"
-        # ]
-
-        model_folders = [
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_0_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_1_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_2_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_3_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_4_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_6_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_W0>W1_stage_5_1500_epochs",
-        "/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_inter_INH_FL2_60_stride30_300Hz_to_60Hz_1500_epochs"
-        ]
-
-        # 1. Plot Eval RMSE (default) and save it to a PNG
-        plot_disk_metrics(
-            folders=model_folders, 
-            metric='eval_rmse', 
-            print_every=5, 
-            save_path="eval_rmse_comparison.png"
-        )
-
-        # 2. Plot Train RMSE
-        plot_disk_metrics(
-            folders=model_folders,
-            metric='train_rmse',
-            print_every=5,
-            save_path="train_rmse_comparison.png"
-        )
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    # Hierarchical DISK Parameter Analysis
-    """)
-    return
-
+    return (aggregate_cohort_configs,)
 
 @app.cell
 def _(
-    Path,
-    compare_hierarchical_disk_configs,
-    count_hierarchical_disk_parameters,
+    CP1A_clb, CP1B_clb, INH1A_clb, INH2B_clb, MoS1aD_clb,
+    CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
+    MoS1aD_TRM1, MoS1aD_TRM10, MoS1aD_TRM15, MoS1aD_TRM20,
+    MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
+    PAIRS, export_cohort_metadata_to_tsv, aggregate_cohort_configs, rat7M, rodent3D
 ):
-    # Example usage of hierarchical_disk parameter counting
+    # Map all the cohorts to the correct 'file_type' string parameter
+    cohorts_configuration = {
+        # Climbing
+        'CP1A_clb': (CP1A_clb, 'mat_qualisys'),
+        'CP1B_clb': (CP1B_clb, 'mat_qualisys'),
+        'INH1A_clb': (INH1A_clb, 'mat_qualisys'),
+        'INH2B_clb': (INH2B_clb, 'mat_qualisys'),
+        'MoS1aD_clb': (MoS1aD_clb, 'mat_qualisys'),
+        # Open Field
+        'CP1A_fl2': (CP1A_fl2, 'mat_qualisys'),
+        'CP1B_fl2': (CP1B_fl2, 'mat_qualisys'),
+        'INH1A_fl2': (INH1A_fl2, 'mat_qualisys'),
+        'INH2B_fl2': (INH2B_fl2, 'mat_qualisys'),
+        'MoS1aD_fl2': (MoS1aD_fl2, 'mat_qualisys'),
+        # TRM
+        'MoS1aD_TRM1': (MoS1aD_TRM1, 'mat_qualisys'),
+        'MoS1aD_TRM2_5': (MoS1aD_TRM2_5, 'mat_qualisys'),
+        'MoS1aD_TRM5': (MoS1aD_TRM5, 'mat_qualisys'),
+        'MoS1aD_TRM10': (MoS1aD_TRM10, 'mat_qualisys'),
+        'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys'),
+        'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys'),
+        'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys'),
+        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys'),  
+    }
 
-    # Path to config files
-    config_dir = Path('/home/hippolyte/projects/my_DISK/DISK/conf/network/hierarchical_disk')
-
-    # Analyze a single config
-    if __name__ == "__main__":
-        print("\n" + "="*80)
-        print("SINGLE CONFIG ANALYSIS")
-        print("="*80)
-
-        # Example: Analyze hierarchical_disk_1.yaml
-        single_config = config_dir / 'hierarchical_disk_1.yaml'
-        if single_config.exists():
-            result = count_hierarchical_disk_parameters(single_config)
-
-        print("\n" + "="*80)
-        print("COMPARING ALL CONFIGS")
-        print("="*80)
-
-        # Compare all configs (_1 through _6)
-        config_files = [config_dir / f'hierarchical_disk_{i}.yaml' for i in range(1, 7)]
-        existing_configs = [f for f in config_files if f.exists()]
-
-        if existing_configs:
-            comparison_df = compare_hierarchical_disk_configs(existing_configs)
-
-            # You can save the comparison to a TSV file
-            if comparison_df is not None:
-                output_path = Path('/home/hippolyte/projects/my_DISK/results/big_picture/hierarchical_disk_param_comparison.tsv')
-                comparison_df.to_csv(output_path, sep='\t', index=False)
-                print(f"\n✓ Saved comparison to: {output_path}")
-    return
-
-
-@app.cell
-def _(OmegaConf, hydra, logging, os):
-    import importlib
-    import DISK.utils.transforms
-    import DISK.utils.missing_diag
-
-    importlib.reload(DISK.utils.transforms)   # Reload the dependency first
-    importlib.reload(DISK.utils.missing_diag) # Then reload the main tool
-    from DISK.utils.missing_diag import create_missingness_diagnostics
-
-    # 1. Define exact paths matching your hard drive structure
-    project_root = '/home/hippolyte/projects/my_DISK'
-    code_root = os.path.join(project_root, 'DISK')
-    conf_dir = os.path.join(code_root, 'conf')
-
-    try:
-        # Clear GlobalHydra in case you re-run this notebook cell multiple times
-        from hydra.core.global_hydra import GlobalHydra
-        GlobalHydra.instance().clear()
-
-        # 2. Use Hydra's Compose API
-        with hydra.initialize_config_dir(version_base="1.1", config_dir=conf_dir):
-            cfg = hydra.compose(config_name="conf_missing")
-
-        dataset_name = cfg.dataset.name
-        dataset_path = os.path.join(project_root, 'datasets', dataset_name)
-
-        # 3. Construct the exact train directory defined in your yaml
-        network_type = cfg.network.type
-        epochs = cfg.training.epochs
-        train_dir_name = f"{network_type}_{dataset_name}_{epochs}_epochs"
-
-        # CRITICAL FIX: Use project_root instead of code_root here!
-        output_dir = os.path.join(project_root, 'results', 'models', network_type, 'train', train_dir_name)
-
-        # Make sure the directory exists
-        os.makedirs(output_dir, exist_ok=True)
-
-        logging.info("=====================================================")
-        logging.info(f"  Running Marimo Missingness Diagnostics")
-        logging.info(f"  Dataset Path: {dataset_path}")
-        logging.info(f"  Target Train Dir: {output_dir}")
-        logging.info("=====================================================")
-
-        # 4. Convert config and run
-        config_dict = OmegaConf.to_container(cfg, resolve=True)
-
-        create_missingness_diagnostics(
-            output_dir=output_dir,
-            config=config_dict,
-            dataset_path=dataset_path
-        )
-        logging.info("✅ Diagnostics completed successfully.")
-
-    except Exception as e:
-        logging.error(f"❌ Diagnostics failed: {e}")
-        import traceback
-        traceback.print_exc()
-    return
-
-
-@app.cell
-def _(generate_ranked_comparison):
-    # List your 1500 epoch runs and baseline runs here
-    test_folders = [
-        '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/test/test_hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_6_missing_1500_epochs',
-        '/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/test/test_hierarchical_disk_inter_INH_FL2_60_stride30_300Hz_to_60Hz_8_missing_1500_epochs',
-    ]
-
-    ranked_df = generate_ranked_comparison(test_folders, project_root='/home/hippolyte/projects/my_DISK')
-    ranked_df
-    return
-
+    # 1. Generate the raw TSV files
+    combined_metadata_df = export_cohort_metadata_to_tsv(
+        cohorts_dict=cohorts_configuration, 
+        output_dir='./results/big_picture/cohort_metadata_tsvs'
+    )
+    
+    # 2. Generate the aggregated Big Picture TSV AND the Mapping TSV
+    aggregated_df, mapping_df = aggregate_cohort_configs(
+        combined_metadata_df=combined_metadata_df,
+        output_path='./results/big_picture/bogna_aggregated_cohorts_summary.tsv'
+    )
+    
+    # Return all three to Marimo so they can be viewed in the app
+    return combined_metadata_df, aggregated_df, mapping_df
 
 if __name__ == "__main__":
     app.run()

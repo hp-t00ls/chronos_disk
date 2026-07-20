@@ -67,7 +67,8 @@ def my_app(_cfg: DictConfig) -> None:
 
     """ DATA """
     # ── Determine single vs multi-skeleton training ──────────────────────────
-    is_multi_skeleton = 'chronos_disk' in net_type and hasattr(_cfg.dataset, 'names') and _cfg.dataset.names is not None
+    use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
+    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and hasattr(_cfg.dataset, 'names') and _cfg.dataset.names is not None
     dataset_names = _cfg.dataset.names if is_multi_skeleton else [_cfg.dataset.name]
     primary_dataset_name = dataset_names[0]
     train_datasets, val_datasets = [], []
@@ -117,24 +118,32 @@ def my_app(_cfg: DictConfig) -> None:
                                 num_workers=_cfg.training.n_cpus)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
-    if _cfg.training.get('do_sanity_check', True):
+    if _cfg.training.get('do_sanity_check', True) and not _cfg.network.get('use_group_attn', False):
         logging.info("\n" + "="*70)
         logging.info("DATA SANITY CHECK: Missingness Analysis")
         logging.info("="*70)
-    
+
         missing_per_kp = np.zeros(dataset_constants.N_KEYPOINTS)
         n_distinct_missing_per_sample = []
         total_samples = 0
-    
-        for data_dict in train_loader:
-            mask_holes = data_dict['mask_holes'].numpy()  # shape: (batch, time, keypoints)
-            missing_per_kp += np.sum(mask_holes, axis=(0, 1))  # sum over batch and time
-            
-            # Count distinct keypoints missing per sample (not total missing values)
+
+        # bound the sanity check to a fixed number of batches instead of a raw full pass
+        sanity_check_batches = _cfg.training.get('sanity_check_batches', 50)
+        try:
+            sanity_iterator = itertools.islice(train_loader, sanity_check_batches)
+        except TypeError:
+            sanity_iterator = train_loader  # plain DataLoader case, already finite
+
+        all_mask_holes = []
+        for data_dict in sanity_iterator:
+            mask_holes = data_dict['mask_holes'].numpy()
+            all_mask_holes.append(data_dict['mask_holes'])
+            missing_per_kp += np.sum(mask_holes, axis=(0, 1))
+
             for i in range(mask_holes.shape[0]):
-                n_distinct = np.sum(np.any(mask_holes[i], axis=0))  # how many keypoints have at least one missing
+                n_distinct = np.sum(np.any(mask_holes[i], axis=0))
                 n_distinct_missing_per_sample.append(n_distinct)
-            
+
             total_samples += mask_holes.shape[0]
     
         total_timepoints = total_samples * dataset_constants.SEQ_LENGTH
@@ -231,7 +240,7 @@ def my_app(_cfg: DictConfig) -> None:
         }
     elif 'chronos_disk' in net_type:
         time_params  = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
-        space_params = sum(p.numel() for block in model.blocks for p in block.group_attn.parameters())
+        space_params = sum(p.numel() for block in model.blocks if hasattr(block, 'group_attn') for p in block.group_attn.parameters())
         ffn_params   = sum(p.numel() for block in model.blocks for p in block.ffn.parameters())
         embed_params = sum(p.numel() for p in model.in_proj.parameters())
         if hasattr(model, 'time_emb'):
@@ -412,7 +421,6 @@ def my_app(_cfg: DictConfig) -> None:
             # IterableDataset has no len() -> Calculate based on total samples and slice it
             steps_per_epoch = len(train_loader.flat_index) // _cfg.training.batch_size
             if steps_per_epoch == 0: steps_per_epoch = 100 # safety fallback
-            import itertools
             batch_iterator = itertools.islice(train_loader, steps_per_epoch)
 
         for step, data_dict in enumerate(batch_iterator):

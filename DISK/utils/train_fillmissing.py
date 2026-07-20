@@ -13,7 +13,6 @@ from DISK.models.transformer import TransformerModel
 from DISK.models.transformer import PKEncoder, HierarchicalDISK, PKEncoderStandalone
 from DISK.models.transformer import AlternSTTransformer
 
-
 def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
     rmse = torch.sum(torch.sum(((de_out - data) ** 2) * mask_holes_tensor, dim=3)[:, 1:, :], dim=(1, 2))
     rmse = torch.sqrt(torch.masked_select(rmse, n_missing_per_sample > 0) / \
@@ -132,9 +131,14 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
 
     return loss, loss_original, loss_per_kp
 
-def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg):
+def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None):
     loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
     mask_loss = mask_holes_tensor[:, 1:, :] if cfg.training.loss.get('mask') else torch.ones_like(mask_holes_tensor[:, 1:, :])
+
+    if attention_mask is not None:
+        # attention_mask is (BK, T). We align it with the T-1 loss shape
+        valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
+        mask_loss = mask_loss * valid_frames
 
     n_groups = group_ids.max().item() + 1
     per_group_losses = []
@@ -235,16 +239,18 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
     
     elif cfg.network.type == 'chronos_disk':
         group_ids = kwargs.get('group_ids', None)
+        attention_mask = kwargs.get('attention_mask', None)   # NEW: (N_tokens, T) validity, optional
 
         if group_ids is None:
             raise ValueError("chronos_disk requires group_ids for tokenized training.")
 
-        # prevent double pass into model
         model_kwargs = dict(kwargs)
         model_kwargs.pop('group_ids', None)
+        model_kwargs.pop('attention_mask', None)
 
-        de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids, **model_kwargs)
-
+        de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids,
+                    attention_mask=attention_mask, **model_kwargs)
+        
     # we need to handle the hierarchical disk and standalone pk_encoder cases 
     # because the output shape is different (they don't have the mask channel)
     elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
@@ -465,9 +471,12 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
         data_with_holes = data_dict['X'].to(device)
         data_full = data_dict['x_supp'].to(device)
         mask_holes = data_dict['mask_holes'].to(device)
+        
         extra_kwargs = {}
         if 'group_ids' in data_dict:
             extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
+        if 'attention_mask' in data_dict:
+            extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
         max_len = (data_full.shape[0])
         data_full = data_full[:max_len]
         data_with_holes = data_with_holes[:max_len]

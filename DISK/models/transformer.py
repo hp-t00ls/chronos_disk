@@ -311,12 +311,20 @@ class AlternSTBlock(nn.Module):
         norm_first: bool,
         dropout: float = 0.0,
         layer_norm_eps: float = 1e-6,
-        use_rope: bool = False, 
+        use_rope: bool = False,
         rope_theta: float = 10000,
+        use_group_attn: bool = True,          
         device: str = "cpu",
     ):
         super().__init__()
         self.norm_first = norm_first
+
+        self.group_attn = GroupSelfAttention(
+            d_model=d_model,
+            num_heads=num_heads,
+            dropout=dropout,
+            layer_norm_eps=layer_norm_eps,
+        ).to(device)
 
         self.time_attn = TimeSelfAttention(
             d_model=d_model,
@@ -326,13 +334,7 @@ class AlternSTBlock(nn.Module):
             use_rope=use_rope,
             rope_theta=rope_theta,
         ).to(device)
-
-        self.group_attn = GroupSelfAttention(
-            d_model=d_model,
-            num_heads=num_heads,
-            dropout=dropout,
-            layer_norm_eps=layer_norm_eps,
-        ).to(device)
+             
 
         self.ffn = ChronosFeedForward(
             d_model=d_model,
@@ -341,27 +343,19 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-    def forward(self, x: torch.Tensor, T: int, group_ids: torch.Tensor):
-        # x shape: (BK, T, D): each keypoint is already its own row
+    def forward(self, x, T, group_ids, time_attention_mask=None, group_time_mask=None):
         BK, T_, D = x.shape
 
-        # 1. TIME ATTENTION — unchanged, already operates per-row
+        # 1. TIME ATTENTION — now masked
         position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(BK, T)
-        x = self.time_attn(x, attention_mask=None, position_ids=position_ids)
-        # x: (BK, T, D)
+        x = self.time_attn(x, attention_mask=time_attention_mask, position_ids=position_ids)
 
-        # 2. GROUP (SPATIAL) ATTENTION
-        # group_mask[i, j] = True if keypoint i and j belong to the same skeleton
-        group_mask = (group_ids[:, None] == group_ids[None, :])  # (BK, BK)
-        attn_mask = torch.zeros(BK, BK, device=x.device, dtype=x.dtype)
-        attn_mask = attn_mask.masked_fill(~group_mask, float('-inf'))  # (BK, BK)
+        # 2. GROUP (SPATIAL) ATTENTION — now gated by group AND time-validity
+        x = x.transpose(0, 1)                       # (T, BK, D)
+        x = self.group_attn(x, attention_mask=group_time_mask)
+        x = x.transpose(0, 1)
 
-        # transpose so attention operates over the BK (keypoints) dimension at each timestep
-        x = x.transpose(0, 1)                                    # (T, BK, D)
-        x = self.group_attn(x, attention_mask=attn_mask)         # (T, BK, D)
-        x = x.transpose(0, 1)                                    # (BK, T, D)
-
-        # 3. FEED FORWARD — unchanged
+        # 3. FEED FORWARD
         x = self.ffn(x)
         return x
 
@@ -396,6 +390,8 @@ class AlternSTTransformer(nn.Module):
             self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
             self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
+        self.use_group_attn = getattr(cfg.network, "use_group_attn", True)   
+
         self.blocks = nn.ModuleList([
             AlternSTBlock(
                 d_model=self.d_model,
@@ -407,6 +403,7 @@ class AlternSTTransformer(nn.Module):
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
                 use_rope=getattr(cfg.network, "use_rope", False),
                 rope_theta=getattr(cfg.network, "rope_theta", 10000),
+                use_group_attn=self.use_group_attn,   # NEW
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
@@ -420,29 +417,57 @@ class AlternSTTransformer(nn.Module):
 
         self.out_proj = nn.Linear(self.d_model, output_size).to(device)
         self._init_weights()
+
     
     def _init_weights(self) -> None:
         for p in self.parameters():
             if p.dim() > 1:
                 xavier_uniform_(p)
 
-    def forward(self, x_tokens: torch.Tensor, missing_mask_tokens: torch.Tensor, group_ids: torch.Tensor, **kwargs):
+    @staticmethod
+    def _expand_and_invert_time_attention_mask(attention_mask: torch.Tensor, floating_type: torch.dtype) -> torch.Tensor:
+        # attention_mask: (N_tokens, T) binary, 1 = real frame, 0 = padding
+        assert attention_mask.ndim == 2, "attention_mask must have shape (N_tokens, T)"
+        attention_mask = attention_mask[:, None, None, :]          # (N_tokens, 1, 1, T)
+        attention_mask = attention_mask.to(dtype=floating_type)
+        attention_mask = (1.0 - attention_mask) * torch.finfo(floating_type).min
+        return attention_mask
+
+    @staticmethod
+    def _construct_and_invert_group_time_mask(group_ids: torch.Tensor, attention_mask: torch.Tensor, floating_type: torch.dtype) -> torch.Tensor:
+        # group_ids: (N_tokens,) ; attention_mask: (N_tokens, T) binary
+        group_mask = group_ids[:, None] == group_ids[None, :]                 # (N_tokens, N_tokens)
+        group_time_mask = torch.einsum("qb, bt -> qbt", group_mask.to(attention_mask.dtype), attention_mask)
+        group_time_mask = rearrange(group_time_mask, "q b t -> t 1 q b")      # (T, 1, N_tokens, N_tokens)
+        group_time_mask = (1.0 - group_time_mask) * torch.finfo(floating_type).min
+        return group_time_mask
+
+    def forward(self, x_tokens: torch.Tensor, missing_mask_tokens: torch.Tensor, group_ids: torch.Tensor,
+                attention_mask: torch.Tensor = None, **kwargs):
         # x_tokens: (N_tokens, T, C)
         N_tokens, T, C = x_tokens.shape
 
         h = torch.nan_to_num(x_tokens, nan=0.0)
-        h = self.in_proj(h)  # (N_tokens, T, d_model)
+        h = self.in_proj(h)
 
         if not self.use_rope:
-            assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
-            t_emb = self.time_emb(self.time_pos[:T]).unsqueeze(0)  # (1, T, d_model)
+            t_emb = self.time_emb(self.time_emb[:T]).unsqueeze(0)
             h = h + t_emb
 
+        if attention_mask is None:
+            attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=h.dtype)
+
+        extended_time_mask = self._expand_and_invert_time_attention_mask(attention_mask, h.dtype)
+        effective_group_ids = group_ids if self.use_group_attn else torch.zeros_like(group_ids)
+        group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
+
         for block in self.blocks:
-            h = block(h, T=T, group_ids=group_ids)  # (N_tokens, T, d_model)
+            h = block(h, T=T, group_ids=effective_group_ids,
+                      time_attention_mask=extended_time_mask,
+                      group_time_mask=group_time_mask)
 
         if self.norm_first:
             h = self.final_norm(h)
 
-        out_tokens = self.out_proj(h)  # (N_tokens, T, output_size)
+        out_tokens = self.out_proj(h)
         return out_tokens
