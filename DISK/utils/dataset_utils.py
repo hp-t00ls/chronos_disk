@@ -11,115 +11,95 @@ from tqdm import tqdm
 import re
 import pandas as pd
 from pathlib import Path
+import h5py
 
 from DISK.utils.coordinates_utils import f2m, create_skeleton_plot, create_seq_plot
 from DISK.utils.transforms import transform_x
 from DISK.utils.utils import find_holes
 from DISK.models.graph import Graph
 
-def create_dataset_summary(dataset_path):
+def create_dataset_summary(dataset_path, file_format='npz'):
     """
     Generate and save a summary TSV file for a dataset.
     
     Args:
-        dataset_path: Path to directory containing NPZ files
+        dataset_path: Path to directory containing the files
+        file_format: Format of the dataset files ('npz' or 'h5')
     """
     dataset_path = Path(dataset_path)
     dataset_name = dataset_path.name
     data_list = []
-    filename_pattern = re.compile(r"^(.*)_dataset_(.*)\.npz$")
     
     if not dataset_path.exists():
         print(f"Dataset path does not exist: {dataset_path}")
         return
-    
-    # Load all NPZ files
-    for file_path in dataset_path.glob("*.npz"):
-        match = filename_pattern.match(file_path.name)
-        if not match:
-            continue
 
-        split_name = match.group(1)
-        variant = match.group(2)
+    if file_format == 'npz':
+        filename_pattern = re.compile(r"^(.*)_dataset_(.*)\.npz$")
+        for file_path in dataset_path.glob("*.npz"):
+            match = filename_pattern.match(file_path.name)
+            if not match: continue
+            
+            split_name, variant = match.groups()
+            try:
+                data = np.load(file_path)
+                X = data['X']
+                
+                mean_length = f"{data['lengths'].mean():.2f}" if 'lengths' in data else f"{X.shape[1]:.2f}"
+                missing_mask = np.any(np.isnan(X), axis=2) 
+                missing_prop = np.sum(missing_mask) / (X.shape[0] * X.shape[1]) if X.shape[0] > 0 else 0.0
 
-        try:
-            data = np.load(file_path)
-            X = data['X']
+                data_list.append({
+                    'Split': split_name, 'Variant': variant, 'Config': 'N/A',
+                    'Num_Samples': X.shape[0], 'Seq_Length': X.shape[1] if X.ndim > 1 else 0,
+                    'Num_Features': X.shape[2] if X.ndim > 2 else 0,
+                    'Mean_Length': mean_length, 'Missing_Proportion': missing_prop
+                })
+            except Exception as e:
+                print(f"Error reading {file_path.name}: {e}")
 
-            # Extract Lengths
-            if 'lengths' in data:
-                lengths = data['lengths']
-                mean_length = f"{lengths.mean():.2f}"
-            else:
-                mean_length = f"{X.shape[1]:.2f}" if X.ndim > 1 else "0.00"
-
-            data_list.append({
-                'Split': split_name,
-                'Variant': variant,
-                'Num_Samples': X.shape[0],
-                'Seq_Length': X.shape[1] if X.ndim > 1 else 0,
-                'Num_Features': X.shape[2] if X.ndim > 2 else 0,
-                'Mean_Length': mean_length,
-            })
-        except Exception as e:
-            print(f"Error reading {file_path.name}: {e}")
+    elif file_format == 'h5':
+        for h5_path in dataset_path.glob('dataset_w-*-nans.h5'):
+            variant = h5_path.stem.replace('dataset_', '')
+            try:
+                with h5py.File(h5_path, 'r') as h5f:
+                    # Added fulllength splits to the tuple loop
+                    for split in ('train', 'val', 'test', 'fulllength_train', 'fulllength_val', 'fulllength_test'):
+                        if split not in h5f: continue
+                        for config_name in h5f[split].keys():
+                            grp = h5f[split][config_name]
+                            if 'X' not in grp: continue
+                            
+                            X = grp['X'] # Shape: (N, K, T, C)
+                            N, K, T, C = X.shape
+                            mean_len = f"{grp['lengths'][:].mean():.2f}" if 'lengths' in grp else f"{T:.2f}"
+                            
+                            # Compute missing proportion
+                            if variant == 'w-0-nans':
+                                missing_prop = 0.0
+                            else:
+                                x_coords = X[..., 0]
+                                missing_prop = np.sum(np.isnan(x_coords)) / (N * K * T) if N > 0 else 0.0
+                                
+                            data_list.append({
+                                'Split': split, 'Variant': variant, 'Config': config_name,
+                                'Num_Samples': N, 'Seq_Length': T, 'Num_Features': C,
+                                'Mean_Length': mean_len, 'Missing_Proportion': missing_prop
+                            })
+            except Exception as e:
+                print(f"Error reading {h5_path.name}: {e}")
 
     # Process dataframe
     df = pd.DataFrame(data_list)
-
     if df.empty:
         print(f"No data found for dataset: {dataset_name}")
         return
 
-    # Calculate Missing Proportion: proportion of timepoints where at least one keypoint is missing
-    def get_missing_proportion(row):
-        split = row['Split']
-        variant = row['Variant']
-        
-        # Only compute for corrupted variants (those with missing data)
-        if variant == 'w-0-nans':
-            return 0.0  # No missing data
-        
-        # Find corresponding file path
-        file_path = None
-        for fp in dataset_path.glob("*.npz"):
-            match = filename_pattern.match(fp.name)
-            if match and match.group(1) == split and match.group(2) == variant:
-                file_path = fp
-                break
-        
-        if file_path is None:
-            return None
-        
-        try:
-            data = np.load(file_path)
-            X = data['X']  # shape: (n_samples, seq_length, n_features)
-            
-            # 1. Check if ANY feature is missing for a specific sample at a specific timepoint
-            # This yields a boolean array of shape (n_samples, seq_length)
-            missing_mask = np.any(np.isnan(X), axis=2) 
-            
-            # 2. Sum all the True values to get the total number of missing timepoints overall
-            n_timepoints_with_missing = np.sum(missing_mask)
-            
-            # 3. Total timepoints is samples * seq_length
-            total_timepoints = X.shape[0] * X.shape[1]
-            
-            if total_timepoints > 0:
-                return n_timepoints_with_missing / total_timepoints
-            else:
-                return 0.0
-        except Exception as e:
-            print(f"Error computing missing proportion for {file_path.name}: {e}")
-            return None
-
-    df['Missing_Proportion'] = df.apply(get_missing_proportion, axis=1)
-    df.sort_values(by=['Split', 'Variant'], inplace=True)
-
-    cols_to_use = ['Split', 'Variant', 'Num_Samples', 'Mean_Length', 'Missing_Proportion']
+    df.sort_values(by=['Split', 'Variant', 'Config'], inplace=True)
+    cols_to_use = ['Split', 'Variant', 'Config', 'Num_Samples', 'Mean_Length', 'Missing_Proportion']
 
     # Print summary
-    print(f"Dataset: {dataset_name}")
+    print(f"\nDataset: {dataset_name}")
     print("=" * len(f"Dataset: {dataset_name}"))
     print(df[cols_to_use].to_string(index=False))
     print()
@@ -132,110 +112,224 @@ def create_dataset_summary(dataset_path):
 
     print(f"Created: {output_path}")
 
+def _warn_skipped_configs(suffix, split_name, skipped_configs):
+    if not skipped_configs:
+        return
+    names = ', '.join(f'{c} ({reason})' for c, reason in skipped_configs)
+    logging.warning(
+        f"[load_datasets] suffix='{suffix}' split='{split_name}': "
+        f"the following configs contributed ZERO samples and are silently excluded "
+        f"from this dataset: {names}"
+    )
 
-def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised', root_path='', **kwargs):
+def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised', root_path='', file_format=None, **kwargs):
     """
-    Folder structure: all pt files in the same subfolder in datasets
-
-    X: (batch size, time, channels)
-    y: (batch_size) with integer class
-    lens: (batch_size) gives the input sequence length, the rest is filled with 0
-
-    3 datasets: train, validation and test
-
-    :param dataset_name: subfolder name
-    :return: 3 torch datasets (train_dataset, val_dataset, test_dataset)
+    Supports both legacy .npz files and new hierarchical .h5 files.
+    :param file_format: 'h5', 'npz', or None (auto-detects based on file existence)
     """
-
     data_path = os.path.join(root_path, 'datasets', dataset_name)
-    if dataset_type == 'supervised':
-        train_dataset = SupervisedDataset(os.path.join(data_path, f'train_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        test_dataset = SupervisedDataset(os.path.join(data_path, f'test_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        val_dataset = SupervisedDataset(os.path.join(data_path, f'val_dataset{suffix}.npz'),  dataset_constants, **kwargs)
-    elif dataset_type == 'full_length':
-        train_dataset = FullLengthDataset(os.path.join(data_path, f'train_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        test_dataset = FullLengthDataset(os.path.join(data_path, f'test_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        val_dataset = FullLengthDataset(os.path.join(data_path, f'val_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
-    elif dataset_type == 'impute':
-        train_dataset = ImputeDataset(os.path.join(data_path, f'train_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        test_dataset = ImputeDataset(os.path.join(data_path, f'test_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
-        val_dataset = ImputeDataset(os.path.join(data_path, f'val_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+    
+    # Auto-detect format if not explicitly passed
+    if file_format is None:
+        if os.path.exists(os.path.join(data_path, f'dataset{suffix}.h5')) or os.path.exists(os.path.join(data_path, 'dataset_w-0-nans.h5')):
+            file_format = 'h5'
+        else:
+            file_format = 'npz'
+
+    if file_format == 'h5':
+        h5_filename = f'dataset{suffix}.h5' if os.path.exists(os.path.join(data_path, f'dataset{suffix}.h5')) else f'dataset{suffix.replace("_", "")}.h5'
+        h5_path = os.path.join(data_path, h5_filename)
+
+        def get_h5_datasets(split_name, DatasetClass):
+            datasets = []
+            skipped_configs = []
+            if os.path.exists(h5_path):
+                with h5py.File(h5_path, 'r') as f:
+                    if split_name in f:
+                        for config_name in f[split_name].keys():
+                            grp = f[split_name][config_name]
+                            if len(grp.keys()) == 0:
+                                skipped_configs.append((config_name, 'empty group'))
+                                continue
+                            ds = DatasetClass(h5_path, dataset_constants, group_name=f"{split_name}/{config_name}", **kwargs)
+                            if len(ds) > 0:
+                                datasets.append(ds)
+                            else:
+                                skipped_configs.append((config_name, 'zero samples'))
+            return datasets, skipped_configs
+
+        if dataset_type == 'supervised':
+            train_ds_list, train_skipped = get_h5_datasets('train', SupervisedDataset)
+            val_ds_list, val_skipped = get_h5_datasets('val', SupervisedDataset)
+            test_ds_list, test_skipped = get_h5_datasets('test', SupervisedDataset)
+
+            _warn_skipped_configs(suffix, 'train', train_skipped)
+            _warn_skipped_configs(suffix, 'val', val_skipped)
+            _warn_skipped_configs(suffix, 'test', test_skipped)
+
+            train_dataset = data.ConcatDataset(train_ds_list) if train_ds_list else None
+            val_dataset = data.ConcatDataset(val_ds_list) if val_ds_list else None
+            test_dataset = data.ConcatDataset(test_ds_list) if test_ds_list else None
+        
+            
+        elif dataset_type == 'full_length':
+            train_ds_list, train_skipped = get_h5_datasets('fulllength_train', FullLengthDataset)
+            val_ds_list, val_skipped = get_h5_datasets('fulllength_val', FullLengthDataset)
+            test_ds_list, test_skipped = get_h5_datasets('fulllength_test', FullLengthDataset)
+            
+            _warn_skipped_configs(suffix, 'fulllength_train', train_skipped)
+            _warn_skipped_configs(suffix, 'fulllength_val', val_skipped)
+            _warn_skipped_configs(suffix, 'fulllength_test', test_skipped)
+            
+            train_dataset = data.ConcatDataset(train_ds_list) if train_ds_list else None
+            val_dataset = data.ConcatDataset(val_ds_list) if val_ds_list else None
+            test_dataset = data.ConcatDataset(test_ds_list) if test_ds_list else None
+            
+        elif dataset_type == 'impute':
+            train_ds_list, train_skipped = get_h5_datasets('fulllength_train', ImputeDataset)
+            val_ds_list, val_skipped = get_h5_datasets('fulllength_val', ImputeDataset)
+            test_ds_list, test_skipped = get_h5_datasets('fulllength_test', ImputeDataset)
+            
+            _warn_skipped_configs(suffix, 'fulllength_train', train_skipped)
+            _warn_skipped_configs(suffix, 'fulllength_val', val_skipped)
+            _warn_skipped_configs(suffix, 'fulllength_test', test_skipped)
+            
+            train_dataset = data.ConcatDataset(train_ds_list) if train_ds_list else None
+            val_dataset = data.ConcatDataset(val_ds_list) if val_ds_list else None
+            test_dataset = data.ConcatDataset(test_ds_list) if test_ds_list else None
+        else:
+            raise ValueError(f'[load_datasets] dataset_type = {dataset_type} not recognized for H5.')
+
     else:
-        raise ValueError(f'[load_datasets function] argument dataset_type = {dataset_type} is not recognized. '
-                         f'Authorized values are "supervised" or "full_length"')
+        # --- LEGACY NPZ PIPELINE ---
+        if dataset_type == 'supervised':
+            train_dataset = SupervisedDataset(os.path.join(data_path, f'train_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            test_dataset = SupervisedDataset(os.path.join(data_path, f'test_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            val_dataset = SupervisedDataset(os.path.join(data_path, f'val_dataset{suffix}.npz'), dataset_constants, **kwargs)
+        elif dataset_type == 'full_length':
+            train_dataset = FullLengthDataset(os.path.join(data_path, f'train_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            test_dataset = FullLengthDataset(os.path.join(data_path, f'test_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            val_dataset = FullLengthDataset(os.path.join(data_path, f'val_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+        elif dataset_type == 'impute':
+            train_dataset = ImputeDataset(os.path.join(data_path, f'train_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            test_dataset = ImputeDataset(os.path.join(data_path, f'test_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+            val_dataset = ImputeDataset(os.path.join(data_path, f'val_fulllength_dataset{suffix}.npz'), dataset_constants, **kwargs)
+        else:
+            raise ValueError(f'[load_datasets] dataset_type = {dataset_type} not recognized for NPZ.')
 
     return train_dataset, val_dataset, test_dataset
+
 
 class ParentDataset(data.Dataset):
     def __init__(self,
                  file: str,
                  dataset_constants: object,
-                 transform: list,
-                 outputdir: str,
-                 skeleton_file: str,
-                 *args,
-                 label_type: str=None,
+                 transform: list = None,
+                 outputdir: str = '',
+                 skeleton_file: str = None,
+                 group_name: str = None,
+                 label_type: str = None,
                  verbose: int = 0,
                  **kwargs
                  ):
-        with np.load(file, allow_pickle=True) as data:
-            self.data_dict = {key: data[key] for key in data.files}
-        self.X = self.data_dict['X']  # shape (batch, max_len, features)
+        
+        self.data_dict = {}
+        self.file_path = file
+        self.group_name = group_name
+        self.h5_file = None  # Worker-specific file handle for lazy loading
+        self.is_lazy = False # Flag for downstream child classes
+        
+        if file.endswith('.npz'):
+            # --- LEGACY NPZ LOADING (EAGER) ---
+            with np.load(file, allow_pickle=True) as data:
+                self.data_dict = {key: data[key] for key in data.files}
+            self.X = self.data_dict['X']
+            self.n_keypoints = dataset_constants.N_KEYPOINTS
+            self.mask = self.get_mask()
+            
+        elif file.endswith('.h5'):
+            # --- NEW HDF5 LOADING (LAZY) ---
+            self.is_lazy = True
+            with h5py.File(file, 'r') as f:
+                grp = f[group_name]
+                
+                if 'fulllength' in group_name:
+                    ds_indices = [k.split('_')[1] for k in grp.keys() if k.startswith('X_')]
+                    
+                    if ds_indices:
+                        self.dataset_len = len(ds_indices)
+                        # Peek at the first array just to extract dimensions (K, T, C)
+                        first_x_shape = grp[f'X_{ds_indices[0]}'].shape
+                        self.n_keypoints = first_x_shape[0]
+                        
+                        # We MUST load 'time' eagerly because FullLengthDataset uses it 
+                        # in __init__ to calculate possible_indices. It easily fits in RAM.
+                        time_list = [grp[f'time_{i}'][:] for i in ds_indices]
+                        max_T = max(len(t) for t in time_list)
+                        
+                        padded_time = np.full((self.dataset_len, max_T), -1.0, dtype=np.float64)
+                        for i, t in enumerate(time_list):
+                            padded_time[i, :len(t)] = t
+                            
+                        self.data_dict['time'] = padded_time
+                    else:
+                        self.dataset_len = 0
+                        self.n_keypoints = dataset_constants.N_KEYPOINTS
+                        self.data_dict['time'] = np.array([])
+                else:
+                    # Standard Supervised Dataset
+                    self.dataset_len = grp['X'].shape[0]
+                    
+                    # FIX: Change shape[2] to shape[1] to correctly target Keypoints (K)
+                    self.n_keypoints = grp['X'].shape[1] if len(grp['X'].shape) > 2 else dataset_constants.N_KEYPOINTS
+                    
+                    if 'lengths' in grp:
+                        self.data_dict['lengths'] = grp['lengths'][:] # Safe to load eagerly
+
+        # Common attributes setup...
+        # Note: If y and files are in HDF5, they should ideally be handled lazily too, 
+        # but we preserve your original dictionary check logic here.
         if 'y' in self.data_dict.keys():
             self.y = self.data_dict['y']
         else:
             self.y = None
+            
         if 'files' in self.data_dict.keys():
             self.files = self.data_dict['files']
         else:
             self.files = None
-        self.mask = self.get_mask()
-
-        self.n_keypoints = dataset_constants.N_KEYPOINTS
+            
         self.divider = dataset_constants.DIVIDER
         self.seq_length = dataset_constants.SEQ_LENGTH
         self.original_divider = self.divider + 1 if dataset_constants.W_RESIDUALS else self.divider
+        
         if skeleton_file is not None:
             self.skeleton_graph = Graph(file=skeleton_file, strategy='uniform', max_hop=1, dilation=1)
         else:
             self.skeleton_graph = None
 
-        if transform is None:
-            print('[WARNING] NO TRANSFORM will be applied to the data. Is it really the behavior you are expecting??? '
-                  'If not, check that you are passing a transform (without an s) list to the constructor.')
-        if 'transforms' in kwargs:
-            raise Warning('You are giving transforms (with an s) keyword argument. Expected: transform')
         self.transform = transform
-
         self.outputdir = outputdir
         self.label_type = label_type
         self.verbose = verbose
 
     def _get_sample(self, index: int):
-        print('calling get_sample from ParentDataset')
         raise NotImplementedError
 
     def __len__(self):
         raise NotImplementedError
 
     def get_mask(self):
-        mask = ~np.isnan(self.X)  # False when no coordinates available
+        mask = ~np.isnan(self.X)
         return mask
 
     def __getitem__(self, index: int, **kwargs):
-        """
-
-        :param index:
-        :param kwargs:
-        :return: 3 tensors (data, mask, seq_len)
-        """
         sample = self._get_sample(index)
         timepoints = sample['x'].shape[0]
 
         x_coordinates = sample['x'].reshape((timepoints, self.n_keypoints, self.original_divider))[..., :self.divider]
         m = np.all(sample['m'].reshape((timepoints, self.n_keypoints, self.original_divider)), axis=-1)
 
-        # Copy x for debug purpose and verify the transformation
         x_prev = np.array(x_coordinates)
         verbose_sample = self.verbose == 2 or (self.verbose == 1 and np.random.rand() < 1e-3)
 
@@ -245,38 +339,18 @@ class ParentDataset(data.Dataset):
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})
-        ## allowed transforms: rotation, translation, reflection, small gaussian noise on positions
+                            
         x_supp = None
         if self.transform is not None and len(self.transform) > 0:
-            # x has nans here
             x_coordinates, x_supp, self.kwargs = transform_x(x_coordinates, self.transform, **self.kwargs)
 
-        if verbose_sample and self.skeleton_graph is not None:
-            ### DEBUG
-            import plotly.graph_objects as go
-
-            plot_original = create_seq_plot(x_prev, self.skeleton_graph,
-                                            max_n_display=6,
-                                            cmap_name='Greens', name='Original')
-
-            layout = go.Layout(scene=dict(aspectmode='cube'),  plot_bgcolor='rgb(255, 255, 255)',)
-            fig = go.Figure(data=plot_original, layout=layout)
-            fig.write_html(os.path.join(self.outputdir, f"data_original_{index}.html"))
-            plot_x1 = create_seq_plot(x_coordinates, self.skeleton_graph,
-                                      cmap_name='Blues', name='Transform',
-                                      max_n_display=6)
-            fig = go.Figure(data=plot_x1, layout=layout)
-            fig.write_html(os.path.join(self.outputdir, f"data_transform_{index}.html"))
-
-        """Fill the holes with the given placeholder"""  # transform the nans to 0s for the NN
-        mask_holes = np.isnan(x_coordinates)[..., 0]  # True if hole, False else
-
+        # Fill the holes with the given placeholder (0.0 for neural network)
+        mask_holes = np.isnan(x_coordinates)[..., 0] 
         x_coordinates[mask_holes] = self.kwargs['fillvalue_coordinates']
-        # here change nans of x_coordinates into 0 in final_x
+        
         final_x = np.zeros((timepoints, self.n_keypoints, self.divider))
         final_x[..., :3] = x_coordinates
 
-        # Typecasting
         final_x = torch.from_numpy(final_x).type(torch.float)
         m = torch.from_numpy(m).type(torch.int)
         new_m = torch.from_numpy(mask_holes).type(torch.int)
@@ -286,9 +360,9 @@ class ParentDataset(data.Dataset):
         torch_min = torch.from_numpy(self.kwargs['min_sample']).type(torch.float)
         torch_max = torch.from_numpy(self.kwargs['max_sample']).type(torch.float)
 
-        output = dict(X=final_x,  # shape (timepoints, n_keypoints, 2 to 4)
-                      original_mask=m,  # shape (timepoints, n_keypoints)
-                      mask_holes=new_m,  # shape (timepoints, n_keypoints)
+        output = dict(X=final_x,
+                      original_mask=m,
+                      mask_holes=new_m,
                       length_seq=z,
                       index=torch_index,
                       min_sample=torch_min,
@@ -301,10 +375,7 @@ class ParentDataset(data.Dataset):
             output['VI_barycenter'] = torch_barycenter
 
         if x_supp is not None and len(x_supp) > 0:
-            # normally sequence without additional holes but after the other transforms
             output['x_supp'] = torch.from_numpy(x_supp[0]).type(torch.float)
-            # can be none or the original sample without holes
-            ## FR: maybe not the best, but haven't found any better yet
             if len(x_supp) == 2:
                 output['x_swap'] = torch.from_numpy(x_supp[1]).type(torch.float)
                 output['swap'] = sample['swap']
@@ -316,63 +387,129 @@ class ParentDataset(data.Dataset):
             output['indices_file'] = sample['i_file']
             output['indices_pos'] = sample['i_pos']
 
-
         if self.label_type is not None and 'y' in sample and sample['y'] is not None:
             output['label'] = torch.from_numpy(sample['y']).type(torch.float)
 
         return output
 
+class LazySampleStats:
+    """
+    Dynamically computes min/max per sample to avoid pre-computing across 
+    the entire dataset or saving massive metadata arrays to disk.
+    """
+    def __init__(self, dataset, stat_type='min'):
+        self.dataset = dataset
+        self.stat_type = stat_type
+
+    def __getitem__(self, index):
+        # ParentDataset.__getitem__ calls _get_sample(index) right before querying this.
+        # We read the cached '_last_x' to avoid reading from the disk a second time!
+        if getattr(self.dataset, '_last_index', None) == index:
+            x = self.dataset._last_x
+        else:
+            x = self.dataset._get_sample(index)['x']
+
+        # x is shape (T, K, C). Calculate stat across Time (0) and Keypoints (1)
+        with np.errstate(all='ignore'): # Ignore warnings for all-NaN slices
+            if self.stat_type == 'min':
+                val = np.nanmin(x, axis=(0, 1))
+            else:
+                val = np.nanmax(x, axis=(0, 1))
+            
+        return val[:self.dataset.divider]
+
+    def __len__(self):
+        return len(self.dataset)
 
 class SupervisedDataset(ParentDataset):
-    def __init__(self,
-                 file: str,
-                 dataset_constants: object,
-                 transform: list = None,
-                 skeleton_file: str = None,
-                 outputdir: str = '',
-                 verbose: int = 0,
-                 **kwargs):
-        super(SupervisedDataset, self).__init__(file, dataset_constants, transform, outputdir, skeleton_file, verbose)
-        self.len_seq = self.data_dict['lengths']
+    def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0, **kwargs):
+        super(SupervisedDataset, self).__init__(
+            file=file, 
+            dataset_constants=dataset_constants, 
+            transform=transform, 
+            outputdir=outputdir, 
+            skeleton_file=skeleton_file, 
+            verbose=verbose, 
+            **kwargs
+        )
+        
+        if not self.is_lazy:
+            # --- LEGACY NPZ INIT ---
+            if 'lengths' in self.data_dict:
+                self.len_seq = self.data_dict['lengths']
+            else:
+                self.len_seq = np.full((self.X.shape[0],), self.X.shape[1])
 
-        # compute an estimation of the average distance between keypoints of one pose, so when adding the gaussian noise
-        # we add it proportionally
-        subsample = self.X[np.random.choice(self.__len__(), min(1000, self.__len__()), replace=False)].reshape((-1, self.n_keypoints, self.original_divider))
-        max_dist_bw_keypoints = np.max(list(map(pdist, subsample)))
-        self.max_dataset = np.max(self.X.max(axis=(0, 1)).reshape((-1, self.original_divider)),
-                                  axis=0)  # should be of shape divider (for the x, y, and z axes)
-        self.min_dataset = np.max(self.X.min(axis=(0, 1)).reshape((-1, self.original_divider)), axis=0)  # same
-        self.min_per_sample = np.nanmin(
-            self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
-        self.max_per_sample = np.nanmax(
-            self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
+            subsample = self.X[np.random.choice(self.__len__(), min(1000, self.__len__()), replace=False)].reshape((-1, self.n_keypoints, self.original_divider))
+            max_dist_bw_keypoints = np.max(list(map(pdist, subsample))) if len(subsample) > 0 else 1.0
+            
+            self.max_dataset = np.max(self.X.max(axis=(0, 1)).reshape((-1, self.original_divider)), axis=0) 
+            self.min_dataset = np.max(self.X.min(axis=(0, 1)).reshape((-1, self.original_divider)), axis=0)
+            self.min_per_sample = np.nanmin(self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
+            self.max_per_sample = np.nanmax(self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
+        else:
+            # --- NEW HDF5 INIT ---
+            self.len_seq = self.data_dict.get('lengths', np.full((self.dataset_len,), self.seq_length))
+            
+            with h5py.File(self.file_path, 'r') as f:
+                grp = f[self.group_name]
+                
+                # Fetch global stats from attributes. If missing, approximate or default.
+                if 'max_dataset' in grp.attrs:
+                    self.max_dataset = grp.attrs['max_dataset']
+                    self.min_dataset = grp.attrs['min_dataset']
+                else:
+                    logging.warning(f"Global max_dataset/min_dataset missing in {self.group_name} attributes. Using arbitrary bounds.")
+                    self.max_dataset = np.ones(self.original_divider)
+                    self.min_dataset = np.zeros(self.original_divider)
+                
+                if 'max_dist_bw_keypoints' in grp.attrs:
+                    max_dist_bw_keypoints = grp.attrs['max_dist_bw_keypoints']
+                else:
+                    # Eagerly load a tiny subset (100 sequences) to approximate it safely
+                    num_samples = grp['X'].shape[0]
+                    idx = np.sort(np.random.choice(num_samples, min(100, num_samples), replace=False))
+                    subsample = np.transpose(grp['X'][idx], (0, 2, 1, 3)).reshape(-1, self.n_keypoints, self.original_divider)
+                    max_dist_bw_keypoints = np.max(list(map(pdist, subsample))) if len(subsample) > 0 else 1.0
 
-        self.kwargs = dict(min_coordinates_dataset=self.min_dataset, max_coordinates_dataset=self.max_dataset,
-                           max_dist_bw_keypoints=max_dist_bw_keypoints)
+            # Dynamic on-the-fly stat calculation wrappers
+            self.min_per_sample = LazySampleStats(self, 'min')
+            self.max_per_sample = LazySampleStats(self, 'max')
+
+        self.kwargs = dict(min_coordinates_dataset=self.min_dataset, max_coordinates_dataset=self.max_dataset, max_dist_bw_keypoints=max_dist_bw_keypoints)
         self.kwargs.update(kwargs)
 
     def __len__(self):
-        return self.X.shape[0]
+        return self.dataset_len if getattr(self, 'is_lazy', False) else self.X.shape[0]
 
     def _get_sample(self, index):
-        x = self.X[index]
-        m = self.mask[index]
-        if self.y is not None:
-            y = self.y[index: index + 1, :]
+        if getattr(self, 'is_lazy', False):
+            # Worker-safe lazy loading
+            if self.h5_file is None:
+                self.h5_file = h5py.File(self.file_path, 'r')
+                self.h5_group = self.h5_file[self.group_name]
+            
+            # Read single index from disk
+            raw_x = self.h5_group['X'][index]
+            x = np.transpose(raw_x, (1, 0, 2))  # (K, T, C) -> (T, K, C)
+            m = ~np.isnan(x)
         else:
-            y = None
+            x = self.X[index]
+            m = self.mask[index]
+            
+        y = self.y[index: index + 1, :] if self.y is not None else None
         z = self.len_seq[index: index + 1]
-        sample = {'x': x,
-                  'm': m,
-                  'y': y,
-                  'z': z,
+        sample = {'x': x, 'm': m, 'y': y, 'z': z,
                   'swap': True if 'swap_length' in self.kwargs else False,
-                  'swap_gt': self.kwargs['swap_gt'] if 'swap_gt' in self.kwargs else np.zeros(x.shape) * np.nan}
+                  'swap_gt': self.kwargs.get('swap_gt', np.zeros(x.shape) * np.nan)}
+        
+        # Cache for LazySampleStats to prevent double disk reading
+        self._last_index = index
+        self._last_x = x
+        
         return sample
-
-
+    
 class FullLengthDataset(ParentDataset):
-
     def __init__(self,
                  file: str,
                  dataset_constants: object,
@@ -385,8 +522,15 @@ class FullLengthDataset(ParentDataset):
                  verbose=1,
                  **kwargs):
 
-        super(FullLengthDataset, self).__init__(file, dataset_constants, transform, outputdir, skeleton_file,
-                                                verbose, **kwargs)
+        super(FullLengthDataset, self).__init__(
+            file=file,
+            dataset_constants=dataset_constants,
+            transform=transform,
+            outputdir=outputdir,
+            skeleton_file=skeleton_file,
+            verbose=verbose,
+            **kwargs
+        )
         self.time = self.data_dict['time']  # shape (batch, max_len time)
 
         self.freq = freq
@@ -400,17 +544,31 @@ class FullLengthDataset(ParentDataset):
         for index in self.possible_indices:
             self.possible_times.append(self.time[index[0], index[1]])
 
-        self.min_per_sample = [np.nanmin(
-            self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
-            axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
-        self.max_per_sample = [np.nanmax(
-            self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
-            axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
+        if not self.is_lazy:
+            # --- LEGACY NPZ INIT ---
+            self.min_per_sample = [np.nanmin(
+                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
+                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
+            self.max_per_sample = [np.nanmax(
+                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
+                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
 
-        subsample = self.X[self.time > -1]
-        subsample = subsample[np.random.choice(len(subsample), min(10000, len(subsample)), replace=False)]\
-            .reshape((-1, self.n_keypoints, self.original_divider))
-        max_dist_bw_keypoints = np.max(list(map(pdist, subsample)))
+            subsample = self.X[self.time > -1]
+            subsample = subsample[np.random.choice(len(subsample), min(10000, len(subsample)), replace=False)]\
+                .reshape((-1, self.n_keypoints, self.original_divider))
+            max_dist_bw_keypoints = np.max(list(map(pdist, subsample)))
+        else:
+            # --- NEW HDF5 INIT ---
+            self.min_per_sample = LazySampleStats(self, 'min')
+            self.max_per_sample = LazySampleStats(self, 'max')
+            
+            with h5py.File(self.file_path, 'r') as f:
+                grp = f[self.group_name]
+                if 'max_dist_bw_keypoints' in grp.attrs:
+                    max_dist_bw_keypoints = grp.attrs['max_dist_bw_keypoints']
+                else:
+                    logging.warning(f"max_dist_bw_keypoints missing in {self.group_name} attributes. Defaulting to 1.0")
+                    max_dist_bw_keypoints = 1.0
 
         self.kwargs = dict(max_dist_bw_keypoints=max_dist_bw_keypoints)
         self.kwargs.update(kwargs)
@@ -419,28 +577,27 @@ class FullLengthDataset(ParentDataset):
         logging.debug('calling get_possible_indices from FullLengthDataset')
         possible_indices = []
         for i_file, file_time in enumerate(self.time):
+            if len(file_time) == 0: continue
+            
             file_time = file_time[file_time > -1]
+            if len(file_time) == 0: continue
+                
             breakpoints = np.where(np.diff(file_time) > 1 / self.freq + 1e-9)[0]
             if len(breakpoints) == 0 or (len(breakpoints) > 0 and breakpoints[0] != 0):
                 breakpoints = np.insert(breakpoints, 0, 0)  # add first point = index 0
-            if -1 in file_time:
-                end_point = np.where(file_time == -1)[0][0]
-            else:
-                # it is the max sequence
-                end_point = len(file_time)
-            breakpoints = np.insert(breakpoints, len(breakpoints), end_point)  # add first point = index 0
-            # is the segment longer than our lower bound
+                
+            end_point = len(file_time)
+            breakpoints = np.insert(breakpoints, len(breakpoints), end_point)  # add last point
             good_segments = np.where(np.diff(breakpoints) >= self.length_sample)[0]
-
-            if len(good_segments) == 0:
-                print('No long enough segments.')
 
             for index_good_segment in good_segments:
                 good_times = np.arange(breakpoints[index_good_segment] + 1,
                                        breakpoints[index_good_segment + 1] - self.length_sample, self.stride,
                                        dtype=int)
-                possible_indices.extend(np.vstack([[i_file] * len(good_times), good_times]).T)
-        return np.array(possible_indices)  # should be (n, 2)
+                if len(good_times) > 0:
+                    possible_indices.extend(np.vstack([[i_file] * len(good_times), good_times]).T)
+                    
+        return np.array(possible_indices) if possible_indices else np.array([]) 
 
     def __len__(self):
         return len(self.possible_indices)
@@ -448,7 +605,20 @@ class FullLengthDataset(ParentDataset):
     def _get_sample(self, index):
         i_file = self.possible_indices[index, 0]
         i_pos = self.possible_indices[index, 1]
-        x = self.X[i_file, i_pos: i_pos + self.length_sample]
+        
+        if getattr(self, 'is_lazy', False):
+            if self.h5_file is None:
+                self.h5_file = h5py.File(self.file_path, 'r')
+                self.h5_group = self.h5_file[self.group_name]
+                
+            # HDF5 FullLength holds data natively as (K, T, C). We slice T on the disk.
+            raw_x = self.h5_group[f'X_{i_file}'][:, i_pos: i_pos + self.length_sample, :]
+            x = np.transpose(raw_x, (1, 0, 2)) # (K, T, C) -> (T, K, C)
+            m = ~np.isnan(x)
+        else:
+            x = self.X[i_file, i_pos: i_pos + self.length_sample]
+            m = self.mask[i_file, i_pos: i_pos + self.length_sample]
+            
         if self.y is not None:
             if len(self.y[i_file]) == len(self.time[i_file][self.time[i_file] > -1]):
                 # case of MABe
@@ -457,8 +627,8 @@ class FullLengthDataset(ParentDataset):
                 y = np.array([self.y[i_file]])
         else:
             y = None
-        m = self.mask[i_file, i_pos: i_pos + self.length_sample]
-        z = np.array([self.length_sample])  # we add this to fit the other supervised dataset item format
+            
+        z = np.array([self.length_sample])
         sample = {'x': x,
                   'm': m,
                   'z': z,
@@ -466,9 +636,12 @@ class FullLengthDataset(ParentDataset):
                   'i_file': i_file,
                   'i_pos': i_pos,
                   'swap': True if 'swap_length' in self.kwargs else False,
-                  'swap_gt': self.kwargs['swap_gt'] if 'swap_gt' in self.kwargs else np.zeros((x.shape[0], self.n_keypoints, self.original_divider)) * np.nan}
+                  'swap_gt': self.kwargs.get('swap_gt', np.zeros((x.shape[0], self.n_keypoints, self.original_divider)) * np.nan)}
+        
+        self._last_index = index
+        self._last_x = x
+        
         return sample
-
 
 class ImputeDataset(FullLengthDataset):
 
@@ -487,8 +660,18 @@ class ImputeDataset(FullLengthDataset):
                  **kwargs):
         self.padding = padding
         self.all_segments = all_segments
-        super(ImputeDataset, self).__init__(file, dataset_constants, transform, skeleton_file, freq, length_sample,
-                                            stride, outputdir, verbose, **kwargs)
+        super(ImputeDataset, self).__init__(
+            file=file, 
+            dataset_constants=dataset_constants, 
+            transform=transform, 
+            skeleton_file=skeleton_file, 
+            freq=freq, 
+            length_sample=length_sample,
+            stride=stride, 
+            outputdir=outputdir, 
+            verbose=verbose, 
+            **kwargs
+        )
 
     def get_possible_indices(self):
         logging.debug('calling the ImputeDataset get_possible_indices')
@@ -739,3 +922,59 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
             for _ in range(self.batch_size):
                 samples.append(self._draw_one())
             yield self._build_batch(samples)
+def chronos_collate_fn(samples):
+    """
+    Custom collate function for PyTorch DataLoader.
+    Takes a list of standard samples (from ConcatDataset) and packs them
+    into the flattened tokenized tensors expected by AlternSTTransformer.
+    """
+    x_rows, mask_rows, group_ids, attention_masks = [], [], [], []
+    max_T = max(s['X'].shape[0] for s in samples)
+    x_supp_rows, orig_mask_rows = [], []
+
+    for group_id, s in enumerate(samples):
+        T_i, K_i, C = s['X'].shape
+        x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C)
+        m = s['mask_holes'].permute(1, 0)         # (K_i, T_i) -- 1 = hole, 0 = observed
+        valid = torch.ones(K_i, T_i, dtype=torch.float32)
+
+        # Right-pad temporal dimension if this sequence is shorter than max_T
+        if T_i < max_T:
+            pad_len = max_T - T_i
+            pad_x = torch.zeros(K_i, pad_len, C)
+            pad_m = torch.zeros(K_i, pad_len, dtype=m.dtype)
+            pad_valid = torch.zeros(K_i, pad_len, dtype=torch.float32)
+            x = torch.cat([x, pad_x], dim=1)
+            m = torch.cat([m, pad_m], dim=1)
+            valid = torch.cat([valid, pad_valid], dim=1)
+
+        # --- FIX: fuse mask into x as a 4th channel, since input_size=4 expects (coords + mask) ---
+        x = torch.cat([x, m.unsqueeze(-1).to(x.dtype)], dim=-1)  # (K_i, T, C+1)
+
+        x_rows.append(x)
+        mask_rows.append(m)
+        attention_masks.append(valid)
+        # Assign unique group ID to this skeleton
+        group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
+
+        if 'x_supp' in s:
+            xs = s['x_supp'].permute(1, 0, 2)
+            if T_i < max_T:
+                xs = torch.cat([xs, torch.zeros(K_i, max_T - T_i, C)], dim=1)
+            x_supp_rows.append(xs)
+
+        om = s['original_mask'].permute(1, 0)
+        if T_i < max_T:
+            om = torch.cat([om, torch.zeros(K_i, max_T - T_i, dtype=om.dtype)], dim=1)
+        orig_mask_rows.append(om)
+
+    batch = {
+        'X': torch.cat(x_rows, dim=0),                    # keep this name
+        'mask_holes': torch.cat(mask_rows, dim=0),         # keep this name
+        'group_ids': torch.cat(group_ids, dim=0),
+        'attention_mask': torch.cat(attention_masks, dim=0),
+        'original_mask': torch.cat(orig_mask_rows, dim=0),
+    }
+    if x_supp_rows:
+        batch['x_supp'] = torch.cat(x_supp_rows, dim=0)
+    return batch

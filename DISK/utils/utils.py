@@ -348,74 +348,81 @@ def compute_interp(data_with_holes_np, mask_holes_np, keypoints, n_dim):
 
 
 def find_holes(mask, keypoints, target_val=1, indep=True):
-    """
-    Find holes defined as equal to target_val in a 2D or 3D numpy array or pytorch tensor.
-
-    Parameters
-    ----------
-    mask : numpy array or pytorch tensor of shape (time, keypoints, 3) or (time, keypoints)
-    keypoints : list of names of keypoints, should have the same shape as mask.shape[1]
-    target_val : when equal to target_val consider a hole
-    indep : bool, considering the keypoints independently or as combination
-
-    Returns out: a list of tuples (start, length_nan, keypoint_name)
-    -------
-
-    """
-    # holes are where mask == target_val
-    if type(mask) == np.ndarray:
-        if len(mask.shape) == 2:
-            mask = mask.reshape((mask.shape[0], len(keypoints), -1))
+    # Ensure module matches data type
+    if isinstance(mask, np.ndarray):
         module_ = np
     else:
-        if len(mask.shape) == 2:
-            mask = mask.view((mask.shape[0], len(keypoints), -1))
         module_ = torch
-    out = []
-    if indep:
-        for i_kp in range(len(keypoints)):
-            # safer to loop on the keypoints, and process the mask 1D
-            # probably slower
-            start = 0
-            mask_kp = mask[:, i_kp]
-            while start < mask_kp.shape[0]:
-                if not module_.any(mask_kp[start:] == target_val):
-                    break
-                index_start_nan = module_.where(mask_kp[start:] == target_val)[0][0]
-                if module_.any(~(mask_kp[start + index_start_nan:] == target_val)):
-                    length_nan = module_.where(~(mask_kp[start + index_start_nan:] == target_val))[0][0]
-                else:
-                    # the nans go until the end of the vector
-                    length_nan = mask_kp.shape[0] - start - index_start_nan
-                out.append((start + index_start_nan, length_nan, keypoints[i_kp]))
-                start = start + index_start_nan + length_nan
+        
+    # Force mask to be strictly 2D: (time, num_keypoints)
+    if mask.ndim == 3:
+        mask = mask[..., 0]
+    elif mask.ndim == 1:
+        mask = mask.view(-1, 1)
 
+    num_kps = min(mask.shape[1], len(keypoints))
+    out = []
+
+    if indep:
+        for i_kp in range(num_kps):
+            start = 0
+            mask_kp = mask[:, i_kp]  # Guaranteed 1D slice!
+            while start < mask_kp.shape[0]:
+                is_target = (mask_kp[start:] == target_val)
+                if not module_.any(is_target):
+                    break
+                
+                # Use .item() safely on 1D tensor to get scalar index
+                index_start_nan = module_.where(is_target)[0][0].item() if module_ == torch else np.where(is_target)[0][0]
+                
+                is_not_target = ~(mask_kp[start + index_start_nan:] == target_val)
+                if module_.any(is_not_target):
+                    length_nan = module_.where(is_not_target)[0][0].item() if module_ == torch else np.where(is_not_target)[0][0]
+                else:
+                    length_nan = mask_kp.shape[0] - (start + index_start_nan)
+                
+                # Infinite loop failsafe
+                if length_nan == 0:
+                    length_nan = 1 
+                    
+                kp_name = keypoints[i_kp] if i_kp < len(keypoints) else f'kp_{i_kp}'
+                out.append((start + index_start_nan, length_nan, kp_name))
+                start = start + index_start_nan + length_nan
     else:
         # sets of keypoints
-        times, kp, _ = np.where(mask == target_val)
-        kp_per_time = [''] * mask.shape[0]
+        mask_np = mask.cpu().numpy() if module_ == torch else mask
+            
+        times, kp_idx = np.where(mask_np == target_val)
+        kp_per_time = [''] * mask_np.shape[0]
         set_kp = []
         for t in np.unique(times):
-            tmp = ' '.join(np.sort([keypoints[v] for v in kp[times == t]]))
+            tmp = ' '.join(np.sort([keypoints[v] if v < len(keypoints) else f'kp_{v}' for v in kp_idx[times == t]]))
             kp_per_time[t] = tmp
             set_kp.append(tmp)
-        sets, counts = np.unique(set_kp, return_counts=True)
+        sets = np.unique(set_kp)
         kp_per_time = np.array(kp_per_time)
+        
         for i_set in range(len(sets)):
             start = 0
-            while start < mask.shape[0]:
-                if not np.any(kp_per_time[start:] == sets[i_set]):
+            while start < mask_np.shape[0]:
+                is_target = (kp_per_time[start:] == sets[i_set])
+                if not np.any(is_target):
                     break
-                index_start_nan = np.where(kp_per_time[start:] == sets[i_set])[0][0]
-                if np.any(~(kp_per_time[start + index_start_nan:] == sets[i_set])):
-                    length_nan = np.where(~(kp_per_time[start + index_start_nan:] == sets[i_set]))[0][0]
+                index_start_nan = np.where(is_target)[0][0]
+                
+                is_not_target = ~(kp_per_time[start + index_start_nan:] == sets[i_set])
+                if np.any(is_not_target):
+                    length_nan = np.where(is_not_target)[0][0]
                 else:
-                    # the nans go until the end of the vector
-                    length_nan = mask.shape[0] - start - index_start_nan
+                    length_nan = mask_np.shape[0] - (start + index_start_nan)
+                    
+                if length_nan == 0:
+                    length_nan = 1
+                    
                 out.append((start + index_start_nan, length_nan, sets[i_set]))
                 start = start + index_start_nan + length_nan
 
-    return out  # returns a list of tuples (start, length_nan, keypoint_name)
+    return out
 
 def plot_distinct_missing_keypoints(df, dataset_constants, outputdir, initial=True, 
                                     no_original_missing=False, split_name='train', 

@@ -228,6 +228,8 @@ def evaluate(_cfg: DictConfig) -> None:
                                                              stride=_cfg.dataset.stride,
                                                              length_sample=dataset_constants.SEQ_LENGTH,
                                                              freq=dataset_constants.FREQ)
+    
+    
     if _cfg.evaluate.original_coordinates:
         pck_final_threshold = train_dataset.kwargs['max_dist_bw_keypoints'] * _cfg.evaluate.threshold_pck
     else:

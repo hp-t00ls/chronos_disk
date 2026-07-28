@@ -22,12 +22,10 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # 
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_and_Pad_handled_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.name}_${training.epochs}_epochs
@@ -51,7 +49,12 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: MoS1aD_CLB_drop_ankles_60_stride30_300Hz_to_60Hz
+  name: TRM_60_stride30_300Hz_to_60Hz
+  # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
+  # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
+  # TRM_60_stride30_300Hz_to_60Hz
+  # FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
+  # MoS1aD_FL2_drop_ankles_60_stride30_300Hz_to_60Hz
   # CLB_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
   # INH2B_CLB_60_stride30_300Hz_to_60Hz_random_kp
@@ -59,11 +62,14 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
-  alias: 8_kps_FL2_and_CLB_60_30
+  alias: 8_kps_FL2_to_TRM_60_30_fixed_proba_missing
+  #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   names: 
-    - CLB_drop_ankles_60_stride30_300Hz_to_60Hz
-    - FL2_drop_ankles_60_stride30_300Hz_to_60Hz
+    #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
+    #- CLB_drop_ankles_60_stride30_300Hz_to_60Hz
+    #- FL2_drop_ankles_60_stride30_300Hz_to_60Hz
+    #- TRM_60_stride30_300Hz_to_60Hz
     #- INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
     #- INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
     #- rat7M_120_stride60_30Hz_to_30Hz
@@ -87,7 +93,11 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_and_CLB_60_30_1000_epochs
+  load: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_and_CLB_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_with_RoPe_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
   #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 

@@ -115,32 +115,38 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
         df = pd.DataFrame(columns=['index_sample', 'length', 'keypoint', 'original'])
         i_data = 0
 
-        for data_dict in tqdm(train_loader):
-            logging.debug(f'{df.shape}')
+        for data_dict in tqdm(train_loader, desc=f"Processing Train (initial={initial})"):
             mask_holes = data_dict['mask_holes']
             mask_original = data_dict['original_mask']
-            if torch.any(mask_original == 0):
-                '''original hole'''
-                out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
-                original = True
-                for (_, length_nan, keypoint_name) in out:
-                    df.loc[df.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
-                out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
-                                 ['non_missing'], target_val=0)
-                for (_, length_nan, name) in out:
-                    df.loc[df.shape[0], :] = [i_data, int(length_nan), name, original]
-                i_data += 1
-            elif not initial and torch.all(mask_original == 1) and torch.any(mask_holes == 1):
-                original = False
+            
+            # Resolve current active keypoints list from batch data if present
+            current_kps = dataset_constants.KEYPOINTS
+            if 'keypoints' in data_dict:
+                current_kps = data_dict['keypoints']
 
-                out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
-                for (_, length_nan, keypoint_name) in out:
-                    df.loc[df.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
-                out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
-                                 ['non_missing'], target_val=0)
-                for (_, length_nan, name) in out:
-                    df.loc[df.shape[0], :] = [i_data, int(length_nan), name, original]
-                i_data += 1
+            for b in range(mask_holes.shape[0]):
+                if torch.any(mask_original[b] == 0):
+                    '''original hole'''
+                    out = find_holes(mask_holes[b], current_kps, indep=_cfg.indep_keypoints)
+                    original = True
+                    for (_, length_nan, keypoint_name) in out:
+                        df.loc[df.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+                    out = find_holes(torch.sum(mask_holes[b], dim=1).view(mask_holes.shape[1], 1),
+                                     ['non_missing'], target_val=0)
+                    for (_, length_nan, name) in out:
+                        df.loc[df.shape[0], :] = [i_data, int(length_nan), name, original]
+                    i_data += 1
+                elif not initial and torch.all(mask_original[b] == 1) and torch.any(mask_holes[b] == 1):
+                    original = False
+
+                    out = find_holes(mask_holes[b], current_kps, indep=_cfg.indep_keypoints)
+                    for (_, length_nan, keypoint_name) in out:
+                        df.loc[df.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+                    out = find_holes(torch.sum(mask_holes[b], dim=1).view(mask_holes.shape[1], 1),
+                                     ['non_missing'], target_val=0)
+                    for (_, length_nan, name) in out:
+                        df.loc[df.shape[0], :] = [i_data, int(length_nan), name, original]
+                    i_data += 1
 
         logging.info(f'Done with the loop(s)')
         df = df.convert_dtypes()
@@ -232,10 +238,10 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 plt.bar((bins[1:] + bins[:-1]) / 2, [1 / (len(bins) - 1)] * (len(bins) - 1), alpha=.5, label='original',
                         color='cornflowerblue')
             else:
-                plt.hist(df.loc[df['original'] * (df['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                plt.hist(df.loc[df['original'] & (df['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
                          label='original', density=True, color='cornflowerblue')
             if not initial:
-                plt.hist(df.loc[~df['original'] * (df['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                plt.hist(df.loc[~df['original'] & (df['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
                          label='fake', density=True, color='seagreen')
             plt.title(f'Histogram of Missing Segment Length ({split_name}{dataset_type})')
             plt.legend()

@@ -17,7 +17,7 @@ import json
 from tqdm import tqdm
 import itertools
 
-from DISK.utils.dataset_utils import load_datasets, MultiSkeletonIterableDataset
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
     save_checkpoint, compute_present_timepoints_pct, apply_freeze,  log_param_stats
 from DISK.utils.transforms import init_transforms
@@ -31,6 +31,22 @@ from torch import optim
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.tensorboard import SummaryWriter
 
+def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
+    """Warn if any config present in the full (w-all-nans) data is absent from the
+    variant actually used for training (e.g. w-0-nans)."""
+    import h5py
+    if not (os.path.exists(h5_path_all) and os.path.exists(h5_path_used)):
+        return
+    with h5py.File(h5_path_all, 'r') as f_all, h5py.File(h5_path_used, 'r') as f_used:
+        all_configs = set(f_all[split_name].keys()) if split_name in f_all else set()
+        used_configs = set(f_used[split_name].keys()) if split_name in f_used else set()
+        missing = all_configs - used_configs
+        if missing:
+            logging.warning(
+                f"[config coverage] split='{split_name}': configs {sorted(missing)} exist in the "
+                f"full dataset but contribute NO samples to the variant being used for training "
+                f"({os.path.basename(h5_path_used)}). These skeletons/animals will never be trained on."
+            )
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
@@ -90,6 +106,18 @@ def my_app(_cfg: DictConfig) -> None:
             _cfg, ds_constants.KEYPOINTS, ds_constants.DIVIDER,
             ds_constants.SEQ_LENGTH, basedir, outputdir, dataset_name=name
         )
+
+        data_path = os.path.join(basedir, 'datasets', name)
+        _check_config_coverage(
+            h5_path_all=os.path.join(data_path, 'dataset_w-all-nans.h5'),
+            h5_path_used=os.path.join(data_path, 'dataset_w-0-nans.h5'),
+            split_name='train',
+        )
+        _check_config_coverage(
+            h5_path_all=os.path.join(data_path, 'dataset_w-all-nans.h5'),
+            h5_path_used=os.path.join(data_path, 'dataset_w-0-nans.h5'),
+            split_name='val',
+        )
         
         tr_ds, val_ds, _ = load_datasets(
             dataset_name=name, 
@@ -101,24 +129,26 @@ def my_app(_cfg: DictConfig) -> None:
             outputdir=outputdir,
             skeleton_file=skeleton_file_path, 
             label_type='all',
-            verbose=_cfg.feed_data.verbose
+            verbose=_cfg.feed_data.verbose,
+            file_format=_cfg.dataset.get('format', None)
         )
         train_datasets.append(tr_ds)
         val_datasets.append(val_ds)
 
-    if is_multi_skeleton:
-        train_loader = MultiSkeletonIterableDataset(train_datasets, batch_size=_cfg.training.batch_size,
-                                                    divider=ds_constants.DIVIDER)
-        val_loader = MultiSkeletonIterableDataset(val_datasets, batch_size=_cfg.training.batch_size,
-                                                divider=ds_constants.DIVIDER)
-    else:
-        train_loader = DataLoader(train_datasets[0], batch_size=_cfg.training.batch_size, shuffle=True,
-                                num_workers=_cfg.training.n_cpus)
-        val_loader = DataLoader(val_datasets[0], batch_size=_cfg.training.batch_size, shuffle=True,
-                                num_workers=_cfg.training.n_cpus)
+    # Combine datasets if multiple folders were provided 
+    combined_train_ds = torch.utils.data.ConcatDataset(train_datasets) if len(train_datasets) > 1 else train_datasets[0]
+    combined_val_ds = torch.utils.data.ConcatDataset(val_datasets) if len(val_datasets) > 1 else val_datasets[0]
+
+    # Use the custom collate function ONLY for Chronos
+    collate = chronos_collate_fn if 'chronos_disk' in net_type else None
+
+    train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size, shuffle=True,
+                              num_workers=_cfg.training.n_cpus, collate_fn=collate)
+    val_loader = DataLoader(combined_val_ds, batch_size=_cfg.training.batch_size, shuffle=False,
+                            num_workers=_cfg.training.n_cpus, collate_fn=collate)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
-    if _cfg.training.get('do_sanity_check', True) and not _cfg.network.get('use_group_attn', False):
+    if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton:
         logging.info("\n" + "="*70)
         logging.info("DATA SANITY CHECK: Missingness Analysis")
         logging.info("="*70)
@@ -137,7 +167,17 @@ def my_app(_cfg: DictConfig) -> None:
         all_mask_holes = []
         for data_dict in sanity_iterator:
             mask_holes = data_dict['mask_holes'].numpy()
-            all_mask_holes.append(data_dict['mask_holes'])
+            
+            # Reconstruct (Batch, Time, Keypoints) if using chronos_collate_fn
+            if 'chronos_disk' in net_type:
+                num_kps = dataset_constants.N_KEYPOINTS
+                num_samples = mask_holes.shape[0] // num_kps
+                # Chronos shape is (Batch * Keypoints, Time) -> reshape to (Batch, Keypoints, Time) -> (Batch, Time, Keypoints)
+                mask_holes = mask_holes.reshape(num_samples, num_kps, -1).transpose(0, 2, 1)
+
+            # Store the correctly shaped array for the present_timepoints function later
+            all_mask_holes.append(torch.from_numpy(mask_holes))
+            
             missing_per_kp += np.sum(mask_holes, axis=(0, 1))
 
             for i in range(mask_holes.shape[0]):
@@ -182,7 +222,10 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info("\n" + "="*70)
         logging.info("PRESENT TIMEPOINTS ANALYSIS")
         logging.info("="*70)
-        present_stats = compute_present_timepoints_pct(torch.cat([data_dict['mask_holes'] for data_dict in train_loader]).numpy(), dataset_constants.SEQ_LENGTH)
+        
+        # Pass the reshaped data we already collected, avoiding a broken second loop over the DataLoader
+        present_stats = compute_present_timepoints_pct(torch.cat(all_mask_holes).numpy(), dataset_constants.SEQ_LENGTH)
+        
         logging.info(f"Train set - Present timepoints per sample (averaged over keypoints):")
         logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
         logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
@@ -220,7 +263,7 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info('Caching fixed val samples...')
         fixed_val_cache = [fixed_val_dataset[i] for i in range(len(fixed_val_dataset))]
         val_loader = DataLoader(fixed_val_cache, batch_size=_cfg.training.batch_size,
-                                shuffle=False, num_workers=0)
+                                shuffle=False, num_workers=0, collate_fn=collate)
         logging.info('Fixed val set cached with default hole generation')
 
     """ MODEL INITIALIZATION """
@@ -437,6 +480,8 @@ def my_app(_cfg: DictConfig) -> None:
                 
             if 'group_ids' in data_dict:
                 extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
+            if 'attention_mask' in data_dict:
+                extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
         
             de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
                                                                            mask_holes, dataset_constants.DIVIDER,
@@ -615,11 +660,14 @@ def my_app(_cfg: DictConfig) -> None:
             # 4. Hardware & Batching
             "evaluate.n_cpus=8",
             "evaluate.batch_size=32",
+
+            # feed_data overrides to ensure evaluation uses the same transforms as training
+            "feed_data.transforms.add_missing.pad = [1,1]",
             
             # 5. Evaluation specific settings
             "evaluate.original_coordinates=false",
-            "evaluate.n_plots=5", 
-            "evaluate.n_repeat=1" 
+            "evaluate.n_plots=0", 
+            "evaluate.n_repeat=5" 
         ]
         
         # 6. Dynamically retrieve ALL transform parameters to match training exactly

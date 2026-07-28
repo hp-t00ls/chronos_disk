@@ -1407,3 +1407,788 @@
 [2026-07-20 16:08:08,780][root][INFO] - ================================================================================
 [2026-07-20 16:08:08,780][root][INFO] - Test dataset analysis completed
 [2026-07-20 16:08:08,780][root][INFO] - ================================================================================
+[2026-07-20 20:33:01,766][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:33:01,766][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:33:01,766][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:33:01,766][root][INFO] - ================================================================================
+[2026-07-20 20:33:01,766][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:33:01,766][root][INFO] - ================================================================================
+[2026-07-20 20:34:34,975][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:34:34,975][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:34:34,975][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:34:34,976][root][INFO] - ================================================================================
+[2026-07-20 20:34:34,976][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:34:34,976][root][INFO] - ================================================================================
+[2026-07-20 20:34:40,472][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:34:40,472][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:34:40,472][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:34:40,472][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:34:40,472][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:34:40,472][root][INFO] -   - Transform applied: False
+[2026-07-20 20:34:40,472][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-20 20:37:16,199][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:37:16,199][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:37:16,199][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:37:16,199][root][INFO] - ================================================================================
+[2026-07-20 20:37:16,199][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:37:16,199][root][INFO] - ================================================================================
+[2026-07-20 20:37:21,717][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:37:21,717][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:37:21,717][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:37:21,717][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:37:21,717][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:37:21,717][root][INFO] -   - Transform applied: False
+[2026-07-20 20:37:21,717][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-20 20:41:07,825][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:41:07,825][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:41:07,826][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:41:07,826][root][INFO] - ================================================================================
+[2026-07-20 20:41:07,826][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:41:07,826][root][INFO] - ================================================================================
+[2026-07-20 20:41:13,368][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:41:13,368][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:41:13,368][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:41:13,368][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:41:13,368][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:41:13,368][root][INFO] -   - Transform applied: False
+[2026-07-20 20:41:13,369][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-20 20:49:08,213][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:49:08,213][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:49:08,214][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:49:08,214][root][INFO] - ================================================================================
+[2026-07-20 20:49:08,214][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:49:08,214][root][INFO] - ================================================================================
+[2026-07-20 20:49:13,738][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:49:13,738][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:49:13,738][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:49:13,738][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:49:13,738][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:49:13,738][root][INFO] -   - Transform applied: False
+[2026-07-20 20:49:13,738][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-20 20:55:37,948][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:55:37,948][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:55:37,949][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:55:37,949][root][INFO] - ================================================================================
+[2026-07-20 20:55:37,949][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:55:37,949][root][INFO] - ================================================================================
+[2026-07-20 20:55:37,950][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:37,967][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:37,986][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,004][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,014][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,027][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,049][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,062][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,077][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,099][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,116][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,125][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,143][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,156][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,176][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,189][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,206][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,224][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,238][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:55:38,256][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:55:38,256][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:55:38,256][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:55:38,256][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:55:38,256][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:55:38,256][root][INFO] -   - Transform applied: False
+[2026-07-20 20:55:38,257][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-20 20:59:10,392][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-20 20:59:10,392][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-20 20:59:10,392][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-20 20:59:10,392][root][INFO] - ================================================================================
+[2026-07-20 20:59:10,392][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-20 20:59:10,392][root][INFO] - ================================================================================
+[2026-07-20 20:59:10,393][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,429][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,467][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,503][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,535][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,569][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,612][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,647][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,682][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,723][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,760][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,791][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,832][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,866][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,904][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,937][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:10,973][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:11,013][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:11,047][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-20 20:59:11,084][root][INFO] - Datasets loaded successfully
+[2026-07-20 20:59:11,084][root][INFO] -   - Train dataset size: 19951
+[2026-07-20 20:59:11,084][root][INFO] -   - Val dataset size: 2500
+[2026-07-20 20:59:11,084][root][INFO] -   - Test dataset size: 2546
+[2026-07-20 20:59:11,084][root][INFO] -   - Initial iteration: True
+[2026-07-20 20:59:11,084][root][INFO] -   - Transform applied: False
+[2026-07-20 20:59:11,084][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 11:39:12,975][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 11:39:12,975][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 11:39:12,975][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-21 11:39:12,975][root][INFO] - ================================================================================
+[2026-07-21 11:39:12,975][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 11:39:12,975][root][INFO] - ================================================================================
+[2026-07-21 11:39:12,976][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,012][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,049][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,084][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,115][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,147][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,188][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,221][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,255][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,294][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,328][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,358][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,396][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,428][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,464][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,497][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,532][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,570][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,602][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:39:13,637][root][INFO] - Datasets loaded successfully
+[2026-07-21 11:39:13,638][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 11:39:13,638][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 11:39:13,638][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 11:39:13,638][root][INFO] -   - Initial iteration: True
+[2026-07-21 11:39:13,638][root][INFO] -   - Transform applied: False
+[2026-07-21 11:39:13,638][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 11:49:31,152][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 11:49:31,152][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 11:49:31,153][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-21 11:49:31,153][root][INFO] - ================================================================================
+[2026-07-21 11:49:31,153][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 11:49:31,153][root][INFO] - ================================================================================
+[2026-07-21 11:49:31,155][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,191][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,227][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,262][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,293][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,327][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,369][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,403][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,438][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,479][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,514][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,545][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,583][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,617][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,654][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,687][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,723][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,762][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,795][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:49:31,831][root][INFO] - Datasets loaded successfully
+[2026-07-21 11:49:31,831][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 11:49:31,831][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 11:49:31,831][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 11:49:31,831][root][INFO] -   - Initial iteration: True
+[2026-07-21 11:49:31,831][root][INFO] -   - Transform applied: False
+[2026-07-21 11:49:31,831][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 11:53:44,839][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 11:53:44,839][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 11:53:44,839][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-21 11:53:44,839][root][INFO] - ================================================================================
+[2026-07-21 11:53:44,840][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 11:53:44,840][root][INFO] - ================================================================================
+[2026-07-21 11:53:44,841][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:44,876][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:44,912][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:44,948][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:44,979][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,011][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,052][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,084][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,118][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,157][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,192][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,222][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,259][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,292][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,328][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,360][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,395][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,434][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,467][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:53:45,503][root][INFO] - Datasets loaded successfully
+[2026-07-21 11:53:45,503][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 11:53:45,503][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 11:53:45,503][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 11:53:45,503][root][INFO] -   - Initial iteration: True
+[2026-07-21 11:53:45,503][root][INFO] -   - Transform applied: False
+[2026-07-21 11:53:45,503][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 11:55:30,428][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 11:55:30,428][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 11:55:30,429][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-21 11:55:30,429][root][INFO] - ================================================================================
+[2026-07-21 11:55:30,429][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 11:55:30,429][root][INFO] - ================================================================================
+[2026-07-21 11:55:30,430][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,466][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,503][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,539][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,569][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,600][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,641][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,674][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,707][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,746][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,781][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,811][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,848][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,880][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,915][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,947][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:30,981][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:31,019][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:31,052][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:31,088][root][INFO] - Datasets loaded successfully
+[2026-07-21 11:55:31,088][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 11:55:31,088][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 11:55:31,088][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 11:55:31,088][root][INFO] -   - Initial iteration: True
+[2026-07-21 11:55:31,088][root][INFO] -   - Transform applied: False
+[2026-07-21 11:55:31,088][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 11:55:52,747][root][INFO] - Done with the loop(s)
+[2026-07-21 11:55:52,752][root][INFO] - [ITERATION 1] Collected 37246 original missing entries
+[2026-07-21 11:55:52,754][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 11:55:52,761][root][INFO] - Computing the output proba files
+[2026-07-21 11:55:54,126][root][INFO] - Done with initial = True
+[2026-07-21 11:55:54,126][root][INFO] - ================================================================================
+[2026-07-21 11:55:54,126][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 11:55:54,126][root][INFO] - ================================================================================
+[2026-07-21 11:55:54,127][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 11:55:54,128][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,162][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,197][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,231][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,262][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,295][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,335][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,369][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,402][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,441][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,476][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,507][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,544][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,577][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,613][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,645][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,680][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,716][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,748][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 11:55:54,783][root][INFO] - Datasets loaded successfully
+[2026-07-21 11:55:54,783][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 11:55:54,783][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 11:55:54,783][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 11:55:54,783][root][INFO] -   - Initial iteration: False
+[2026-07-21 11:55:54,783][root][INFO] -   - Transform applied: True
+[2026-07-21 11:55:54,783][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 12:01:51,299][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 12:01:51,299][root][INFO] - {'dataset_name': 'FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 12:01:51,300][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-21 12:01:51,300][root][INFO] - ================================================================================
+[2026-07-21 12:01:51,300][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 12:01:51,300][root][INFO] - ================================================================================
+[2026-07-21 12:01:51,301][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,335][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,371][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,408][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,441][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,474][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,515][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,547][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,582][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,621][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,657][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,688][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,727][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,760][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,796][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,829][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,865][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,904][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,937][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:01:51,974][root][INFO] - Datasets loaded successfully
+[2026-07-21 12:01:51,974][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 12:01:51,974][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 12:01:51,974][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 12:01:51,974][root][INFO] -   - Initial iteration: True
+[2026-07-21 12:01:51,974][root][INFO] -   - Transform applied: False
+[2026-07-21 12:01:51,974][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 12:02:13,423][root][INFO] - Done with the loop(s)
+[2026-07-21 12:02:13,427][root][INFO] - [ITERATION 1] Collected 37246 original missing entries
+[2026-07-21 12:02:13,430][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 12:02:13,437][root][INFO] - Computing the output proba files
+[2026-07-21 12:02:14,767][root][INFO] - Done with initial = True
+[2026-07-21 12:02:14,767][root][INFO] - ================================================================================
+[2026-07-21 12:02:14,767][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 12:02:14,767][root][INFO] - ================================================================================
+[2026-07-21 12:02:14,768][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 12:02:14,769][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,803][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,839][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,875][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,906][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,939][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:14,980][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,014][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,049][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,087][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,122][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,153][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,189][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,223][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,259][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,293][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,328][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,365][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,398][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:02:15,434][root][INFO] - Datasets loaded successfully
+[2026-07-21 12:02:15,434][root][INFO] -   - Train dataset size: 19951
+[2026-07-21 12:02:15,434][root][INFO] -   - Val dataset size: 2500
+[2026-07-21 12:02:15,434][root][INFO] -   - Test dataset size: 2546
+[2026-07-21 12:02:15,434][root][INFO] -   - Initial iteration: False
+[2026-07-21 12:02:15,434][root][INFO] -   - Transform applied: True
+[2026-07-21 12:02:15,434][root][INFO] - Starting to process train data with 19951 samples...
+[2026-07-21 12:03:14,257][root][INFO] - Done with the loop(s)
+[2026-07-21 12:03:14,265][root][INFO] - [ITERATION 2] Collected 27050 artificially added missing entries
+[2026-07-21 12:03:14,267][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 12:03:15,592][root][INFO] - Done with initial = False
+[2026-07-21 12:03:15,592][root][INFO] - ================================================================================
+[2026-07-21 12:03:15,592][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 12:03:15,592][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 12:03:15,592][root][INFO] - ================================================================================
+[2026-07-21 12:03:15,594][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,628][root][WARNING] - Global max_dataset/min_dataset missing in train/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,664][root][WARNING] - Global max_dataset/min_dataset missing in train/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,699][root][WARNING] - Global max_dataset/min_dataset missing in train/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,731][root][WARNING] - Global max_dataset/min_dataset missing in train/config_04 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,765][root][WARNING] - Global max_dataset/min_dataset missing in train/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,806][root][WARNING] - Global max_dataset/min_dataset missing in train/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,840][root][WARNING] - Global max_dataset/min_dataset missing in train/config_07 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,876][root][WARNING] - Global max_dataset/min_dataset missing in train/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,913][root][WARNING] - Global max_dataset/min_dataset missing in val/config_01 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,949][root][WARNING] - Global max_dataset/min_dataset missing in val/config_03 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:15,981][root][WARNING] - Global max_dataset/min_dataset missing in val/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,018][root][WARNING] - Global max_dataset/min_dataset missing in val/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,053][root][WARNING] - Global max_dataset/min_dataset missing in val/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,090][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,124][root][WARNING] - Global max_dataset/min_dataset missing in test/config_02 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,160][root][WARNING] - Global max_dataset/min_dataset missing in test/config_05 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,197][root][WARNING] - Global max_dataset/min_dataset missing in test/config_06 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,231][root][WARNING] - Global max_dataset/min_dataset missing in test/config_08 attributes. Using arbitrary bounds.
+[2026-07-21 12:03:16,268][root][INFO] - Starting to process test data with 2546 samples...
+[2026-07-21 12:03:20,599][root][INFO] - Done with test dataset processing
+[2026-07-21 12:03:20,600][root][INFO] - [TEST] Collected 4450 original missing entries
+[2026-07-21 12:03:20,600][root][INFO] - [TEST] Collected 3867 artificially added missing entries
+[2026-07-21 12:03:21,758][root][INFO] - ================================================================================
+[2026-07-21 12:03:21,758][root][INFO] - Test dataset analysis completed
+[2026-07-21 12:03:21,758][root][INFO] - ================================================================================
+[2026-07-21 15:34:03,593][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:34:03,593][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:34:03,593][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:34:03,593][root][INFO] - ================================================================================
+[2026-07-21 15:34:03,593][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:34:03,593][root][INFO] - ================================================================================
+[2026-07-21 15:34:03,594][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:03,641][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:03,680][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:03,718][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:34:03,718][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:34:03,718][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:34:03,719][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:34:03,719][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:34:03,719][root][INFO] -   - Transform applied: False
+[2026-07-21 15:34:03,719][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:34:08,274][root][INFO] - Done with the loop(s)
+[2026-07-21 15:34:08,276][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:34:08,277][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:34:08,281][root][INFO] - Computing the output proba files
+[2026-07-21 15:34:09,640][root][INFO] - Done with initial = True
+[2026-07-21 15:34:09,640][root][INFO] - ================================================================================
+[2026-07-21 15:34:09,640][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:34:09,640][root][INFO] - ================================================================================
+[2026-07-21 15:34:09,641][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:34:09,642][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:09,686][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:09,726][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:09,764][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:34:09,764][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:34:09,764][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:34:09,764][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:34:09,764][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:34:09,764][root][INFO] -   - Transform applied: True
+[2026-07-21 15:34:09,764][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:34:25,735][root][INFO] - Done with the loop(s)
+[2026-07-21 15:34:25,738][root][INFO] - [ITERATION 2] Collected 11730 artificially added missing entries
+[2026-07-21 15:34:25,740][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 15:34:27,041][root][INFO] - Done with initial = False
+[2026-07-21 15:34:27,041][root][INFO] - ================================================================================
+[2026-07-21 15:34:27,041][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 15:34:27,041][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 15:34:27,041][root][INFO] - ================================================================================
+[2026-07-21 15:34:27,043][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:27,084][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:27,122][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:34:27,160][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 15:34:28,829][root][INFO] - Done with test dataset processing
+[2026-07-21 15:34:28,829][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 15:34:28,829][root][INFO] - [TEST] Collected 1757 artificially added missing entries
+[2026-07-21 15:34:30,063][root][INFO] - ================================================================================
+[2026-07-21 15:34:30,063][root][INFO] - Test dataset analysis completed
+[2026-07-21 15:34:30,063][root][INFO] - ================================================================================
+[2026-07-21 15:38:37,348][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:38:37,348][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:38:37,349][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:38:37,349][root][INFO] - ================================================================================
+[2026-07-21 15:38:37,349][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:38:37,349][root][INFO] - ================================================================================
+[2026-07-21 15:38:37,350][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:37,395][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:37,435][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:37,473][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:38:37,473][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:38:37,474][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:38:37,474][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:38:37,474][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:38:37,474][root][INFO] -   - Transform applied: False
+[2026-07-21 15:38:37,474][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:38:42,084][root][INFO] - Done with the loop(s)
+[2026-07-21 15:38:42,086][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:38:42,088][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:38:42,091][root][INFO] - Computing the output proba files
+[2026-07-21 15:38:43,429][root][INFO] - Done with initial = True
+[2026-07-21 15:38:43,429][root][INFO] - ================================================================================
+[2026-07-21 15:38:43,429][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:38:43,429][root][INFO] - ================================================================================
+[2026-07-21 15:38:43,430][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:38:43,431][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:43,474][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:43,511][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:38:43,548][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:38:43,548][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:38:43,548][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:38:43,548][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:38:43,548][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:38:43,548][root][INFO] -   - Transform applied: True
+[2026-07-21 15:38:43,548][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:39:02,412][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:39:02,412][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:39:02,412][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:39:02,412][root][INFO] - ================================================================================
+[2026-07-21 15:39:02,412][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:39:02,412][root][INFO] - ================================================================================
+[2026-07-21 15:39:02,413][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:02,459][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:02,499][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:02,538][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:39:02,538][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:39:02,538][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:39:02,538][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:39:02,538][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:39:02,538][root][INFO] -   - Transform applied: False
+[2026-07-21 15:39:02,538][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:39:07,121][root][INFO] - Done with the loop(s)
+[2026-07-21 15:39:07,122][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:39:07,124][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:39:07,127][root][INFO] - Computing the output proba files
+[2026-07-21 15:39:08,491][root][INFO] - Done with initial = True
+[2026-07-21 15:39:08,491][root][INFO] - ================================================================================
+[2026-07-21 15:39:08,491][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:39:08,491][root][INFO] - ================================================================================
+[2026-07-21 15:39:08,493][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:39:08,494][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:08,537][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:08,575][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:08,612][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:39:08,612][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:39:08,612][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:39:08,612][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:39:08,612][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:39:08,612][root][INFO] -   - Transform applied: True
+[2026-07-21 15:39:08,612][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:39:24,328][root][INFO] - Done with the loop(s)
+[2026-07-21 15:39:24,332][root][INFO] - [ITERATION 2] Collected 11444 artificially added missing entries
+[2026-07-21 15:39:24,333][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 15:39:25,638][root][INFO] - Done with initial = False
+[2026-07-21 15:39:25,639][root][INFO] - ================================================================================
+[2026-07-21 15:39:25,639][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 15:39:25,639][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 15:39:25,639][root][INFO] - ================================================================================
+[2026-07-21 15:39:25,641][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:25,682][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:25,720][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:39:25,756][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 15:39:27,396][root][INFO] - Done with test dataset processing
+[2026-07-21 15:39:27,396][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 15:39:27,396][root][INFO] - [TEST] Collected 1638 artificially added missing entries
+[2026-07-21 15:39:28,615][root][INFO] - ================================================================================
+[2026-07-21 15:39:28,615][root][INFO] - Test dataset analysis completed
+[2026-07-21 15:39:28,615][root][INFO] - ================================================================================
+[2026-07-21 15:39:46,814][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:39:46,814][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_npz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:39:46,814][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_npz/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:39:46,814][root][INFO] - ================================================================================
+[2026-07-21 15:39:46,814][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:39:46,814][root][INFO] - ================================================================================
+[2026-07-21 15:39:47,887][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:39:47,888][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:39:47,888][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:39:47,888][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:39:47,888][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:39:47,888][root][INFO] -   - Transform applied: False
+[2026-07-21 15:39:47,888][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:39:50,683][root][INFO] - Done with the loop(s)
+[2026-07-21 15:39:50,685][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:39:50,686][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:39:50,690][root][INFO] - Computing the output proba files
+[2026-07-21 15:39:52,044][root][INFO] - Done with initial = True
+[2026-07-21 15:39:52,044][root][INFO] - ================================================================================
+[2026-07-21 15:39:52,044][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:39:52,044][root][INFO] - ================================================================================
+[2026-07-21 15:39:52,045][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:39:53,121][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:39:53,122][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:39:53,122][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:39:53,122][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:39:53,122][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:39:53,122][root][INFO] -   - Transform applied: True
+[2026-07-21 15:39:53,122][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:40:07,097][root][INFO] - Done with the loop(s)
+[2026-07-21 15:40:07,100][root][INFO] - [ITERATION 2] Collected 11532 artificially added missing entries
+[2026-07-21 15:40:07,101][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 15:40:08,447][root][INFO] - Done with initial = False
+[2026-07-21 15:40:08,447][root][INFO] - ================================================================================
+[2026-07-21 15:40:08,447][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 15:40:08,447][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 15:40:08,447][root][INFO] - ================================================================================
+[2026-07-21 15:40:09,526][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 15:40:10,870][root][INFO] - Done with test dataset processing
+[2026-07-21 15:40:10,870][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 15:40:10,870][root][INFO] - [TEST] Collected 1612 artificially added missing entries
+[2026-07-21 15:40:12,073][root][INFO] - ================================================================================
+[2026-07-21 15:40:12,073][root][INFO] - Test dataset analysis completed
+[2026-07-21 15:40:12,073][root][INFO] - ================================================================================
+[2026-07-21 15:42:19,689][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:42:19,689][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_npz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:42:19,690][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_npz/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:42:19,690][root][INFO] - ================================================================================
+[2026-07-21 15:42:19,690][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:42:19,690][root][INFO] - ================================================================================
+[2026-07-21 15:42:20,755][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:42:20,755][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:42:20,755][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:42:20,755][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:42:20,755][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:42:20,755][root][INFO] -   - Transform applied: False
+[2026-07-21 15:42:20,755][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:42:23,565][root][INFO] - Done with the loop(s)
+[2026-07-21 15:42:23,567][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:42:23,569][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:42:23,572][root][INFO] - Computing the output proba files
+[2026-07-21 15:42:24,910][root][INFO] - Done with initial = True
+[2026-07-21 15:42:24,910][root][INFO] - ================================================================================
+[2026-07-21 15:42:24,910][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:42:24,910][root][INFO] - ================================================================================
+[2026-07-21 15:42:24,911][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:42:26,002][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:42:26,002][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:42:26,002][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:42:26,002][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:42:26,002][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:42:26,002][root][INFO] -   - Transform applied: True
+[2026-07-21 15:42:26,002][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:42:39,980][root][INFO] - Done with the loop(s)
+[2026-07-21 15:42:39,983][root][INFO] - [ITERATION 2] Collected 11580 artificially added missing entries
+[2026-07-21 15:42:39,985][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 15:42:41,314][root][INFO] - Done with initial = False
+[2026-07-21 15:42:41,314][root][INFO] - ================================================================================
+[2026-07-21 15:42:41,314][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 15:42:41,314][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 15:42:41,314][root][INFO] - ================================================================================
+[2026-07-21 15:42:42,378][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 15:42:43,732][root][INFO] - Done with test dataset processing
+[2026-07-21 15:42:43,732][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 15:42:43,732][root][INFO] - [TEST] Collected 1604 artificially added missing entries
+[2026-07-21 15:42:44,958][root][INFO] - ================================================================================
+[2026-07-21 15:42:44,958][root][INFO] - Test dataset analysis completed
+[2026-07-21 15:42:44,958][root][INFO] - ================================================================================
+[2026-07-21 15:43:42,733][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 15:43:42,733][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 15:43:42,733][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 15:43:42,733][root][INFO] - ================================================================================
+[2026-07-21 15:43:42,733][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 15:43:42,733][root][INFO] - ================================================================================
+[2026-07-21 15:43:42,734][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:42,782][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:42,821][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:42,859][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:43:42,860][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:43:42,860][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:43:42,860][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:43:42,860][root][INFO] -   - Initial iteration: True
+[2026-07-21 15:43:42,860][root][INFO] -   - Transform applied: False
+[2026-07-21 15:43:42,860][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:43:47,463][root][INFO] - Done with the loop(s)
+[2026-07-21 15:43:47,464][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 15:43:47,466][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 15:43:47,469][root][INFO] - Computing the output proba files
+[2026-07-21 15:43:48,848][root][INFO] - Done with initial = True
+[2026-07-21 15:43:48,849][root][INFO] - ================================================================================
+[2026-07-21 15:43:48,849][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 15:43:48,849][root][INFO] - ================================================================================
+[2026-07-21 15:43:48,850][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 15:43:48,851][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:48,895][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:48,935][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:43:48,973][root][INFO] - Datasets loaded successfully
+[2026-07-21 15:43:48,973][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 15:43:48,973][root][INFO] -   - Val dataset size: 896
+[2026-07-21 15:43:48,973][root][INFO] -   - Test dataset size: 896
+[2026-07-21 15:43:48,973][root][INFO] -   - Initial iteration: False
+[2026-07-21 15:43:48,973][root][INFO] -   - Transform applied: True
+[2026-07-21 15:43:48,973][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 15:44:04,899][root][INFO] - Done with the loop(s)
+[2026-07-21 15:44:04,902][root][INFO] - [ITERATION 2] Collected 11765 artificially added missing entries
+[2026-07-21 15:44:04,903][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-21 15:44:06,222][root][INFO] - Done with initial = False
+[2026-07-21 15:44:06,222][root][INFO] - ================================================================================
+[2026-07-21 15:44:06,222][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 15:44:06,222][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 15:44:06,222][root][INFO] - ================================================================================
+[2026-07-21 15:44:06,224][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:44:06,266][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:44:06,304][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 15:44:06,342][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 15:44:07,947][root][INFO] - Done with test dataset processing
+[2026-07-21 15:44:07,947][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 15:44:07,948][root][INFO] - [TEST] Collected 1580 artificially added missing entries
+[2026-07-21 15:44:09,170][root][INFO] - ================================================================================
+[2026-07-21 15:44:09,170][root][INFO] - Test dataset analysis completed
+[2026-07-21 15:44:09,170][root][INFO] - ================================================================================
+[2026-07-21 16:06:40,317][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-21 16:06:40,317][root][INFO] - {'dataset_name': 'INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-21 16:06:40,317][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5/constants.py: NUM_FEATURES=24, DIVIDER=3, N_KEYPOINTS=8, SEQ_LENGTH=60
+[2026-07-21 16:06:40,317][root][INFO] - ================================================================================
+[2026-07-21 16:06:40,317][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-21 16:06:40,318][root][INFO] - ================================================================================
+[2026-07-21 16:06:40,319][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:40,364][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:40,404][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:40,443][root][INFO] - Datasets loaded successfully
+[2026-07-21 16:06:40,443][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 16:06:40,443][root][INFO] -   - Val dataset size: 896
+[2026-07-21 16:06:40,443][root][INFO] -   - Test dataset size: 896
+[2026-07-21 16:06:40,443][root][INFO] -   - Initial iteration: True
+[2026-07-21 16:06:40,443][root][INFO] -   - Transform applied: False
+[2026-07-21 16:06:40,443][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 16:06:45,084][root][INFO] - Done with the loop(s)
+[2026-07-21 16:06:45,086][root][INFO] - [ITERATION 1] Collected 11063 original missing entries
+[2026-07-21 16:06:45,087][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-21 16:06:45,091][root][INFO] - Computing the output proba files
+[2026-07-21 16:06:46,445][root][INFO] - Done with initial = True
+[2026-07-21 16:06:46,445][root][INFO] - ================================================================================
+[2026-07-21 16:06:46,445][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-21 16:06:46,445][root][INFO] - ================================================================================
+[2026-07-21 16:06:46,446][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-21 16:06:46,447][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:46,492][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:46,531][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:06:46,569][root][INFO] - Datasets loaded successfully
+[2026-07-21 16:06:46,569][root][INFO] -   - Train dataset size: 7040
+[2026-07-21 16:06:46,569][root][INFO] -   - Val dataset size: 896
+[2026-07-21 16:06:46,569][root][INFO] -   - Test dataset size: 896
+[2026-07-21 16:06:46,569][root][INFO] -   - Initial iteration: False
+[2026-07-21 16:06:46,569][root][INFO] -   - Transform applied: True
+[2026-07-21 16:06:46,569][root][INFO] - Starting to process train data with 7040 samples...
+[2026-07-21 16:07:02,492][root][INFO] - Done with the loop(s)
+[2026-07-21 16:07:02,495][root][INFO] - [ITERATION 2] Collected 11737 artificially added missing entries
+[2026-07-21 16:07:02,497][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 6
+[2026-07-21 16:07:03,806][root][INFO] - Done with initial = False
+[2026-07-21 16:07:03,806][root][INFO] - ================================================================================
+[2026-07-21 16:07:03,806][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-21 16:07:03,806][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-21 16:07:03,806][root][INFO] - ================================================================================
+[2026-07-21 16:07:03,808][root][WARNING] - Global max_dataset/min_dataset missing in train/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:07:03,851][root][WARNING] - Global max_dataset/min_dataset missing in val/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:07:03,888][root][WARNING] - Global max_dataset/min_dataset missing in test/config_00 attributes. Using arbitrary bounds.
+[2026-07-21 16:07:03,925][root][INFO] - Starting to process test data with 896 samples...
+[2026-07-21 16:07:05,579][root][INFO] - Done with test dataset processing
+[2026-07-21 16:07:05,579][root][INFO] - [TEST] Collected 1131 original missing entries
+[2026-07-21 16:07:05,579][root][INFO] - [TEST] Collected 1652 artificially added missing entries
+[2026-07-21 16:07:06,824][root][INFO] - ================================================================================
+[2026-07-21 16:07:06,824][root][INFO] - Test dataset analysis completed
+[2026-07-21 16:07:06,824][root][INFO] - ================================================================================
+[2026-07-22 11:11:09,194][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-07-22 11:11:09,194][root][INFO] - {'dataset_name': 'MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-07-22 11:11:09,195][root][INFO] - Loaded constants from /home/hippolyte/projects/my_DISK/datasets/MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz/constants.py: NUM_FEATURES=27, DIVIDER=3, N_KEYPOINTS=9, SEQ_LENGTH=60
+[2026-07-22 11:11:09,195][root][INFO] - ================================================================================
+[2026-07-22 11:11:09,195][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-07-22 11:11:09,195][root][INFO] - ================================================================================
+[2026-07-22 11:11:09,941][root][INFO] - Datasets loaded successfully
+[2026-07-22 11:11:09,941][root][INFO] -   - Train dataset size: 4096
+[2026-07-22 11:11:09,941][root][INFO] -   - Val dataset size: 512
+[2026-07-22 11:11:09,941][root][INFO] -   - Test dataset size: 512
+[2026-07-22 11:11:09,941][root][INFO] -   - Initial iteration: True
+[2026-07-22 11:11:09,941][root][INFO] -   - Transform applied: False
+[2026-07-22 11:11:09,941][root][INFO] - Starting to process train data with 4096 samples...
+[2026-07-22 11:11:12,857][root][INFO] - Done with the loop(s)
+[2026-07-22 11:11:12,859][root][INFO] - [ITERATION 1] Collected 12496 original missing entries
+[2026-07-22 11:11:12,861][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: 8
+[2026-07-22 11:11:12,865][root][INFO] - Computing the output proba files
+[2026-07-22 11:11:14,186][root][INFO] - Done with initial = True
+[2026-07-22 11:11:14,186][root][INFO] - ================================================================================
+[2026-07-22 11:11:14,186][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-07-22 11:11:14,186][root][INFO] - ================================================================================
+[2026-07-22 11:11:14,187][root][INFO] - Proba files are generated,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-07-22 11:11:14,904][root][INFO] - Datasets loaded successfully
+[2026-07-22 11:11:14,904][root][INFO] -   - Train dataset size: 4096
+[2026-07-22 11:11:14,904][root][INFO] -   - Val dataset size: 512
+[2026-07-22 11:11:14,904][root][INFO] -   - Test dataset size: 512
+[2026-07-22 11:11:14,904][root][INFO] -   - Initial iteration: False
+[2026-07-22 11:11:14,904][root][INFO] -   - Transform applied: True
+[2026-07-22 11:11:14,904][root][INFO] - Starting to process train data with 4096 samples...
+[2026-07-22 11:11:20,717][root][INFO] - Done with the loop(s)
+[2026-07-22 11:11:20,720][root][INFO] - [ITERATION 2] Collected 3186 artificially added missing entries
+[2026-07-22 11:11:20,720][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-07-22 11:11:21,963][root][INFO] - Done with initial = False
+[2026-07-22 11:11:21,963][root][INFO] - ================================================================================
+[2026-07-22 11:11:21,963][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-07-22 11:11:21,963][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-07-22 11:11:21,963][root][INFO] - ================================================================================
+[2026-07-22 11:11:22,680][root][INFO] - Starting to process test data with 512 samples...
+[2026-07-22 11:11:23,245][root][INFO] - Done with test dataset processing
+[2026-07-22 11:11:23,245][root][INFO] - [TEST] Collected 1149 original missing entries
+[2026-07-22 11:11:23,245][root][INFO] - [TEST] Collected 544 artificially added missing entries
+[2026-07-22 11:11:24,395][root][INFO] - ================================================================================
+[2026-07-22 11:11:24,395][root][INFO] - Test dataset analysis completed
+[2026-07-22 11:11:24,395][root][INFO] - ================================================================================
