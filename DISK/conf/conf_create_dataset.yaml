@@ -31,7 +31,12 @@ drop_keypoints: # should be a list with formatting like the input_files entry
 random_kp: false
 random_kp_seed: 42
 
-sequential: true 
+# sequential: true splits EACH input file along its own timeline into 70/15/15 train/val/test,
+# so every recording (and, for calms21_json, every individual mouse) appears in all three
+# splits -- same session in train and test, which makes evaluation optimistic.
+# false assigns each whole file to one split (see compute_partition_groups, which keeps a
+# CalMS21 sequence's two mice together), so a given mouse-session lands in exactly one split.
+sequential: false
 # type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json
 file_type: calms21_json
 #mat_dannce
@@ -53,7 +58,7 @@ visual_skeleton:
   # if true, skip dataset creation entirely (can take minutes) and just (re-)generate
   # visualizations for a dataset that already exists at datasets/${dataset_name} -- for
   # iterating on transforms/avg_mode/num_samples below without re-running the full pipeline.
-  only: true
+  only: false
   # list from 'VI' (ViewInvariant), 'VI-fixed', 'VI-rot', 'NC' (NormalizeCube) -- only one of the
   # VI variants is applied per link even if several are listed together (VI-rot > VI-fixed > VI
   # priority), NC stacks on top of whichever VI variant is present.

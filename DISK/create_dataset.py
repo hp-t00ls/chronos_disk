@@ -21,36 +21,61 @@ from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
 
 CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
-# One CalMS21 json file holds many sequences x 2 mice; each is expanded into its own virtual
-# "file path" (see expand_calms21_input_files below), so this cache avoids re-parsing the same
-# (potentially large) json file once per sequence/mouse within a single create_dataset run.
+# One CalMS21 json file holds several top-level GROUPS -- a single annotator for task1, five
+# annotation styles for task2, seven behaviour groups for task3 -- each holding many sequences
+# x 2 mice. Every (group, sequence, mouse) is expanded into its own virtual "file path" (see
+# expand_calms21_input_files below), so this cache avoids re-parsing the same json once per
+# mouse. It deliberately holds only ONE file at a time: a full CalMS21 input set is ~8 GB of
+# json on disk and several times that once parsed into Python objects, so retaining every file
+# at once would exhaust memory. Both the expansion pass and the main per-file loop walk
+# input_files in the same order, so one slot still means one parse per file per pass.
 _calms21_json_cache = {}
 
 def _load_calms21_sequences(json_path):
+    """Return the raw {group_key: {seq_name: seq_data}} mapping for a CalMS21 json."""
     if json_path not in _calms21_json_cache:
+        _calms21_json_cache.clear()
         with open(json_path, 'r') as opened_file:
-            raw_data = json.load(opened_file)
-        annotator_id = list(raw_data.keys())[0]
-        _calms21_json_cache[json_path] = raw_data[annotator_id]
+            _calms21_json_cache[json_path] = json.load(opened_file)
     return _calms21_json_cache[json_path]
 
 def expand_calms21_input_files(input_files):
     """
     A CalMS21 json file holds many (sequence, mouse) pairs rather than one continuous
     recording, unlike every other supported format. Expand each json path in input_files into
-    one virtual path per (sequence, mouse) -- "{json_path}#{seq_name}#{mouse_idx}" -- mirroring
-    each mouse as its own individual-mouse sample (doubling the sequence count), matching the
-    convention already used in results/big_picture/visu.py. All-NaN mice are dropped.
+    one virtual path per (group, sequence, mouse) -- "{json_path}#{group_key}#{seq_name}#
+    {mouse_idx}" -- mirroring each mouse as its own individual-mouse sample (doubling the
+    sequence count), matching the convention already used in results/big_picture/visu.py.
+    All-NaN mice are dropped.
+
+    EVERY top-level group is expanded, not just the first: task2's five annotator groups and
+    task3's seven behaviour groups hold DISJOINT sequences (verified: zero sequence-name
+    overlap between groups), so taking only the first group silently discarded 53% of the
+    available mouse-sequences (272 of 584 for the six-file CalMS21 set). The group key is part
+    of the virtual path because sequence names are only guaranteed unique within a group.
     """
     expanded = []
     for f in input_files:
-        sequences = _load_calms21_sequences(f)
-        for seq_name, seq_data in sequences.items():
-            raw_kpts = np.array(seq_data['keypoints'])
-            for mouse_idx in range(raw_kpts.shape[1]):
-                if not np.all(np.isnan(raw_kpts[:, mouse_idx, :, :])):
-                    expanded.append(f"{f}#{seq_name}#{mouse_idx}")
+        raw_data = _load_calms21_sequences(f)
+        for group_key, sequences in raw_data.items():
+            for seq_name, seq_data in sequences.items():
+                raw_kpts = np.array(seq_data['keypoints'])
+                for mouse_idx in range(raw_kpts.shape[1]):
+                    if not np.all(np.isnan(raw_kpts[:, mouse_idx, :, :])):
+                        expanded.append(f"{f}#{group_key}#{seq_name}#{mouse_idx}")
     return expanded
+
+def _provenance_label(f, file_type):
+    """
+    Short but unambiguous source name, stored as the h5 'file_N' attr. For calms21_json, f is a
+    virtual path whose seq_name itself contains '/' (e.g. 'task1/train/mouse079_...'), so a
+    plain os.path.basename would silently drop both the json file and the group key -- and two
+    groups can reuse a sequence name. Keep the whole virtual path, minus the json's directory.
+    """
+    if file_type == 'calms21_json' and '#' in f:
+        json_path, rest = f.split('#', 1)
+        return f'{os.path.basename(json_path)}#{rest}'
+    return os.path.basename(f)
 
 def compute_partition_groups(input_files, file_type):
     """
@@ -58,8 +83,11 @@ def compute_partition_groups(input_files, file_type):
     (group_index % 10, see the main per-file loop) is computed per GROUP rather than per raw
     file -- ensuring files that must stay together in the same split land in the same
     partition. For calms21_json, both mice of one sequence share a virtual-path prefix
-    ("{json_path}#{seq_name}") and are grouped together, so a sequence's two mice never get
-    split across train/val/test. Every other format has exactly one file per group (group
+    ("{json_path}#{group_key}#{seq_name}") and are grouped together, so a sequence's two mice
+    never get split across train/val/test. NOTE this only has any effect when sequential is
+    false -- the sequential branch of the main loop splits every file across all three
+    partitions by time and ignores the per-file assignment entirely.
+    Every other format has exactly one file per group (group
     index == position among input_files), so this is a no-op there -- identical behavior to
     using i_file directly.
     """
@@ -263,10 +291,10 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
 
     elif file_type == 'calms21_json':
         ## for CalMS21 (2D mouse social behavior); f is a virtual path produced by
-        ## expand_calms21_input_files: "{json_path}#{seq_name}#{mouse_idx}"
-        json_path, seq_name, mouse_idx = f.rsplit('#', 2)
+        ## expand_calms21_input_files: "{json_path}#{group_key}#{seq_name}#{mouse_idx}"
+        json_path, group_key, seq_name, mouse_idx = f.rsplit('#', 3)
         mouse_idx = int(mouse_idx)
-        sequences = _load_calms21_sequences(json_path)
+        sequences = _load_calms21_sequences(json_path)[group_key]
         raw_kpts = np.array(sequences[seq_name]['keypoints'])
         # raw_kpts is (T, mouse, xy, keypoint) -- transpose the last two axes after slicing a
         # mouse so it becomes (T, keypoint, xy), matching this function's (timesteps,
@@ -618,7 +646,7 @@ def create_dataset(_cfg: DictConfig) -> None:
                         slice_data, slice_time = new_data[start_idx:end_idx], new_time_vect[start_idx:end_idx]
                         
                         fl_data, fl_time = slice_data.transpose(1, 0, 2), slice_time / _cfg.subsampling_freq
-                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=os.path.basename(f), is_full_length=True)
+                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True)
 
                         chopped_data, len_, _ = chop_coordinates_in_timeseries(slice_time, slice_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                         if len(chopped_data) > 0:
@@ -631,7 +659,7 @@ def create_dataset(_cfg: DictConfig) -> None:
                         chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
                         _append_to_h5_partition(h5_files[nan_name][partition], config_name, keypoints, chopped_3d, len_)
                     
-                    _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=os.path.basename(f), is_full_length=True)
+                    _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True)
             else:
                 # Legacy NPZ RAM-Accumulation implementation
                 if _cfg.sequential:
@@ -649,7 +677,7 @@ def create_dataset(_cfg: DictConfig) -> None:
                             npz_fl_data[sub_ds][(nan_name, part)].append(sub_slice.reshape(crop_len, -1))
                             npz_fl_time[sub_ds][(nan_name, part)].append(sub_time / _cfg.subsampling_freq)
                             npz_fl_maxlen[sub_ds][(nan_name, part)].append(crop_len)
-                            npz_fl_files[sub_ds][(nan_name, part)].append(os.path.basename(f))
+                            npz_fl_files[sub_ds][(nan_name, part)].append(_provenance_label(f, _cfg.file_type))
                 else:
                     chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                     if len(chopped_data) > 0:
@@ -658,13 +686,17 @@ def create_dataset(_cfg: DictConfig) -> None:
                         npz_fl_data[sub_ds][(nan_name, partition)].append(new_data.reshape(new_data.shape[0], -1))
                         npz_fl_time[sub_ds][(nan_name, partition)].append(new_time_vect / _cfg.subsampling_freq)
                         npz_fl_maxlen[sub_ds][(nan_name, partition)].append(new_data.shape[0])
-                        npz_fl_files[sub_ds][(nan_name, partition)].append(os.path.basename(f))
+                        npz_fl_files[sub_ds][(nan_name, partition)].append(_provenance_label(f, _cfg.file_type))
 
         del data, new_data
         if dataset_format == 'npz':
-            # Only npz mode accumulates data in RAM across all files (h5 mode streams each
-            # file straight to disk and retains nothing), so this is where gc.collect() has
-            # actual cyclic garbage to reclaim -- skip the full-scan cost for h5 mode.
+            # Only npz mode accumulates OUTPUT samples in RAM across all files (h5 mode streams
+            # each file's chunk straight to disk and retains no output), so this is where
+            # gc.collect() has actual cyclic garbage to reclaim -- skip the full-scan cost for
+            # h5 mode. Note this says nothing about INPUT: _calms21_json_cache sits upstream of
+            # the streaming and holds parsed source json, so peak RAM in h5 mode is still
+            # (largest single json parse + whatever that cache retains). That is why the cache
+            # is bounded to one file rather than left to grow with len(input_files).
             gc.collect()
 
     # Finalize HDF5 vs NPZ Saving
