@@ -19,7 +19,7 @@ import glob
 from tqdm import tqdm
 import itertools
 import h5py
-from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5
 from DISK.utils.transforms import init_transforms
@@ -274,10 +274,18 @@ def my_app(_cfg: DictConfig) -> None:
     # Use the custom collate function ONLY for Chronos
     collate = functools.partial(chronos_collate_fn, max_divider=group_max_divider) if 'chronos_disk' in net_type else None
 
+    # Keep the worker pool alive across epochs: each worker opens its own lazy h5 handle on its
+    # first read (see SupervisedDataset._get_sample), so respawning them every epoch means
+    # tearing down and reopening every handle each time for no benefit. Must stay False when
+    # n_cpus == 0, where DataLoader rejects persistent_workers outright.
+    persistent = _cfg.training.n_cpus > 0
+
     train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size, shuffle=True,
-                              num_workers=_cfg.training.n_cpus, collate_fn=collate)
+                              num_workers=_cfg.training.n_cpus, collate_fn=collate,
+                              persistent_workers=persistent)
     val_loader = DataLoader(combined_val_ds, batch_size=_cfg.training.batch_size, shuffle=False,
-                            num_workers=_cfg.training.n_cpus, collate_fn=collate)
+                            num_workers=_cfg.training.n_cpus, collate_fn=collate,
+                            persistent_workers=persistent)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
     if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton:
@@ -394,6 +402,12 @@ def my_app(_cfg: DictConfig) -> None:
 
         logging.info('Caching fixed val samples...')
         fixed_val_cache = [fixed_val_dataset[i] for i in range(len(fixed_val_dataset))]
+        # This loop indexes the dataset from the PARENT process, which opens a parent-side h5
+        # handle -- and the train_loader re-forks its workers after this point, so every worker
+        # would inherit it. HDF5 handles must not be shared across a fork; close it here so each
+        # worker keeps opening its own. The cache above already holds every sample in RAM, so
+        # nothing downstream needs the file again.
+        close_h5_handles(fixed_val_dataset)
         val_loader = DataLoader(fixed_val_cache, batch_size=_cfg.training.batch_size,
                                 shuffle=False, num_workers=0, collate_fn=collate)
         logging.info('Fixed val set cached with default hole generation')
