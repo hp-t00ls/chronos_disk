@@ -345,6 +345,64 @@ class ViewInvariant(Transform):
             raise ValueError
 
 
+class ViewInvariant_fixed(ViewInvariant):
+    """
+    Same SVD-based view-invariant rotation as ViewInvariant, but resolves the SVD sign
+    ambiguity using the animal's own direction of motion instead of hardcoded keypoint
+    identities (unlike transforms_fixed_VI.py's ViewInvariant, which hardcodes which keypoint
+    is at the front/back via front_idx/post_idx).
+
+    THE AMBIGUITY: SVD/PCA returns a principal AXIS (a line), not a directed vector -- the sign
+    of each singular vector is arbitrary (numerically, A[:, k] and -A[:, k] are equally valid
+    solutions). ViewInvariant.compute_transform() picks one of these axes as "facing forward"
+    but has no way to know which end is the actual front of the animal, so the resulting
+    canonical orientation can flip 180 degrees essentially at random from sample to sample.
+
+    THE FIX: animals overwhelmingly move in the direction they're facing, so the barycenter's
+    net displacement over the sample window is a keypoint-name-agnostic "facing forward" prior.
+    The chosen axis is flipped (angle += pi) whenever it points opposite to that net motion --
+    but only when the trajectory is "straight enough" to be a reliable signal, measured as
+    straightness = ||net displacement|| / (total path length walked), a scale-independent ratio
+    in [0, 1] (1 = perfectly straight line, 0 = doubled back to the start) so no per-dataset
+    distance threshold tuning is needed. Below min_straightness, the sample is considered too
+    close to stationary/wandering and the SVD's natural sign is left as-is -- there's no
+    reliable name-agnostic signal in that case either way.
+    """
+    def __init__(self, min_straightness=0.5, **kwargs):
+        super().__init__(**kwargs)
+        self.min_straightness = min_straightness
+
+    def __str__(self):
+        return 'ViewInvariant_fixed'
+
+    def compute_transform(self, x):
+        barycenter, A, index_vect, angle = super().compute_transform(x)
+
+        # Net displacement of the whole-body barycenter over the sample, in the XY plane only --
+        # the plane this transform actually rotates in (see the class docstring above).
+        per_frame_barycenter = np.nanmean(x[:, :, :2], axis=1)  # (T, 2)
+        valid = ~np.any(np.isnan(per_frame_barycenter), axis=1)
+        valid_frames = per_frame_barycenter[valid]
+
+        if len(valid_frames) >= 2:
+            steps = np.diff(valid_frames, axis=0)
+            path_length = np.sum(np.linalg.norm(steps, axis=1))
+            net_displacement = valid_frames[-1] - valid_frames[0]
+            net_distance = np.linalg.norm(net_displacement)
+            straightness = net_distance / path_length if path_length > 1e-9 else 0.0
+
+            if straightness >= self.min_straightness:
+                vectx = A[:2, index_vect]
+                if np.dot(vectx, net_displacement) < 0:
+                    # the chosen axis points opposite to the direction of travel -- flip it.
+                    # Equivalent to recomputing angle with -vectx instead of vectx: since
+                    # angle = -arctan2(vectx[1], vectx[0]), negating vectx shifts angle by pi
+                    # (mod 2*pi), and sin/cos downstream are periodic so no wrapping is needed.
+                    angle = angle + np.pi
+
+        return barycenter, A, index_vect, angle
+
+
 class NormalizeCube(Transform):
     """
     See: https://github.com/shlizee/Predict-Cluster/blob/master/ucla_demo.ipynb

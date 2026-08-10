@@ -1,4 +1,5 @@
 import os
+import glob
 import tqdm
 import shutil
 import numpy as np
@@ -50,6 +51,26 @@ def expand_calms21_input_files(input_files):
                 if not np.all(np.isnan(raw_kpts[:, mouse_idx, :, :])):
                     expanded.append(f"{f}#{seq_name}#{mouse_idx}")
     return expanded
+
+def compute_partition_groups(input_files, file_type):
+    """
+    Map each entry in input_files to a partition-group index, so train/val/test assignment
+    (group_index % 10, see the main per-file loop) is computed per GROUP rather than per raw
+    file -- ensuring files that must stay together in the same split land in the same
+    partition. For calms21_json, both mice of one sequence share a virtual-path prefix
+    ("{json_path}#{seq_name}") and are grouped together, so a sequence's two mice never get
+    split across train/val/test. Every other format has exactly one file per group (group
+    index == position among input_files), so this is a no-op there -- identical behavior to
+    using i_file directly.
+    """
+    group_key_to_index = {}
+    groups = []
+    for f in input_files:
+        key = f.rsplit('#', 1)[0] if file_type == 'calms21_json' else f
+        if key not in group_key_to_index:
+            group_key_to_index[key] = len(group_key_to_index)
+        groups.append(group_key_to_index[key])
+    return groups
 
 def chop_coordinates_in_timeseries(time_vect: np.array,
                                    coordinates: np.array,
@@ -376,11 +397,66 @@ def write_constants_h5(h5_path, cfg, keypoints, extra=None, divider=3):
         for k, v in attrs.items():
             h5f.attrs[k] = v
 
+def run_visual_skeleton(basedir, dataset_names, visual_skeleton_cfg):
+    """
+    Generate skeleton visualizations for already-created datasets. Shared by both the normal
+    end-of-create_dataset flow and visual_skeleton.only's early-exit path (see create_dataset),
+    so the two never drift out of sync.
+    """
+    logging.info("==================================================")
+    logging.info("Starting automatic skeleton visualization...")
+
+    from DISK.utils.visualize_transforms import generate_all_visualizations_for_dataset
+    transform_names = list(visual_skeleton_cfg.get('transforms', []) or [])
+    avg_mode = visual_skeleton_cfg.get('avg_mode', False)
+    num_samples = visual_skeleton_cfg.get('num_samples', 50)
+    seed = visual_skeleton_cfg.get('seed', None)
+
+    for dataset_name in dataset_names:
+        dataset_path = os.path.join(basedir, 'datasets', dataset_name)
+        plots_dir = os.path.join(dataset_path, 'plots')
+        try:
+            out_files = generate_all_visualizations_for_dataset(
+                dataset_path, transform_names, avg_mode, num_samples=num_samples,
+                root_path=basedir, output_dir=plots_dir, seed=seed,
+            )
+            logging.info(f"Generated {len(out_files)} skeleton visualization(s) for {dataset_name}:")
+            for out_file in out_files:
+                logging.info(f"  {out_file}")
+        except Exception as e:
+            logging.error(f"[ERROR][CREATE_DATASET] Skeleton visualization failed for {dataset_name}: {e}")
+
+
 @hydra.main(version_base=None, config_path="conf", config_name="conf_create_dataset")
 def create_dataset(_cfg: DictConfig) -> None:
     basedir = hydra.utils.get_original_cwd()
     logging.info(f'[BASEDIR] {basedir}')
     outputdir = os.path.join(basedir, 'datasets', _cfg.dataset_name)
+
+    visual_skeleton_cfg = _cfg.get('visual_skeleton', {})
+    if visual_skeleton_cfg.get('only', False):
+        # Skip dataset creation entirely (can take minutes) and just (re-)generate
+        # visualizations for a dataset that already exists on disk -- e.g. to iterate on
+        # visual_skeleton.transforms/avg_mode/num_samples without re-running the full pipeline.
+        # NOTE: outputdir itself always exists by this point -- Hydra creates hydra.run.dir
+        # (datasets/${dataset_name}) before create_dataset()'s body even runs -- so check for
+        # actual dataset content (constants.py for npz, or a dataset_w-*.h5 file), not just
+        # directory existence.
+        has_npz_constants = os.path.exists(os.path.join(outputdir, 'constants.py'))
+        has_h5_dataset = len(glob.glob(os.path.join(outputdir, 'dataset_w-*.h5'))) > 0
+        if not (has_npz_constants or has_h5_dataset):
+            raise FileNotFoundError(
+                f"visual_skeleton.only=True but no dataset found at {outputdir} "
+                f"(no constants.py or dataset_w-*.h5) -- create it first with visual_skeleton.only=False."
+            )
+        if not visual_skeleton_cfg.get('enabled', False):
+            raise ValueError("visual_skeleton.only=True requires visual_skeleton.enabled=True as well.")
+        logging.info(f"visual_skeleton.only=True: skipping dataset creation, "
+                     f"visualizing existing dataset at {outputdir}")
+        run_visual_skeleton(basedir, [_cfg.dataset_name], visual_skeleton_cfg)
+        print('______ End of create_dataset (visual_skeleton.only) ______')
+        return
+
     os.makedirs(outputdir, exist_ok=True)
 
     th_std = 0.2 if 'DF3D' in _cfg.dataset_name else 0
@@ -446,11 +522,14 @@ def create_dataset(_cfg: DictConfig) -> None:
     old_keypoints = None
     observed_divider = None
 
+    partition_groups = compute_partition_groups(_cfg.input_files, _cfg.file_type)
+
     pbar = tqdm.tqdm(enumerate(_cfg.input_files), total=len(_cfg.input_files))
     for i_file, f in pbar:
-        if i_file % 10 == 1:
+        group_idx = partition_groups[i_file]
+        if group_idx % 10 == 1:
             partition = 'val'
-        elif i_file % 10 == 2:
+        elif group_idx % 10 == 2:
             partition = 'test'
         else:
             partition = 'train'
@@ -582,7 +661,11 @@ def create_dataset(_cfg: DictConfig) -> None:
                         npz_fl_files[sub_ds][(nan_name, partition)].append(os.path.basename(f))
 
         del data, new_data
-        gc.collect()
+        if dataset_format == 'npz':
+            # Only npz mode accumulates data in RAM across all files (h5 mode streams each
+            # file straight to disk and retains nothing), so this is where gc.collect() has
+            # actual cyclic garbage to reclaim -- skip the full-scan cost for h5 mode.
+            gc.collect()
 
     # Finalize HDF5 vs NPZ Saving
     if dataset_format == 'h5':
@@ -673,6 +756,11 @@ def create_dataset(_cfg: DictConfig) -> None:
                 logging.info(f"Probability missing files generation completed for {dataset_name}.")
             except subprocess.CalledProcessError as e:
                 logging.error(f"[ERROR][CREATE_DATASET] Subprocess failed for {dataset_name} with exit code {e.returncode}")
+
+    ### AUTO SKELETON VISUALIZATION (post-transform)
+    visual_skeleton_cfg = _cfg.get('visual_skeleton', {})
+    if visual_skeleton_cfg.get('enabled', False):
+        run_visual_skeleton(basedir, generated_dataset_names, visual_skeleton_cfg)
 
     print('______ End of create_dataset ______')
 

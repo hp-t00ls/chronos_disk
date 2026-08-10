@@ -12,7 +12,7 @@ warnings.filterwarnings("ignore")
 
 # --- IMPORTS ---
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file
+from DISK.utils.utils import read_constant_file, read_constants_from_h5
 
 # Import Standard Transforms
 from DISK.utils.transforms import Normalize, ViewInvariant as StandardVI, NormalizeCube
@@ -55,11 +55,45 @@ SAMPLES = 50 # Number of trajectories to process
 # EXTRACTION LOGIC
 # ==========================================
 def load_constants(dataset_path):
-    return read_constant_file(os.path.join(dataset_path,'constants.py'))
+    constants_path = os.path.join(dataset_path, 'constants.py')
+    if os.path.exists(constants_path):
+        return read_constant_file(constants_path)
+    # h5-format datasets store constants as root attrs instead of a constants.py file
+    for h5_name in ('dataset_w-all-nans.h5', 'dataset_w-0-nans.h5'):
+        h5_path = os.path.join(dataset_path, h5_name)
+        if os.path.exists(h5_path):
+            return read_constants_from_h5(h5_path)
+    raise FileNotFoundError(f'Neither constants.py nor a dataset h5 file found in {dataset_path}')
 
-def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi_fixed=False, use_vi_rot=False, use_nc=False, export_coord=False):
+def list_dataset_configs(dataset_path, root_path=None):
+    """
+    Returns the list of config names available in a dataset's train split (e.g. ['config_00',
+    'config_01', ...] for a multi-skeleton h5 dataset like data_salad). For a legacy npz dataset
+    or an h5 dataset with a single config, returns [None] -- a single implicit "config", meaning
+    extract_points' legacy pooled path (config_name=None) is safe to use as-is.
+    """
     const = load_constants(dataset_path)
     dataset_name = dataset_path.split('datasets/')[-1]
+    root_path = root_path if root_path is not None else ROOT_PATH
+    result = load_datasets(dataset_name, const, transform=[], dataset_type='supervised',
+                           suffix='_w-0-nans', root_path=root_path, return_per_config=True)
+    if len(result) != 4:
+        return [None]
+    train_ds_list = result[3]
+    names = []
+    for ds in train_ds_list:
+        group_name = getattr(ds, 'group_name', None)
+        names.append(group_name.split('/')[-1] if group_name else 'unknown_config')
+    # de-duplicate while preserving order
+    seen = set()
+    unique_names = [n for n in names if not (n in seen or seen.add(n))]
+    return unique_names if unique_names else [None]
+
+def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi_fixed=False, use_vi_rot=False, use_nc=False, export_coord=False, root_path=None, config_name=None, seed=None):
+    const = load_constants(dataset_path)
+    dataset_name = dataset_path.split('datasets/')[-1]
+    root_path = root_path if root_path is not None else ROOT_PATH
+    divider = const.DIVIDER
 
     transform_list = []
 
@@ -121,16 +155,40 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
         print(f"  + Adding NormalizeCube transform")
         transform_list.append(NormalizeCube(proba=1, divider=const.DIVIDER, verbose=0, outputdir=None))
     
-    print(f"Loading {dataset_name}...")
-    ds, _, _ = load_datasets(dataset_name, const, transform=transform_list, 
-                             dataset_type='supervised', suffix='_w-0-nans', root_path=ROOT_PATH)
-    
-    if len(ds) == 0: return {}, [], transform_list, []
+    print(f"Loading {dataset_name}" + (f" [config: {config_name}]" if config_name else "") + "...")
+    if config_name is not None:
+        # Per-config sampling -- REQUIRED for multi-config h5 datasets (e.g. data_salad), where
+        # different configs have different keypoint sets/counts/orders. Sampling from a single
+        # config's own dataset (rather than the ConcatDataset across all configs) and using that
+        # config's own keypoint_names avoids the crash/silent-mislabeling bug that pooling
+        # everything under the dataset's global (first-config-only) const.KEYPOINTS caused.
+        result = load_datasets(dataset_name, const, transform=transform_list,
+                               dataset_type='supervised', suffix='_w-0-nans', root_path=root_path,
+                               return_per_config=True)
+        train_ds_list = result[3] if len(result) == 4 else []
+        matches = [d for d in train_ds_list
+                  if (getattr(d, 'group_name', '') or '').split('/')[-1] == config_name]
+        if not matches:
+            print(f"  [WARNING] Config '{config_name}' not found in {dataset_name}; skipping.")
+            return {}, [], transform_list, [], divider
+        ds = matches[0]
+        keypoint_names = ds.keypoint_names
+    else:
+        # Legacy pooled path -- only safe for datasets with a single (or no) config, since it
+        # labels every sampled point using the dataset's single global keypoint list.
+        ds, _, _ = load_datasets(dataset_name, const, transform=transform_list, 
+                                 dataset_type='supervised', suffix='_w-0-nans', root_path=root_path)
+        keypoint_names = const.KEYPOINTS
 
-    indices = np.random.permutation(len(ds))[:min(num_samples, len(ds))]
+    if len(ds) == 0: return {}, [], transform_list, [], divider
+
+    # Local RandomState (not the global np.random state) so this is reproducible when seed is
+    # given, without perturbing any other unrelated random draws elsewhere in the process.
+    rng = np.random.RandomState(seed) if seed is not None else np.random
+    indices = rng.permutation(len(ds))[:min(num_samples, len(ds))]
     
     # Store points per keypoint for 3D plot
-    kp_data = {kp: [] for kp in const.KEYPOINTS}
+    kp_data = {kp: [] for kp in keypoint_names}
     
     # Store rows for TSV export
     tsv_rows = []
@@ -161,11 +219,11 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
             
             # Ensure proper shape
             if x.ndim == 2:
-                # If (T, F) where F = K*3, reshape to (T, K, 3)
+                # If (T, F) where F = K*divider, reshape to (T, K, divider)
                 T, F = x.shape
-                if F % 3 == 0:
-                    K = F // 3
-                    x = x.reshape(T, K, 3)
+                if F % divider == 0:
+                    K = F // divider
+                    x = x.reshape(T, K, divider)
             
             # Skip frame range slicing here - will be applied after concatenation
             if x.shape[0] == 0:
@@ -173,23 +231,24 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
             
             extracted_count += 1
             
-            # x shape: (Time, Keypoints, 3)
-            if x.ndim != 3 or x.shape[2] != 3:
+            # x shape: (Time, Keypoints, divider) -- divider is 2 (x,y) or 3 (x,y,z)
+            if x.ndim != 3 or x.shape[2] != divider:
                 print(f"    [Skip] Sample {idx}: invalid shape {x.shape}")
                 extracted_count -= 1
                 continue
             
             if average_mode:
-                # Collapse Time -> (Keypoints, 3)
+                # Collapse Time -> (Keypoints, divider)
                 x_mean = np.nanmean(x, axis=0) 
-                for k, kp_name in enumerate(const.KEYPOINTS):
+                for k, kp_name in enumerate(keypoint_names):
                     if np.sum(np.abs(x_mean[k])) > 1e-5:
                         kp_data[kp_name].append(x_mean[k])
                         if export_coord:
-                            # Format: Sample_ID, Keypoint, X, Y, Z
-                            tsv_rows.append(f"{idx}\t{kp_name}\t{x_mean[k][0]:.6f}\t{x_mean[k][1]:.6f}\t{x_mean[k][2]:.6f}")
+                            # Format: Sample_ID, Keypoint, X, Y[, Z]
+                            coords_str = "\t".join(f"{v:.6f}" for v in x_mean[k])
+                            tsv_rows.append(f"{idx}\t{kp_name}\t{coords_str}")
             else:
-                for k, kp_name in enumerate(const.KEYPOINTS):
+                for k, kp_name in enumerate(keypoint_names):
                     if SELECTED_KEYPOINTS is not None and kp_name not in SELECTED_KEYPOINTS:
                         continue
                     trace = x[:, k, :]
@@ -199,11 +258,12 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
                         kp_data[kp_name].append(valid_points)
                     
                     if export_coord:
-                        # Format: Sample_ID, Keypoint, Frame, X, Y, Z
+                        # Format: Sample_ID, Keypoint, Frame, X, Y[, Z]
                         for frame_idx, is_valid in enumerate(valid_mask):
                             if is_valid:
                                 pt = trace[frame_idx]
-                                tsv_rows.append(f"{idx}\t{kp_name}\t{frame_idx}\t{pt[0]:.6f}\t{pt[1]:.6f}\t{pt[2]:.6f}")
+                                coords_str = "\t".join(f"{v:.6f}" for v in pt)
+                                tsv_rows.append(f"{idx}\t{kp_name}\t{frame_idx}\t{coords_str}")
 
         except Exception as e:
             traceback.print_exc()
@@ -220,7 +280,7 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
     if average_mode:
         for kp, coords_list in kp_data.items():
             if coords_list:
-                final_output[kp] = np.mean(np.stack(coords_list), axis=0).reshape(1, 3)
+                final_output[kp] = np.mean(np.stack(coords_list), axis=0).reshape(1, divider)
     else:
         for kp, list_of_arrays in kp_data.items():
             if list_of_arrays:
@@ -232,16 +292,24 @@ def extract_points(dataset_path, num_samples, average_mode, use_vi=False, use_vi
     
     print(f"  Final output: {len(final_output)} keypoints with concatenated data")
             
-    return final_output, const.KEYPOINTS, transform_list, tsv_rows
+    return final_output, keypoint_names, transform_list, tsv_rows, divider
 
 # ==========================================
 # PLOTTING
 # ==========================================
-def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_list, num_samples):
+def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_list, num_samples, divider=3, output_dir=None, config_name=None):
+    is_3d = divider >= 3
+    output_dir = output_dir if output_dir is not None else OUTPUT_DIR
+    os.makedirs(output_dir, exist_ok=True)
+
     mode_str = "Mean Skeleton" if average_mode else "Raw Cloud"
-    print(f"Generating Interactive 3D Plot ({mode_str})...")
-    
+    print(f"Generating Interactive {'3D' if is_3d else '2D'} Plot ({mode_str})...")
+
     dataset_name = dataset_path.split('datasets/')[-1]
+    if config_name:
+        # Fold the config into the display/file name so multiple configs' visualizations
+        # (e.g. a data_salad dataset) never collide or get confused for one another.
+        dataset_name = f"{dataset_name}/{config_name}"
 
     fig = go.Figure()
 
@@ -262,17 +330,15 @@ def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_lis
         if kp not in data_dict: continue
         
         points = data_dict[kp]
-        
-        if not average_mode and len(points) > 3000:
-            indices = np.random.choice(len(points), 3000, replace=False)
-            points = points[indices]
+        # No subsampling cap: every accumulated point is plotted, regardless of num_samples.
+        # Large num_samples values can produce a correspondingly large/slow-to-render HTML file.
 
         marker_size = 8 if average_mode else 2
         opacity = 1.0 if average_mode else 0.6
         symbol = 'diamond' if average_mode else 'circle'
 
-        fig.add_trace(go.Scatter3d(
-            x=points[:, 0], y=points[:, 1], z=points[:, 2],
+        trace_kwargs = dict(
+            x=points[:, 0], y=points[:, 1],
             mode='markers+text' if average_mode else 'markers',
             name=kp,
             text=[kp] if average_mode else None,
@@ -284,23 +350,32 @@ def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_lis
                 symbol=symbol,
                 opacity=opacity
             ),
-            hovertemplate=f"<b>{kp}</b><br>x: %{{x:.2f}}<br>y: %{{y:.2f}}<br>z: %{{z:.2f}}"
-        ))
+        )
+        if is_3d:
+            trace_kwargs['z'] = points[:, 2]
+            trace_kwargs['hovertemplate'] = f"<b>{kp}</b><br>x: %{{x:.2f}}<br>y: %{{y:.2f}}<br>z: %{{z:.2f}}"
+            fig.add_trace(go.Scatter3d(**trace_kwargs))
+        else:
+            trace_kwargs['hovertemplate'] = f"<b>{kp}</b><br>x: %{{x:.2f}}<br>y: %{{y:.2f}}"
+            fig.add_trace(go.Scatter(**trace_kwargs))
 
-    scene_settings = dict(
-        xaxis_title='X', yaxis_title='Y', zaxis_title='Z',
-        xaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
-        yaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
-        zaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
-    )
-
-    if REPRESENTATION_MODE:
-        scene_settings.update(dict(
-            aspectmode='manual', 
-            aspectratio=dict(x=1, y=1, z=3) 
-        ))
+    if is_3d:
+        scene_settings = dict(
+            xaxis_title='X', yaxis_title='Y', zaxis_title='Z',
+            xaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
+            yaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
+            zaxis=dict(backgroundcolor="rgba(0,0,0,0)", gridcolor="lightgray", showbackground=True),
+        )
+        if REPRESENTATION_MODE:
+            scene_settings.update(dict(aspectmode='manual', aspectratio=dict(x=1, y=1, z=3)))
+        else:
+            scene_settings.update(dict(aspectmode='data'))
     else:
-        scene_settings.update(dict(aspectmode='data'))
+        # 2D: plain x/y axes instead of a 3D scene, with equal aspect ratio (a "square", not a "cube")
+        axis_2d_settings = dict(
+            xaxis=dict(title='X', gridcolor="lightgray"),
+            yaxis=dict(title='Y', gridcolor="lightgray", scaleanchor='x', scaleratio=1),
+        )
 
     if average_mode and len(data_dict) > 1:
         all_coords = np.concatenate(list(data_dict.values()), axis=0)
@@ -309,14 +384,19 @@ def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_lis
         for i, kp in enumerate(keypoint_names):
             if kp in data_dict:
                 pt = data_dict[kp][0]
-                fig.add_trace(go.Scatter3d(
-                    x=[centroid[0], pt[0]], y=[centroid[1], pt[1]], z=[centroid[2], pt[2]],
+                line_kwargs = dict(
+                    x=[centroid[0], pt[0]], y=[centroid[1], pt[1]],
                     mode='lines',
                     line=dict(color=color_map[kp], width=2),
                     opacity=0.3,
                     showlegend=False,
                     hoverinfo='skip'
-                ))
+                )
+                if is_3d:
+                    line_kwargs['z'] = [centroid[2], pt[2]]
+                    fig.add_trace(go.Scatter3d(**line_kwargs))
+                else:
+                    fig.add_trace(go.Scatter(**line_kwargs))
 
     # Naming Logic Based on Applied Transforms
     if any(isinstance(t, ViewInvariant_Rotation) for t in transform_list):
@@ -342,17 +422,125 @@ def plot_3d(data_dict, keypoint_names, dataset_path, average_mode, transform_lis
         fname_parts.append("NormalizeCube")
         
     fname_suffix = "_".join(fname_parts) if fname_parts else ""
-    
-    fig.update_layout(
+
+    layout_kwargs = dict(
         title=f"{mode_str}: {dataset_name}<br>({num_samples} Samples)",
-        scene=scene_settings,
         margin=dict(r=0, b=0, l=0, t=80),
         legend=dict(itemsizing='constant', title="Keypoints", yanchor="top", y=0.9, xanchor="left", x=0.05)
     )
+    if is_3d:
+        layout_kwargs['scene'] = scene_settings
+    else:
+        layout_kwargs.update(axis_2d_settings)
+    fig.update_layout(**layout_kwargs)
+
     fname = f"viz_{fname_suffix}_{num_samples}_samples_{'mean' if average_mode else 'cloud'}_{dataset_name.replace('/', '_')}.html" if fname_suffix else f"viz_{num_samples}_samples_{'mean' if average_mode else 'cloud'}_{dataset_name.replace('/', '_')}.html"
-    out_file = os.path.join(OUTPUT_DIR, fname)
+    out_file = os.path.join(output_dir, fname)
     fig.write_html(out_file)
     print(f"✅ Saved HTML to: {os.path.abspath(out_file)}")
+    return out_file
+
+def generate_visualization(dataset_path, transform_names, avg_mode, num_samples=50, root_path=None, output_dir=None, config_name=None, label_config=True, seed=None):
+    """
+    Programmatic entry point for create_dataset.py's visual_skel integration (as opposed to the
+    __main__ CLI below). Builds the same interactive point-cloud/mean-skeleton HTML as the CLI,
+    from a plain list of transform name strings instead of individual boolean flags.
+
+    :param transform_names: list of strings among 'VI', 'VI-fixed', 'VI-rot', 'NC'
+    :param avg_mode: True for a single mean-skeleton plot, False for a point-cloud of all samples
+    :param config_name: for a multi-config h5 dataset, which config to SAMPLE from (see
+        list_dataset_configs). Required to be correct/safe whenever a dataset has more than one
+        config -- leaving it None pools across configs using only the first config's keypoint
+        list, which silently mislabels or crashes on other configs' data.
+    :param label_config: whether to also fold config_name into the output filename/title. Set
+        False when the dataset only has one config, so single-config datasets (the common case)
+        don't get a redundant "_config_00" in every filename -- sampling is still config-aware
+        regardless of this flag, only the display/naming is affected.
+    :return: path to the generated HTML file, or None if the dataset had no data to plot
+    """
+    transform_names = [str(t) for t in (transform_names or [])]
+    use_vi = 'VI' in transform_names
+    use_vi_fixed = 'VI-fixed' in transform_names
+    use_vi_rot = 'VI-rot' in transform_names
+    use_nc = 'NC' in transform_names
+
+    data, kp_names, transform_list, _, divider = extract_points(
+        dataset_path, num_samples, avg_mode,
+        use_vi=use_vi, use_vi_fixed=use_vi_fixed, use_vi_rot=use_vi_rot, use_nc=use_nc,
+        export_coord=False, root_path=root_path, config_name=config_name, seed=seed,
+    )
+    if len(data) == 0:
+        print(f"[visualize_transforms] No data found for {dataset_path} (config={config_name}), skipping visualization.")
+        return None
+    return plot_3d(data, kp_names, dataset_path, avg_mode, transform_list, num_samples,
+                    divider=divider, output_dir=output_dir,
+                    config_name=(config_name if label_config else None))
+
+def generate_all_visualizations(dataset_path, transform_names, avg_mode, num_samples=50, root_path=None, output_dir=None, config_name=None, label_config=True, seed=None):
+    """
+    Generates one visualization per transform combination: a no-transforms baseline, each
+    individual transform alone, and (only if more than one transform is listed) all of them
+    combined -- e.g. transform_names=['NC', 'VI'] produces 4 combos: (), ('NC',), ('VI',),
+    ('NC', 'VI'). Combos are deduplicated, so a single-transform list produces 2 combos (none +
+    that one), not 3.
+
+    Cloud mode (every sample point) is always generated for each combo. If avg_mode is True, the
+    mean-skeleton version of each of those same combos is ALSO generated, additively -- not as a
+    replacement for the cloud-mode links.
+
+    :return: list of output HTML paths (skipping any combo that produced no data)
+    """
+    transform_names = list(transform_names or [])
+
+    combos = [()]
+    for t in transform_names:
+        combos.append((t,))
+    if len(transform_names) > 1:
+        combos.append(tuple(transform_names))
+
+    seen = set()
+    unique_combos = []
+    for combo in combos:
+        key = tuple(sorted(combo))
+        if key not in seen:
+            seen.add(key)
+            unique_combos.append(combo)
+
+    modes = [False]  # cloud mode is always generated
+    if avg_mode:
+        modes.append(True)  # avg_mode adds the mean-skeleton versions on top
+
+    out_paths = []
+    for combo in unique_combos:
+        for mode in modes:
+            out = generate_visualization(dataset_path, list(combo), mode, num_samples=num_samples,
+                                          root_path=root_path, output_dir=output_dir,
+                                          config_name=config_name, label_config=label_config,
+                                          seed=seed)
+            if out:
+                out_paths.append(out)
+    return out_paths
+
+def generate_all_visualizations_for_dataset(dataset_path, transform_names, avg_mode, num_samples=50, root_path=None, output_dir=None, seed=None):
+    """
+    Top-level entry point: discovers every config in the dataset (list_dataset_configs) and
+    calls generate_all_visualizations once per config, so multi-config h5 datasets (e.g.
+    data_salad) get one clean, correctly-labeled set of links per skeleton instead of one
+    combined/mislabeled plot mixing all configs together. For a single-config or npz dataset,
+    this is equivalent to calling generate_all_visualizations directly.
+
+    :return: list of all output HTML paths across every config
+    """
+    configs = list_dataset_configs(dataset_path, root_path=root_path)
+    label_config = len(configs) > 1  # only disambiguate filenames when there's actually more than one config
+    out_paths = []
+    for config_name in configs:
+        out_paths.extend(generate_all_visualizations(
+            dataset_path, transform_names, avg_mode, num_samples=num_samples,
+            root_path=root_path, output_dir=output_dir, config_name=config_name,
+            label_config=label_config, seed=seed,
+        ))
+    return out_paths
 
 # ==========================================
 # MAIN
@@ -390,7 +578,7 @@ if __name__ == "__main__":
         args.dataset = os.path.join(DATASETS_BASE_DIR, args.dataset)
     # ------------------------------------
 
-    data, kp_names, transform_list, tsv_rows = extract_points(
+    data, kp_names, transform_list, tsv_rows, divider = extract_points(
         args.dataset, 
         args.samples, 
         args.average, 
@@ -404,7 +592,7 @@ if __name__ == "__main__":
     if len(data) == 0:
         print("❌ No data found.")
     else:
-        plot_3d(data, kp_names, args.dataset, args.average, transform_list, args.samples)
+        plot_3d(data, kp_names, args.dataset, args.average, transform_list, args.samples, divider=divider)
 
         # Export TSV if requested
         if args.coord and tsv_rows:
@@ -420,12 +608,13 @@ if __name__ == "__main__":
             tsv_name = f"coords_{fname_suffix}_{args.samples}_samples_{mode_str}_{dataset_name}.tsv"
             tsv_path = os.path.join(OUTPUT_DIR, tsv_name)
             
+            coord_cols = "\t".join(['X', 'Y', 'Z'][:divider])
             with open(tsv_path, "w") as f:
-                # Dynamic header based on mode
+                # Dynamic header based on mode and dimensionality
                 if args.average:
-                    f.write("Sample_ID\tKeypoint\tX\tY\tZ\n")
+                    f.write(f"Sample_ID\tKeypoint\t{coord_cols}\n")
                 else:
-                    f.write("Sample_ID\tKeypoint\tFrame\tX\tY\tZ\n")
+                    f.write(f"Sample_ID\tKeypoint\tFrame\t{coord_cols}\n")
                 f.write("\n".join(tsv_rows))
                 
             print(f"✅ Saved TSV to: {os.path.abspath(tsv_path)}")

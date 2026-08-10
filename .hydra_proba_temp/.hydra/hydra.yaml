@@ -114,13 +114,13 @@ hydra:
     - hydra.job.chdir=False
     - hydra.mode=RUN
     task:
-    - dataset_name=bogna_mocap_60_stride30_300Hz_to_60Hz/MoS1aD_CLB_config_06
+    - dataset_name=CalMS21_task1
     - indep_keypoints=True
     - merge_keypoints=False
   job:
     name: create_proba_missing_files
     chdir: false
-    override_dirname: dataset_name=bogna_mocap_60_stride30_300Hz_to_60Hz/MoS1aD_CLB_config_06,indep_keypoints=True,merge_keypoints=False
+    override_dirname: dataset_name=CalMS21_task1,indep_keypoints=True,merge_keypoints=False
     id: ???
     num: ???
     config_name: conf_proba_missing_files

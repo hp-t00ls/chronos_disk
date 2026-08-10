@@ -1,4 +1,5 @@
 import time
+import json
 
 import torch
 from torch.utils import data
@@ -58,7 +59,8 @@ def create_dataset_summary(dataset_path, file_format='npz'):
             except Exception as e:
                 logging.error(f"Error reading {file_path.name}: {e}")
  
-    elif file_format == 'h5':
+    config_keypoints = {}  # config_name -> list of keypoint names, for the legend printed below
+    if file_format == 'h5':
         for h5_path in dataset_path.glob('dataset_w-*-nans.h5'):
             variant = h5_path.stem.replace('dataset_', '')
             try:
@@ -69,7 +71,13 @@ def create_dataset_summary(dataset_path, file_format='npz'):
                         for config_name in h5f[split].keys():
                             grp = h5f[split][config_name]
                             if 'X' not in grp: continue
-                            
+
+                            if config_name not in config_keypoints and 'keypoints' in grp.attrs:
+                                try:
+                                    config_keypoints[config_name] = json.loads(grp.attrs['keypoints'])
+                                except (TypeError, ValueError):
+                                    pass
+
                             X = grp['X'] # Shape: (N, K, T, C)
                             N, K, T, C = X.shape
                             mean_len = f"{grp['lengths'][:].mean():.2f}" if 'lengths' in grp else f"{T:.2f}"
@@ -108,12 +116,27 @@ def create_dataset_summary(dataset_path, file_format='npz'):
     for line in summary_table.split('\n'):
         logging.info(line)
     logging.info("")
- 
+
+    # Keypoint legend: printed once per unique config (not once per Split/Variant row, which
+    # would repeat the same list many times over) -- this is what actually distinguishes configs
+    # from each other when a dataset was built from heterogeneous skeletons (e.g. data_salad).
+    legend_lines = []
+    if config_keypoints:
+        legend_lines.append("Config keypoints:")
+        for config_name in sorted(config_keypoints):
+            kps = config_keypoints[config_name]
+            legend_lines.append(f"  [{config_name}] {len(kps)} keypoints: {', '.join(str(k) for k in kps)}")
+        for line in legend_lines:
+            logging.info(line)
+        logging.info("")
+
     # Save TSV
     output_path = dataset_path / f'{dataset_name}_SUMMARY.tsv'
     with open(output_path, 'w') as f:
         f.write(f"Dataset: {dataset_name}\n")
         df[cols_to_use].to_csv(f, sep='\t', index=False)
+        if legend_lines:
+            f.write("\n" + "\n".join(legend_lines) + "\n")
  
     logging.info(f"Created: {output_path}")
  
@@ -184,8 +207,10 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
             train_dataset = data.ConcatDataset(train_ds_list) if train_ds_list else None
             val_dataset = data.ConcatDataset(val_ds_list) if val_ds_list else None
             test_dataset = data.ConcatDataset(test_ds_list) if test_ds_list else None
-        
-            
+
+            if return_per_config:
+                return train_dataset, val_dataset, test_dataset, train_ds_list
+
         elif dataset_type == 'full_length':
             train_ds_list, train_skipped = get_h5_datasets('fulllength_train', FullLengthDataset)
             val_ds_list, val_skipped = get_h5_datasets('fulllength_val', FullLengthDataset)
@@ -275,8 +300,15 @@ class ParentDataset(data.Dataset):
                 grp = f[group_name]
                 
                 if 'fulllength' in group_name:
-                    ds_indices = [k.split('_')[1] for k in grp.keys() if k.startswith('X_')]
-                    
+                    # h5py returns group keys in lexicographic order (e.g. '0','1','10','100',...,
+                    # '2',...), NOT numeric order -- sort by int value so position i really is
+                    # file i, matching how _get_sample below re-derives the real key from position.
+                    ds_indices = sorted(
+                        (k.split('_')[1] for k in grp.keys() if k.startswith('X_')),
+                        key=int,
+                    )
+                    self.fulllength_key_suffixes = ds_indices
+
                     if ds_indices:
                         self.dataset_len = len(ds_indices)
                         first_x_shape = grp[f'X_{ds_indices[0]}'].shape
@@ -307,7 +339,11 @@ class ParentDataset(data.Dataset):
                 if 'keypoints' in grp.attrs:
                     raw_kps = grp.attrs['keypoints']
                     if isinstance(raw_kps, str):
-                        self.keypoint_names = raw_kps.split(',')
+                        # keypoints is written as a JSON-encoded list (see json.dumps in
+                        # create_dataset.py's _append_to_h5_partition) -- parse it as JSON,
+                        # not by naively splitting the raw string on commas (which would
+                        # mangle it into fragments like '["nose"', ' "left_ear"', ...).
+                        self.keypoint_names = json.loads(raw_kps)
                     else:
                         self.keypoint_names = [k.decode('utf-8') if isinstance(k, bytes) else str(k) for k in raw_kps]
                 else:
@@ -650,9 +686,13 @@ class FullLengthDataset(ParentDataset):
             if self.h5_file is None:
                 self.h5_file = h5py.File(self.file_path, 'r')
                 self.h5_group = self.h5_file[self.group_name]
-                
+
+            # i_file is a POSITION in self.time (0..dataset_len-1); translate back to the real
+            # h5 key suffix via fulllength_key_suffixes, since h5 key order (lexicographic) does
+            # not match position order once there are 10+ files (see ParentDataset.__init__).
+            key_suffix = self.fulllength_key_suffixes[i_file]
             # HDF5 FullLength holds data natively as (K, T, C). We slice T on the disk.
-            raw_x = self.h5_group[f'X_{i_file}'][:, i_pos: i_pos + self.length_sample, :]
+            raw_x = self.h5_group[f'X_{key_suffix}'][:, i_pos: i_pos + self.length_sample, :]
             x = np.transpose(raw_x, (1, 0, 2)) # (K, T, C) -> (T, K, C)
             m = ~np.isnan(x)
         else:

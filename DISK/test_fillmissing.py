@@ -408,12 +408,12 @@ def evaluate(_cfg: DictConfig) -> None:
 
     total_elements = 0
     total_present = 0
+    logging.info("Dataset configs:")
     for ds, test_loader in zip(test_ds_list, test_loaders):
         group_name = getattr(ds, 'group_name', None)
         config_label = group_name.split('/')[-1] if group_name else 'unknown_config'
         kps = getattr(ds, 'keypoint_names', dataset_constants.KEYPOINTS)
-        logging.info(f"[{config_label}] {len(kps)} keypoints: {kps}")
-        logging.info(f"[{config_label}] {len(ds.keypoint_names)} keypoints: {ds.keypoint_names}")
+        logging.info(f"  [{config_label}] {len(kps)} keypoints: {', '.join(str(k) for k in kps)}")
         for data_dict in test_loader:
             mask = data_dict['mask_holes'].numpy()
             total_elements += mask.size
@@ -444,7 +444,6 @@ def evaluate(_cfg: DictConfig) -> None:
             id_sample = 0
             for ds, test_loader in zip(test_ds_list, test_loaders):
                 config_label = ds.group_name.split('/')[-1] if ds.group_name else 'unknown_config'
-                logging.info(f"[{config_label}] {len(ds.keypoint_names)} keypoints: {ds.keypoint_names}")
                 for ind, data_dict in tqdm.tqdm(enumerate(test_loader),
                                                 desc=f'Iterating on batch [{config_label}]',
                                                 total=len(test_loader)):

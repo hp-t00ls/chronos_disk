@@ -22,15 +22,13 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    # 
-    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_and_Pad_handled_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.alias}_${training.epochs}_epochs
-    # dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs_
+    # 
     # dir: results/models/${network.type}/train/${network.type}_not_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_disk_fair_comparison_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
     # dir: results/models/${network.type}/train/${network.type}_FFT_reset_optim_INH2B_FL2_to_${dataset.name}_${training.epochs}_epochs
@@ -62,12 +60,11 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: 
+  alias: CalMS21_task1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
-    - salad
-    - salad
+    - CalMS21_task1
     #- big_bogna_60_stride30_300Hz_to_60Hz
     #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
     #- CLB_drop_ankles_60_stride30_300Hz_to_60Hz
