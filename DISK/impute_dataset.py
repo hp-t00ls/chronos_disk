@@ -14,10 +14,11 @@ import pickle
 import h5py
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, load_checkpoint
+from DISK.utils.utils import read_constant_file, load_checkpoint, get_group_max_divider
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward
 from DISK.test_fillmissing import plot_save
+from DISK.main_fillmissing import get_data_paths
 from DISK.create_dataset import chop_coordinates_in_timeseries
 from DISK.utils.coordinates_utils import plot_sequence
 from DISK.models.graph import Graph
@@ -313,7 +314,18 @@ def evaluate(_cfg: DictConfig) -> None:
     logging.info('Loading prediction model...')
     # load model
     model_name = ''
-    model = construct_NN_model(cfg_model, dataset_constants, _cfg.dataset.skeleton_file, device)
+    if 'chronos_disk' in cfg_model.network.type.lower():
+        # This checkpoint's real channel width is its OWN training group's max DIVIDER, which
+        # may differ from this dataset's own DIVIDER (e.g. a model trained on a mixed 2D+3D
+        # group, applied to impute just the 2D dataset).
+        if hasattr(cfg_model.dataset, 'group') and cfg_model.dataset.group:
+            model_dataset_group = list(cfg_model.dataset.group)
+        else:
+            model_dataset_group = [cfg_model.dataset.name]
+        model_divider = get_group_max_divider(basedir, model_dataset_group, get_data_paths)
+    else:
+        model_divider = None
+    model = construct_NN_model(cfg_model, dataset_constants, _cfg.dataset.skeleton_file, device, model_divider=model_divider)
     for ini, name_item in enumerate(_cfg.evaluate.name_items):
         val = cfg_model[name_item[0]]
         for item in name_item[1:]:
@@ -398,7 +410,12 @@ def evaluate(_cfg: DictConfig) -> None:
 
                     de_out = feed_forward(transformed_data, mask_holes,  # 1 for missing, 0 for non-missing
                                           dataset_constants.DIVIDER, model, cfg_model,
+                                          model_divider=model_divider,
                                           key_padding_mask=bool_padding_mask)
+                    # A model trained on a mixed-dimensionality group outputs its group's max
+                    # DIVIDER worth of channels, which may exceed this dataset's own DIVIDER --
+                    # drop the extra (padded, meaningless for this dataset) channels.
+                    de_out = (de_out[0][..., :dataset_constants.DIVIDER], de_out[1])
                     # References for key_padding_mask for transformer
                     # https://pytorch.org/docs/stable/_modules/torch/nn/modules/activation.html#MultiheadAttention
                     # https://stackoverflow.com/questions/62629644/what-the-difference-between-att-mask-and-key-padding-mask-in-multiheadattnetion

@@ -4,18 +4,18 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: bogna_mocap_60_stride30_300Hz_to_60Hz
+dataset_name: CalMS21_task1
 # big_bogna_60_stride30_300Hz_to_60Hz
-format: npz
+format: h5
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
 
 # frequencies (in Hz):
 # original frequency of your data
-original_freq: 300
+original_freq: 30
 # subsampling_freq <= original_freq
 # equal if no subsampling desired
 # otherwise lower
-subsampling_freq: 60
+subsampling_freq: 30
 
 length: 60 # in number of timepoints at susampling_freq
 # a good rule of thumb is to put stride to length or length/2
@@ -32,32 +32,18 @@ random_kp: false
 random_kp_seed: 42
 
 sequential: true 
-# type_file should be one of the following: mat_dannce, mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5
-file_type: mat_qualisys  
-#mat_dannce 
-#mat_dannce 
+# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json
+file_type: calms21_json
+#mat_dannce
+#mat_dannce
 
 
 # Automatically generate probability missing files after dataset creation
 auto_create_proba_missing_files: true
 dlc_likelihood_threshold: 0.8
 
-data_salad: true
+data_salad: false
 
 input_files:
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S1_M14_MC2_FL2_12_09_2018_1300_proc_BIJ_5_11_2018_D.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S2_M15_MC2_FL2_12_09_2018_1350_proc_bij_5_11_2018_A.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S3_M1_MC3_FL2_12_09_2018_1450_proc_BIJ_5_11_2018_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S4_M19_MC2_FL2_12_09_2018_1540_proc_bij_5_11_2018_v2_C.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S5_M14_MC2_FL2_14_09_2018_1000_proc_bij_15_11_2018_C.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S6_M15_MC2_FL2_14_09_2018_1100_proc_bij_5_11_2018_D.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S7_M1_MC3_FL2_14_09_2018_1430_proc_bij_5_11_2018_A.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S8_M19_MC3_FL2_14_09_2018_1530_proc_bij_5_11_2018_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S9_M14_MC2_FL2_18_09_2018_1330_proc_bij_5_11_2018_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S10_M15_MC2_FL2_18_09_2018_1430_proc_bij_7_11_2018_C.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S2_M2_MC4_FL2_31_01_2019_14_00_proc_bij_4_3_2019_A.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S3_M3_MC4_FL2_31_01_2019_16_00_proc_bij_4_3_2019_B_UNFINISHED.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S4_M4_MC5_FL2_1_02_2019_15_00_proc_bij_5_3_2019_C.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S5_M5_MC5_FL2_1_02_2019_16_00_proc_bij_5_3_2019_D.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S6_M6_MC5_FL2_1_02_2019_17_00_proc_bij_5_3_2019_A.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S7_M1_MC4_FL2_4_02_2019_10_00_proc_bij_6_3_2019_C.mat
+- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json
+- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json

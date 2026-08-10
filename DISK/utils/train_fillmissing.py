@@ -156,23 +156,30 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
         valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
         mask_loss = mask_loss * valid_frames
 
+    # Channel 0 is used as a representative "is this timepoint missing" proxy for the whole
+    # row: every real coordinate channel shares the same per-(row,time) missingness pattern
+    # (mask_holes is expanded uniformly across channels). Channel 0 specifically because
+    # zero-padded channels (from mixing datasets of different DIVIDER in one group, see
+    # chronos_collate_fn) are always appended after the real channels, so channel 0 is always
+    # real -- unlike the last channel, which is the always-zero padding channel for any
+    # lower-dimensionality group and would make n_missing spuriously 0 for it.
     n_groups = group_ids.max().item() + 1
     per_group_losses = []
     for g in range(n_groups):
         row_mask = (group_ids == g)
-        n_missing = torch.sum(mask_loss[row_mask][..., -1])
+        n_missing = torch.sum(mask_loss[row_mask][..., 0])
         if n_missing == 0:
             raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
         group_loss = torch.sum(loss[row_mask] * mask_loss[row_mask]) / n_missing
         per_group_losses.append(torch.clamp(group_loss, -20, 20))
 
     loss_original = torch.mean(torch.stack(per_group_losses))
-    
+
     # NEW: Dictionary aggregation for multi-skeleton
     loss_per_kp_dict = None
     if batch_kp_names is not None:
         row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2)) # (BK,)
-        row_n_missing = torch.sum(mask_loss[..., -1], dim=1) # (BK,)
+        row_n_missing = torch.sum(mask_loss[..., 0], dim=1) # (BK,)
         
         loss_sum_dict = {}
         n_missing_dict = {}
@@ -285,6 +292,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         model_kwargs = dict(kwargs)
         model_kwargs.pop('group_ids', None)
         model_kwargs.pop('attention_mask', None)
+        model_kwargs.pop('channel_mask', None)  # consumed below for loss/RMSE masking, not by the model
 
         de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids,
                     attention_mask=attention_mask, **model_kwargs)
@@ -326,7 +334,14 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             batch_kp_names = kwargs.get('batch_kp_names', None)
             if group_ids_local is None:
                 raise ValueError("chronos_disk requires group_ids for tokenized training.")
-            
+
+            # Zero-padded coordinate channels (from mixing datasets of different DIVIDER in one
+            # group) must never count as "a hole to impute" -- exclude them from loss/RMSE here,
+            # once, so every downstream consumer of mask_holes_tensor inherits the fix for free.
+            channel_mask = kwargs.get('channel_mask', None)
+            if channel_mask is not None:
+                mask_holes_tensor = mask_holes_tensor * channel_mask.unsqueeze(1).to(mask_holes_tensor.dtype)
+
             rmse, rmse_per_kp = _rmse_mixed_k(
                 data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names
             )
@@ -347,7 +362,8 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp, rmse_per_kp
 
 
-def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_full=None, criterion_seq=None, **kwargs):
+def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_full=None, criterion_seq=None,
+                       model_dividers=None, **kwargs):
     """
 
     Parameters
@@ -360,6 +376,9 @@ def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_fu
     data_full : [optional] tensor of same shape as input_tensor_with_holes but without holes,
                 to compute the loss and RMSE
     criterion_seq : [optional] criterion of the loss
+    model_dividers : [optional] list (same length as models) of each model's own trained channel
+        width, for chronos_disk models trained on a mixed-dimensionality group -- may exceed
+        n_dim (the dataset being evaluated here). None entries mean "same as n_dim".
 
     Returns
     -------
@@ -376,18 +395,20 @@ def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_fu
     loss_out = []
     rmse_out = []
     loss_per_kp_out = []
-    for m, cfg in zip(models, cfgs):
+    for i, (m, cfg) in enumerate(zip(models, cfgs)):
+        model_divider = model_dividers[i] if model_dividers is not None else None
         if data_full is None or criterion_seq is None:
             out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(
-                data_with_holes, mask_holes, n_dim, m, cfg, 
-                data_full=data_full, criterion_seq=criterion_seq, **kwargs
+                data_with_holes, mask_holes, n_dim, m, cfg,
+                data_full=data_full, criterion_seq=criterion_seq, model_divider=model_divider, **kwargs
             )
             de_out.append(out)
             if uncertainty_estimate:
                 uncertainty_out.append(uncertainty_estimate)
         else:
-            out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(data_with_holes, mask_holes, n_dim, m, cfg,
-                                                   data_full=data_full, criterion_seq=criterion_seq, **kwargs)
+            out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(
+                data_with_holes, mask_holes, n_dim, m, cfg,
+                data_full=data_full, criterion_seq=criterion_seq, model_divider=model_divider, **kwargs)
             de_out.append(out)
             uncertainty_out.append(uncertainty_estimate)
             loss_out.append(loss.item())
@@ -401,7 +422,7 @@ def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_fu
 
 
 def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
-                 data_full=None, criterion_seq=None, **kwargs):
+                 data_full=None, criterion_seq=None, model_divider=None, **kwargs):
     """
 
     Parameters
@@ -414,6 +435,12 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
     data_full : [optional] tensor of same shape as input_tensor_with_holes but without holes,
                 to compute the loss and RMSE
     criterion_seq : [optional] criterion of the loss
+    model_divider : [optional] the model's own trained channel width, for a chronos_disk model
+        trained on a mixed-dimensionality group -- may exceed n_dim (this dataset's own
+        DIVIDER), in which case the coordinate channels are zero-padded up to model_divider
+        before being fed to the model, mirroring chronos_collate_fn's training-time padding.
+        None (the common case: single-dimensionality group, or a non-chronos_disk backbone)
+        means "same as n_dim", i.e. no padding.
     kwargs : additional arguments for the pytorch model
 
     Returns
@@ -429,19 +456,27 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
     loss_per_kp : [optional] per-keypoint loss tensor of shape (K,)
     """
     is_4d = data_with_holes.dim() == 4
-    
+    coord_width = model_divider if (model_divider is not None and model_divider > n_dim) else n_dim
+
+    def _pad_coords(coords):
+        if coord_width == n_dim:
+            return coords
+        pad_shape = list(coords.shape)
+        pad_shape[-1] = coord_width - n_dim
+        return torch.cat([coords, torch.zeros(*pad_shape, dtype=coords.dtype, device=coords.device)], dim=-1)
+
     # 1. Build input_tensor_with_holes dynamically based on dimensions
     if is_4d:
         if cfg.feed_data.mask:
-            input_tensor_with_holes = torch.cat([data_with_holes[..., :n_dim], mask_holes.unsqueeze(-1)], dim=-1)
+            input_tensor_with_holes = torch.cat([_pad_coords(data_with_holes[..., :n_dim]), mask_holes.unsqueeze(-1)], dim=-1)
         else:
-            input_tensor_with_holes = data_with_holes[..., :n_dim].float()
+            input_tensor_with_holes = _pad_coords(data_with_holes[..., :n_dim].float())
         input_tensor_with_holes[:, 1:, :, :] = input_tensor_with_holes[:, :-1, :, :].clone()
     else:
         if cfg.feed_data.mask:
-            input_tensor_with_holes = torch.cat([data_with_holes[..., :n_dim], mask_holes.unsqueeze(-1)], dim=-1)
+            input_tensor_with_holes = torch.cat([_pad_coords(data_with_holes[..., :n_dim]), mask_holes.unsqueeze(-1)], dim=-1)
         else:
-            input_tensor_with_holes = data_with_holes[..., :n_dim].float()
+            input_tensor_with_holes = _pad_coords(data_with_holes[..., :n_dim].float())
         input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
 
     # 2. Auto-reshape 4D test data to 3D for chronos_disk
@@ -452,22 +487,37 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
         input_tensor_with_holes = input_tensor_with_holes.transpose(1, 2).reshape(B * K, T, D_in)
         mask_holes = mask_holes.transpose(1, 2).reshape(B * K, T)
         if data_full is not None:
+            # Ground truth is never padded upstream (it's this dataset's real, unpadded data) --
+            # pad it here too so its last dim matches de_out's (coord_width), which the model
+            # produces whenever it was trained on a mixed-dimensionality group wider than n_dim.
+            data_full = _pad_coords(data_full)
             data_full = data_full.transpose(1, 2).reshape(B * K, T, data_full.shape[-1])
-        
+
         # Inject group_ids for the test script
         if 'group_ids' not in kwargs:
             kwargs['group_ids'] = torch.arange(B, device=data_with_holes.device).repeat_interleave(K)
+
+        # All rows here come from the same single dataset (n_dim channels real), so the
+        # channel_mask is uniform: mark the padded (coord_width - n_dim) channels as invalid.
+        if coord_width > n_dim and 'channel_mask' not in kwargs:
+            channel_mask = torch.zeros(B * K, coord_width, device=data_with_holes.device)
+            channel_mask[:, :n_dim] = 1.0
+            kwargs['channel_mask'] = channel_mask
         reshaped_for_chronos = True
 
     # 3. Apply model
+    # NOTE: pass coord_width (not n_dim) here -- input_tensor_with_holes and data_full were
+    # padded up to coord_width above whenever model_divider > n_dim, so apply_model's internal
+    # mask_holes_tensor = repeat_interleave(mask_holes, ..., dim=-1).reshape(data_full.shape)
+    # must expand to that same (already-padded) width or the reshape fails.
     if data_full is None or criterion_seq is None:
         ret = apply_model(
-            model, input_tensor_with_holes, mask_holes, n_dim, cfg,
+            model, input_tensor_with_holes, mask_holes, coord_width, cfg,
             data_full=None, criterion_seq=None, **kwargs
         )
     else:
         ret = apply_model(
-            model, input_tensor_with_holes, mask_holes, n_dim, cfg,
+            model, input_tensor_with_holes, mask_holes, coord_width, cfg,
             data_full=data_full, criterion_seq=criterion_seq, **kwargs
         )
 
@@ -520,9 +570,11 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
             extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
         if 'attention_mask' in data_dict:
             extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
+        if 'channel_mask' in data_dict:
+            extra_kwargs['channel_mask'] = data_dict['channel_mask'].to(device)
         if 'batch_kp_names' in data_dict:
             extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
-            
+
         max_len = (data_full.shape[0])
         data_full = data_full[:max_len]
         data_with_holes = data_with_holes[:max_len]
@@ -565,9 +617,13 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
         
     return ave_loss, ave_rmse, loss_original, ave_loss_per_kp, ave_rmse_per_kp
 
-def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
+def construct_NN_model(cfg, dataset_constants, skeleton_file, device, model_divider=None):
     """
     :args n_dim: 2 or 3, for 2D or 3D
+    :args model_divider: for chronos_disk multi-skeleton groups that mix datasets of different
+        DIVIDER (e.g. 2D + 3D), the group's max DIVIDER -- the model's channel width must fit
+        every dataset in the group, not just this one. Ignored by every other backbone, which
+        only ever trains on a single dataset and so always sizes from dataset_constants.DIVIDER.
     """
     dim = dataset_constants.DIVIDER + int(cfg.feed_data.mask)
     output_size = dataset_constants.DIVIDER * dataset_constants.N_KEYPOINTS
@@ -611,9 +667,10 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
                                  device=device)
     
     elif cfg.network.type == 'chronos_disk':
+        chronos_divider = model_divider if model_divider is not None else dataset_constants.DIVIDER
         model = AlternSTTransformer(
-            input_size=dim,   # dim = DIVIDER + mask if cfg.feed_data.mask else DIVIDER
-            output_size=dataset_constants.DIVIDER,
+            input_size=chronos_divider + int(cfg.feed_data.mask),   # coords (padded to group max) + mask
+            output_size=chronos_divider,
             max_seq_len=dataset_constants.SEQ_LENGTH,
             n_keypoints=dataset_constants.N_KEYPOINTS,
             cfg=cfg,

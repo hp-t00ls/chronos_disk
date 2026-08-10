@@ -19,6 +19,38 @@ import warnings
 from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
 
+CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
+# One CalMS21 json file holds many sequences x 2 mice; each is expanded into its own virtual
+# "file path" (see expand_calms21_input_files below), so this cache avoids re-parsing the same
+# (potentially large) json file once per sequence/mouse within a single create_dataset run.
+_calms21_json_cache = {}
+
+def _load_calms21_sequences(json_path):
+    if json_path not in _calms21_json_cache:
+        with open(json_path, 'r') as opened_file:
+            raw_data = json.load(opened_file)
+        annotator_id = list(raw_data.keys())[0]
+        _calms21_json_cache[json_path] = raw_data[annotator_id]
+    return _calms21_json_cache[json_path]
+
+def expand_calms21_input_files(input_files):
+    """
+    A CalMS21 json file holds many (sequence, mouse) pairs rather than one continuous
+    recording, unlike every other supported format. Expand each json path in input_files into
+    one virtual path per (sequence, mouse) -- "{json_path}#{seq_name}#{mouse_idx}" -- mirroring
+    each mouse as its own individual-mouse sample (doubling the sequence count), matching the
+    convention already used in results/big_picture/visu.py. All-NaN mice are dropped.
+    """
+    expanded = []
+    for f in input_files:
+        sequences = _load_calms21_sequences(f)
+        for seq_name, seq_data in sequences.items():
+            raw_kpts = np.array(seq_data['keypoints'])
+            for mouse_idx in range(raw_kpts.shape[1]):
+                if not np.all(np.isnan(raw_kpts[:, mouse_idx, :, :])):
+                    expanded.append(f"{f}#{seq_name}#{mouse_idx}")
+    return expanded
+
 def chop_coordinates_in_timeseries(time_vect: np.array,
                                    coordinates: np.array,
                                    stride: int = 1,
@@ -96,6 +128,8 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
     Supported formats:
        - .mat from QUALISYS software
        - .csv format with 3 columns per keypoints with names {kp}_x, {kp}_y, {kp}_z
+       - calms21_json: CalMS21 (2D, 7 keypoints per mouse); f must be a virtual path produced
+         by expand_calms21_input_files, not a raw .json path
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -206,9 +240,22 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         keypoints = [keypoints[n] for n in new_order]
         data = data[:, new_order]
 
+    elif file_type == 'calms21_json':
+        ## for CalMS21 (2D mouse social behavior); f is a virtual path produced by
+        ## expand_calms21_input_files: "{json_path}#{seq_name}#{mouse_idx}"
+        json_path, seq_name, mouse_idx = f.rsplit('#', 2)
+        mouse_idx = int(mouse_idx)
+        sequences = _load_calms21_sequences(json_path)
+        raw_kpts = np.array(sequences[seq_name]['keypoints'])
+        # raw_kpts is (T, mouse, xy, keypoint) -- transpose the last two axes after slicing a
+        # mouse so it becomes (T, keypoint, xy), matching this function's (timesteps,
+        # n_keypoints, 2D or 3D) return convention.
+        data = raw_kpts[:, mouse_idx, :, :].transpose(0, 2, 1)
+        keypoints = CALMS21_KEYPOINTS.copy()
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
-                         f'mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5')
+                         f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints
@@ -287,14 +334,14 @@ def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None
     else:
         cfg_grp.attrs['max_dist_bw_keypoints'] = max(cfg_grp.attrs['max_dist_bw_keypoints'], float(chunk_max_dist))
 
-def write_constants_py(out_dir, kps, cfg):
+def write_constants_py(out_dir, kps, cfg, divider=3):
     constant_file_path = os.path.join(out_dir, 'constants.py')
     logging.info(f'Writing constants.py to {constant_file_path}...')
     with open(constant_file_path, 'w') as opened_file:
-        txt = f"NUM_FEATURES = {len(kps) * 3}\n"
+        txt = f"NUM_FEATURES = {len(kps) * divider}\n"
         txt += f"KEYPOINTS = {kps}\n"
         txt += f"N_KEYPOINTS = {len(kps)}\n"
-        txt += f"DIVIDER = 3\n"
+        txt += f"DIVIDER = {divider}\n"
         txt += f"ORIG_FREQ = {cfg.original_freq}\n"
         txt += f"FREQ = {cfg.subsampling_freq}\n"
         txt += f"SEQ_LENGTH = {cfg.length}\n"
@@ -306,13 +353,13 @@ def write_constants_py(out_dir, kps, cfg):
         txt += f"KEYPOINT_ORDER_SEED = {cfg.get('random_kp_seed', 42)}\n"
         opened_file.write(txt)
 
-def write_constants_h5(h5_path, cfg, keypoints, extra=None):
+def write_constants_h5(h5_path, cfg, keypoints, extra=None, divider=3):
     extra = extra or {}
     attrs = {
-        'NUM_FEATURES': len(keypoints) * 3,
+        'NUM_FEATURES': len(keypoints) * divider,
         'KEYPOINTS': json.dumps(list(keypoints)),
         'N_KEYPOINTS': len(keypoints),
-        'DIVIDER': 3,
+        'DIVIDER': divider,
         'ORIG_FREQ': cfg.original_freq,
         'FREQ': cfg.subsampling_freq,
         'SEQ_LENGTH': cfg.length,
@@ -361,9 +408,16 @@ def create_dataset(_cfg: DictConfig) -> None:
             input_files.extend(files)
             for f in files:
                 file_to_source[f] = src
-        # Override input_files dynamically 
+        # Override input_files dynamically
         _cfg.input_files = input_files
-        
+
+    if _cfg.file_type == 'calms21_json':
+        # A CalMS21 json file holds many sequences x 2 mice rather than one continuous
+        # recording -- expand each configured json path into one virtual per-mouse-sequence
+        # path before the main per-file loop below, which otherwise expects one input file to
+        # be one continuous recording.
+        _cfg.input_files = expand_calms21_input_files(_cfg.input_files)
+
     # Initialize storage structures depending on format
     config_registry = {}
     if dataset_format == 'h5':
@@ -386,9 +440,11 @@ def create_dataset(_cfg: DictConfig) -> None:
         npz_fl_files = defaultdict(lambda: defaultdict(list))
         subds_to_keypoints = {}
         subds_to_files = defaultdict(list)
+        subds_to_divider = {}
 
     canonical_keypoint_order = None
     old_keypoints = None
+    observed_divider = None
 
     pbar = tqdm.tqdm(enumerate(_cfg.input_files), total=len(_cfg.input_files))
     for i_file, f in pbar:
@@ -407,7 +463,10 @@ def create_dataset(_cfg: DictConfig) -> None:
 
         begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0
         end = - _cfg.discard_end * _cfg.original_freq if _cfg.discard_end > 0 else len(data)
+        # keep at most 3 coordinate columns (drops e.g. a Qualisys residual/confidence 4th column);
+        # for genuinely 2D data (last dim < 3) this slice is a no-op, so it never truncates real coordinates
         data = data[begin: end, :, :3]
+        observed_divider = data.shape[-1]
 
         if _cfg.drop_keypoints is not None:
             indices = [keypoints.index(k) for k in _cfg.drop_keypoints if k in keypoints]
@@ -441,7 +500,8 @@ def create_dataset(_cfg: DictConfig) -> None:
                     raise ValueError(f'Legacy NPZ format requires uniform keypoints. Mismatch found in {f}')
             
             subds_to_keypoints[sub_ds] = keypoints
-            subds_to_files[sub_ds].append(f) 
+            subds_to_files[sub_ds].append(f)
+            subds_to_divider[sub_ds] = observed_divider
 
         if _cfg.fill_gap > 0:
             flattened_data = data.reshape(data.shape[0], -1)
@@ -526,11 +586,16 @@ def create_dataset(_cfg: DictConfig) -> None:
 
     # Finalize HDF5 vs NPZ Saving
     if dataset_format == 'h5':
+        if not config_registry:
+            raise ValueError(
+                'No input file was successfully processed (config_registry is empty) -- '
+                'check the [ERROR] logs above for why each input file failed to load.'
+            )
         for nan_name, h5f in h5_files.items():
             h5f.close()
             h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
-            keypoints = list(config_registry.keys())[0] if config_registry else keypoints
-            write_constants_h5(h5_path, _cfg, keypoints)
+            keypoints = list(config_registry.keys())[0]
+            write_constants_h5(h5_path, _cfg, keypoints, divider=observed_divider or 3)
         create_dataset_summary(outputdir, file_format='h5')
     else:
         for sub_ds in npz_ds.keys():
@@ -561,7 +626,7 @@ def create_dataset(_cfg: DictConfig) -> None:
                     np.savez(outputfile, X=sub_fulllength_data, time=sub_fulllength_time, files=np.array(npz_fl_files[sub_ds][(nan_name, partition)]))
             
             # Write independent constants.py and summary for each generated directory
-            write_constants_py(current_outdir, subds_to_keypoints[sub_ds], _cfg)
+            write_constants_py(current_outdir, subds_to_keypoints[sub_ds], _cfg, divider=subds_to_divider.get(sub_ds, 3))
             create_dataset_summary(current_outdir, file_format='npz')
 
             local_cfg = _cfg.copy()

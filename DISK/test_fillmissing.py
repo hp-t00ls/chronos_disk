@@ -21,7 +21,7 @@ import h5py
 
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
 from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, read_constants_from_h5, load_proba_from_h5, \
-    load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct
+    load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct, get_group_max_divider
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
 from DISK.utils.coordinates_utils import plot_sequence
@@ -253,9 +253,23 @@ def evaluate(_cfg: DictConfig) -> None:
     # 4. INITIALIZE MODELS
     logging.info('Loading prediction model...')
     models = []
+    model_dividers = []
     model_name = []
     for imodel, model_cfg in enumerate(model_configs):
-        models.append(construct_NN_model(model_cfg, dataset_constants, skeleton_file_path, device))
+        model_net_type = model_cfg.network.type.lower()
+        if 'chronos_disk' in model_net_type:
+            # This checkpoint's real channel width is its OWN training group's max DIVIDER,
+            # which may differ from the dataset being evaluated here (e.g. a model trained on
+            # a mixed 2D+3D group, evaluated against just the 2D dataset).
+            if hasattr(model_cfg.dataset, 'group') and model_cfg.dataset.group:
+                model_dataset_group = list(model_cfg.dataset.group)
+            else:
+                model_dataset_group = [model_cfg.dataset.name]
+            model_divider = get_group_max_divider(basedir, model_dataset_group, get_data_paths)
+        else:
+            model_divider = None
+        model_dividers.append(model_divider)
+        models.append(construct_NN_model(model_cfg, dataset_constants, skeleton_file_path, device, model_divider=model_divider))
         full_name = ''
         for ini, name_item in enumerate(_cfg.evaluate.name_items):
             val = model_cfg[name_item[0]]
@@ -462,8 +476,15 @@ def evaluate(_cfg: DictConfig) -> None:
                         dataset_constants.DIVIDER, models,
                         model_configs, data_full=data_full,
                         criterion_seq=criterion_seq,
-                        **extra_kwargs 
+                        model_dividers=model_dividers,
+                        **extra_kwargs
                     )
+                    # A model trained on a mixed-dimensionality group outputs its group's max
+                    # DIVIDER worth of channels, which may exceed this dataset's own DIVIDER --
+                    # drop the extra (padded, meaningless for this dataset) channels now so every
+                    # downstream metric/plot below operates on exactly dataset_constants.DIVIDER
+                    # channels, as it already assumes.
+                    de_outs = [de_out[..., :dataset_constants.DIVIDER] for de_out in de_outs]
 
                     full_data_np = data_full.detach().cpu().clone().numpy()
                     data_with_holes_np = data_with_holes.detach().cpu().numpy()

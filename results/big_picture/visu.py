@@ -921,13 +921,16 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
             
             for seq_name, seq_data in sequences.items():
                 raw_kpts = np.array(seq_data['keypoints'])
-                
-                mouse0_data = raw_kpts[:, 0, :, :]
+                # raw_kpts is (T, mouse, xy, keypoint) -- transpose the last two axes after
+                # slicing a mouse so it becomes (T, keypoint, xy), matching the (frames,
+                # keypoints, dimensions) convention asserted below (was previously left as
+                # (T, xy, keypoint), silently swapping the keypoints and dimensions axes).
+                mouse0_data = raw_kpts[:, 0, :, :].transpose(0, 2, 1)
                 if not np.all(np.isnan(mouse0_data)):
                     data_dict[f"{seq_name}_mouse0"] = mouse0_data
                     kp_dict[f"{seq_name}_mouse0"] = keypoints.copy()
-                    
-                mouse1_data = raw_kpts[:, 1, :, :]
+
+                mouse1_data = raw_kpts[:, 1, :, :].transpose(0, 2, 1)
                 if not np.all(np.isnan(mouse1_data)):
                     data_dict[f"{seq_name}_mouse1"] = mouse1_data
                     kp_dict[f"{seq_name}_mouse1"] = keypoints.copy()

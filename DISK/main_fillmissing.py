@@ -1,6 +1,7 @@
 import numpy as np
 import os
 import sys
+import functools
 import matplotlib
 
 matplotlib.use('Agg')
@@ -155,6 +156,7 @@ def my_app(_cfg: DictConfig) -> None:
     else:
         skeleton_file_path = None
 
+    group_dividers = []
     for name in dataset_group:
         data_dir, data_file, constant_file_path, ext = get_data_paths(basedir, name)
 
@@ -164,6 +166,8 @@ def my_app(_cfg: DictConfig) -> None:
             ds_constants = read_constants_from_h5(data_file)
         else:
             raise ValueError(f'Neither constants.py nor dataset found for {name}')
+
+        group_dividers.append(ds_constants.DIVIDER)
 
         # Safely handle configs depending on file format
         proba_df, length_proba_df = None, None
@@ -246,6 +250,13 @@ def my_app(_cfg: DictConfig) -> None:
         if val_ds is not None:
             val_datasets.append(val_ds)
 
+    # For chronos_disk multi-skeleton groups, the model's channel width must fit every
+    # dataset in the group (e.g. mixing a 2D and a 3D dataset) -- size it from the group's
+    # max DIVIDER, not just the primary dataset's. Every other backbone is already
+    # restricted to a single dataset by the sys.exit(1) guard above, so it keeps using the
+    # primary dataset's own DIVIDER unchanged.
+    group_max_divider = max(group_dividers) if 'chronos_disk' in net_type else dataset_constants.DIVIDER
+
     # Failsafe in case nothing loaded at all
     if len(train_datasets) == 0:
         raise ValueError("Failed to load any training datasets. Check if dataset_w-0-nans files exist in your folders.")
@@ -261,7 +272,7 @@ def my_app(_cfg: DictConfig) -> None:
     combined_val_ds = torch.utils.data.ConcatDataset(val_datasets) if len(val_datasets) > 1 else val_datasets[0]
 
     # Use the custom collate function ONLY for Chronos
-    collate = chronos_collate_fn if 'chronos_disk' in net_type else None
+    collate = functools.partial(chronos_collate_fn, max_divider=group_max_divider) if 'chronos_disk' in net_type else None
 
     train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size, shuffle=True,
                               num_workers=_cfg.training.n_cpus, collate_fn=collate)
@@ -389,7 +400,7 @@ def my_app(_cfg: DictConfig) -> None:
 
     """ MODEL INITIALIZATION """
     logging.info('Initializing prediction model...')
-    model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device)
+    model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device, model_divider=group_max_divider)
 
     total_params = sum(p.numel() for p in model.parameters())
 
@@ -603,12 +614,14 @@ def my_app(_cfg: DictConfig) -> None:
                 extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
             if 'attention_mask' in data_dict:
                 extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
+            if 'channel_mask' in data_dict:
+                extra_kwargs['channel_mask'] = data_dict['channel_mask'].to(device)
             # ADD THIS LINE:
             if 'batch_kp_names' in data_dict:
                 extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
-        
+
             de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
-                                                                           mask_holes, dataset_constants.DIVIDER,
+                                                                           mask_holes, group_max_divider,
                                                                            model, _cfg, data_full=data_full,
                                                                            criterion_seq=criterion_seq,
                                                                            **extra_kwargs)
@@ -662,7 +675,7 @@ def my_app(_cfg: DictConfig) -> None:
         if ith_epoch % print_every == 0 and ith_epoch != start_epoch:
             with torch.no_grad():
                 ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(
-                    model, val_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device
+                    model, val_loader, group_max_divider, criterion_seq, _cfg, device
                 )
 
                 logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
@@ -737,7 +750,7 @@ def my_app(_cfg: DictConfig) -> None:
 
     with torch.no_grad():
         # ave_loss_train, ave_rmse_train, _, _, _ = compute_loss(model, train_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
-        ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(model, val_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
+        ave_loss_eval, ave_rmse_eval, _, ave_loss_per_kp, ave_rmse_per_kp = compute_loss(model, val_loader, group_max_divider, criterion_seq, _cfg, device)
         value_dict = {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train, 'ave_loss_eval': ave_loss_eval,
                   'ave_rmse_eval': ave_rmse_eval, 'lr': model_scheduler.get_last_lr()[0]}
         save_checkpoint(model, ith_epoch, optimizer, value_dict,

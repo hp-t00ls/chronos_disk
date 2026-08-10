@@ -319,6 +319,30 @@ def read_constants_from_h5(h5_path):
 
     return SimpleNamespace(**attrs)
 
+def get_group_max_divider(basedir, dataset_group, get_data_paths):
+    """
+    Resolve every dataset name in dataset_group to its own constants and return the max
+    DIVIDER across the group. Used at test/impute time to reconstruct the real channel width
+    a chronos_disk checkpoint was trained with -- when its training dataset.group mixed
+    datasets of different dimensionality (e.g. 2D + 3D), that width is the group's max
+    DIVIDER, not any single dataset's own DIVIDER.
+
+    :param get_data_paths: the (basedir, name) -> (data_dir, data_file, constant_file, ext)
+        resolver already defined locally in main_fillmissing.py/test_fillmissing.py/
+        impute_dataset.py -- passed in rather than imported to avoid a circular import.
+    """
+    dividers = []
+    for name in dataset_group:
+        _, data_file, constant_file, ext = get_data_paths(basedir, name)
+        if os.path.exists(constant_file):
+            ds_constants = read_constant_file(constant_file)
+        elif ext == 'h5' and os.path.exists(data_file):
+            ds_constants = read_constants_from_h5(data_file)
+        else:
+            raise ValueError(f'Neither constants.py nor dataset found for {name}')
+        dividers.append(ds_constants.DIVIDER)
+    return max(dividers)
+
 def load_proba_from_h5(h5_path: str, config_name: str = 'config_00'):
     """
     Reads 'proba_missing' and 'proba_missing_length' from HDF5 metadata 

@@ -36,6 +36,8 @@ def sanity_check_h5(h5_path):
     }
     
     with h5py.File(h5_path, 'r') as f:
+        expected_divider = f.attrs.get('DIVIDER', 3)
+
         # Check top-level structure
         splits = list(f.keys())
         print(f"Splits found: {sorted(splits)}\n")
@@ -71,8 +73,8 @@ def sanity_check_h5(h5_path):
                         errors.append(f"  [{split_name}/{config_name}] Invalid keypoint count: {n_kps}")
                     if seq_len <= 0:
                         errors.append(f"  [{split_name}/{config_name}] Invalid sequence length: {seq_len}")
-                    if n_channels != 3:
-                        warnings.append(f"  [{split_name}/{config_name}] Channels: {n_channels} (typically 3 for x,y,z)")
+                    if n_channels != expected_divider:
+                        warnings.append(f"  [{split_name}/{config_name}] Channels: {n_channels} (dataset DIVIDER attr is {expected_divider})")
                     
                     # Validate dtype
                     if dtype not in [np.float32, np.float64]:
@@ -111,9 +113,11 @@ def sanity_check_h5(h5_path):
                             continue
                         
                         n_kps_fl, seq_len_fl, n_channels_fl = shape_fl
-                        
-                        if n_kps_fl <= 0 or seq_len_fl <= 0 or n_channels_fl != 3:
+
+                        if n_kps_fl <= 0 or seq_len_fl <= 0:
                             errors.append(f"  [{split_name}/{config_name}/{x_key}] Invalid shape: {shape_fl}")
+                        if n_channels_fl != expected_divider:
+                            warnings.append(f"  [{split_name}/{config_name}/{x_key}] Channels: {n_channels_fl} (dataset DIVIDER attr is {expected_divider})")
                         
                         # Check for time metadata
                         time_key = x_key.replace('X_', 'time_')

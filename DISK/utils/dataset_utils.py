@@ -382,7 +382,7 @@ class ParentDataset(data.Dataset):
         x_coordinates[mask_holes] = self.kwargs['fillvalue_coordinates']
         
         final_x = np.zeros((timepoints, self.n_keypoints, self.divider))
-        final_x[..., :3] = x_coordinates
+        final_x[..., :x_coordinates.shape[-1]] = x_coordinates
 
         final_x = torch.from_numpy(final_x).type(torch.float)
         m = torch.from_numpy(m).type(torch.int)
@@ -896,7 +896,8 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
         super().__init__()
         self.datasets = datasets          # list of SupervisedDataset, already constructed
         self.batch_size = batch_size      # target BK (row-count), not sample count
-        self.divider = divider
+        self.divider = divider            # fixed coordinate-channel width every batch is padded to
+                                           # (the group's max DIVIDER, e.g. when mixing 2D + 3D datasets)
         # flat index: (dataset_idx, sample_idx) for every sample across every dataset
         self.flat_index = [
             (d_idx, s_idx)
@@ -913,12 +914,15 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
     def _build_batch(self, samples: list):
         x_rows, mask_rows, group_ids, attention_masks = [], [], [], []
         max_T = max(s['X'].shape[0] for s in samples)
-        x_supp_rows, orig_mask_rows = [], []
+        batch_max_divider = self.divider if self.divider is not None else max(s['X'].shape[-1] for s in samples)
+        x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
         for group_id, s in enumerate(samples):
             T_i, K_i, C = s['X'].shape
             x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C)
             m = s['mask_holes'].permute(1, 0)          # (K_i, T_i)
             valid = torch.ones(K_i, T_i, dtype=torch.float32)   # NEW: 1 = real frame
+
+            x_supp_i = s['x_supp'].permute(1, 0, 2) if 'x_supp' in s else None
 
             if T_i < max_T:
                 pad_len = max_T - T_i
@@ -929,17 +933,27 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
                 x = torch.cat([x, pad_x], dim=1)
                 m = torch.cat([m, pad_m], dim=1)
                 valid = torch.cat([valid, pad_valid], dim=1)              # NEW
+                if x_supp_i is not None:
+                    x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, pad_len, C)], dim=1)
+
+            # Zero-pad coordinate channels up to the group's shared width (mixing 2D + 3D
+            # datasets in one batch) and record which channels are real vs padding.
+            channel_mask = torch.zeros(K_i, batch_max_divider, dtype=torch.float32)
+            channel_mask[:, :C] = 1.0
+            if C < batch_max_divider:
+                pad_c = batch_max_divider - C
+                x = torch.cat([x, torch.zeros(K_i, max_T, pad_c)], dim=-1)
+                if x_supp_i is not None:
+                    x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, max_T, pad_c)], dim=-1)
 
             x_rows.append(x)
             mask_rows.append(m)
             attention_masks.append(valid)                                 # NEW: actually populate it
+            channel_mask_rows.append(channel_mask)
             group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
 
-            if 'x_supp' in s:
-                xs = s['x_supp'].permute(1, 0, 2)
-                if T_i < max_T:
-                    xs = torch.cat([xs, torch.zeros(K_i, max_T - T_i, C)], dim=1)
-                x_supp_rows.append(xs)
+            if x_supp_i is not None:
+                x_supp_rows.append(x_supp_i)
 
             om = s['original_mask'].permute(1, 0)
             if T_i < max_T:
@@ -951,6 +965,7 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
             'mask_holes': torch.cat(mask_rows, dim=0),
             'group_ids': torch.cat(group_ids, dim=0),
             'attention_mask': torch.cat(attention_masks, dim=0),   # now correctly populated
+            'channel_mask': torch.cat(channel_mask_rows, dim=0),
             'x_supp': torch.cat(x_supp_rows, dim=0) if x_supp_rows else None,
             'original_mask': torch.cat(orig_mask_rows, dim=0),
         }
@@ -963,15 +978,23 @@ class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
                 samples.append(self._draw_one())
             yield self._build_batch(samples)
             
-def chronos_collate_fn(samples):
+def chronos_collate_fn(samples, max_divider=None):
     """
     Custom collate function for PyTorch DataLoader.
     Takes a list of standard samples (from ConcatDataset) and packs them
     into the flattened tokenized tensors expected by AlternSTTransformer.
+
+    max_divider : fixed coordinate-channel width to pad every sample's 'X'/'x_supp' up to,
+        so samples with different native dimensionality (e.g. a 2D dataset mixed with a 3D
+        dataset in the same dataset.group) can be concatenated into one batch. Defaults to
+        the max channel count found in this batch (i.e. a no-op when every sample already
+        shares the same width). A 'channel_mask' key (N_tokens, max_divider) is always
+        emitted marking which channels are real (1) vs zero-padding (0) for each row.
     """
     x_rows, mask_rows, group_ids, attention_masks = [], [], [], []
     max_T = max(s['X'].shape[0] for s in samples)
-    x_supp_rows, orig_mask_rows = [], []
+    batch_max_divider = max_divider if max_divider is not None else max(s['X'].shape[-1] for s in samples)
+    x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
     batch_kp_names = []
     indices = []  # <--- NEW: one entry per sample, not per keypoint-row
 
@@ -989,6 +1012,8 @@ def chronos_collate_fn(samples):
         if 'index' in s:
             indices.append(s['index'].reshape(-1))  # s['index'] is shape (1,) from torch_index
 
+        x_supp_i = s['x_supp'].permute(1, 0, 2) if 'x_supp' in s else None
+
         # Right-pad temporal dimension if this sequence is shorter than max_T
         if T_i < max_T:
             pad_len = max_T - T_i
@@ -998,21 +1023,33 @@ def chronos_collate_fn(samples):
             x = torch.cat([x, pad_x], dim=1)
             m = torch.cat([m, pad_m], dim=1)
             valid = torch.cat([valid, pad_valid], dim=1)
+            if x_supp_i is not None:
+                x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, pad_len, C)], dim=1)
 
-        # --- FIX: fuse mask into x as a 4th channel, since input_size=4 expects (coords + mask) ---
-        x = torch.cat([x, m.unsqueeze(-1).to(x.dtype)], dim=-1)  # (K_i, T, C+1)
+        # Zero-pad coordinate channels up to the group's shared width, and record which
+        # channels are real vs padding (consumed downstream to keep padded channels out of
+        # the loss/RMSE for lower-dimensionality samples).
+        channel_mask = torch.zeros(K_i, batch_max_divider, dtype=torch.float32)
+        channel_mask[:, :C] = 1.0
+        if C < batch_max_divider:
+            pad_c = batch_max_divider - C
+            x = torch.cat([x, torch.zeros(K_i, max_T, pad_c)], dim=-1)
+            if x_supp_i is not None:
+                x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, max_T, pad_c)], dim=-1)
+
+        # fuse mask into x as an extra channel at a fixed index (batch_max_divider), since
+        # input_size expects (coords padded to batch_max_divider) + mask
+        x = torch.cat([x, m.unsqueeze(-1).to(x.dtype)], dim=-1)  # (K_i, T, batch_max_divider+1)
 
         x_rows.append(x)
         mask_rows.append(m)
         attention_masks.append(valid)
+        channel_mask_rows.append(channel_mask)
         # Assign unique group ID to this skeleton
         group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
 
-        if 'x_supp' in s:
-            xs = s['x_supp'].permute(1, 0, 2)
-            if T_i < max_T:
-                xs = torch.cat([xs, torch.zeros(K_i, max_T - T_i, C)], dim=1)
-            x_supp_rows.append(xs)
+        if x_supp_i is not None:
+            x_supp_rows.append(x_supp_i)
 
         om = s['original_mask'].permute(1, 0)
         if T_i < max_T:
@@ -1024,6 +1061,7 @@ def chronos_collate_fn(samples):
         'mask_holes': torch.cat(mask_rows, dim=0),
         'group_ids': torch.cat(group_ids, dim=0),
         'attention_mask': torch.cat(attention_masks, dim=0),
+        'channel_mask': torch.cat(channel_mask_rows, dim=0),
         'original_mask': torch.cat(orig_mask_rows, dim=0),
     }
     if x_supp_rows:
