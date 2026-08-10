@@ -470,7 +470,8 @@ class AlternSTTransformer(nn.Module):
         h = self.in_proj(h)
 
         if not self.use_rope:
-            t_emb = self.time_emb(self.time_emb[:T]).unsqueeze(0)
+            assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
+            t_emb = self.time_emb(self.time_pos[:T]).unsqueeze(0)
             h = h + t_emb
 
         if attention_mask is None:

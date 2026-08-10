@@ -148,26 +148,36 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
 
     return loss, loss_original, loss_per_kp
 
-def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None):
+def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None,
+                  channel_mask=None):
     loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
-    mask_loss = mask_holes_tensor[:, 1:, :] if cfg.training.loss.get('mask') else torch.ones_like(mask_holes_tensor[:, 1:, :])
+    if cfg.training.loss.get('mask'):
+        mask_loss = mask_holes_tensor[:, 1:, :]
+    else:
+        # Every timepoint counts here, but zero-padded coordinate channels still must not.
+        # mask_holes_tensor already has them zeroed (apply_model folds channel_mask in), and
+        # ones_like would wipe that out -- so re-apply channel_mask to keep the denominator
+        # below counting real channels only.
+        mask_loss = torch.ones_like(mask_holes_tensor[:, 1:, :])
+        if channel_mask is not None:
+            mask_loss = mask_loss * channel_mask.unsqueeze(1).to(mask_loss.dtype)
 
     if attention_mask is not None:
         valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
         mask_loss = mask_loss * valid_frames
 
-    # Channel 0 is used as a representative "is this timepoint missing" proxy for the whole
-    # row: every real coordinate channel shares the same per-(row,time) missingness pattern
-    # (mask_holes is expanded uniformly across channels). Channel 0 specifically because
-    # zero-padded channels (from mixing datasets of different DIVIDER in one group, see
-    # chronos_collate_fn) are always appended after the real channels, so channel 0 is always
-    # real -- unlike the last channel, which is the always-zero padding channel for any
-    # lower-dimensionality group and would make n_missing spuriously 0 for it.
     n_groups = group_ids.max().item() + 1
     per_group_losses = []
     for g in range(n_groups):
         row_mask = (group_ids == g)
-        n_missing = torch.sum(mask_loss[row_mask][..., 0])
+        # Normalize by every (row, timepoint, channel) entry the numerator sums over, NOT by
+        # channel 0 alone. mask_loss already has zero-padded channels zeroed out, so this sum is
+        # exactly n_missing_timepoints * n_real_channels for this group whatever its own DIVIDER
+        # -- no need to track the group's dimensionality separately. Dividing by channel 0 alone
+        # would leave group_loss proportional to that dimensionality, so a 3D skeleton would carry
+        # 1.5x the weight of a 2D one at identical per-coordinate error once a group mixes 2D and
+        # 3D datasets. This matches how _rmse_mixed_k already normalizes.
+        n_missing = torch.sum(mask_loss[row_mask])
         if n_missing == 0:
             raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
         group_loss = torch.sum(loss[row_mask] * mask_loss[row_mask]) / n_missing
@@ -179,7 +189,9 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
     loss_per_kp_dict = None
     if batch_kp_names is not None:
         row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2)) # (BK,)
-        row_n_missing = torch.sum(mask_loss[..., 0], dim=1) # (BK,)
+        # Same per-coordinate normalization as the per-group loss above: sum over both time and
+        # channel so a 2D keypoint's reported loss is directly comparable to a 3D one's.
+        row_n_missing = torch.sum(mask_loss, dim=(1, 2)) # (BK,)
         
         loss_sum_dict = {}
         n_missing_dict = {}
@@ -346,9 +358,10 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names
             )
             loss, loss_original, loss_per_kp = _loss_mixed_k(
-                data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg, 
-                attention_mask=kwargs.get('attention_mask', None), 
-                batch_kp_names=batch_kp_names
+                data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg,
+                attention_mask=kwargs.get('attention_mask', None),
+                batch_kp_names=batch_kp_names,
+                channel_mask=channel_mask
             )
         else:
             n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
