@@ -22,10 +22,10 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
     # 
+    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_and_Pad_handled_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.name}_${training.epochs}_epochs
@@ -49,7 +49,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: TRM_60_stride30_300Hz_to_60Hz
+  name: 
   # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
   # TRM_60_stride30_300Hz_to_60Hz
@@ -61,18 +61,21 @@ dataset:
   # ruoyu_CLB_stride30_30Hz_to_30Hz_like_in_paper
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
-  # rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
-  alias: 8_kps_FL2_to_TRM_60_30_fixed_proba_missing
+  # big_bogna_60_stride30_300Hz_to_60Hz
+  alias: 
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
-  names: 
+  group:
+    - salad
+    - salad
+    #- big_bogna_60_stride30_300Hz_to_60Hz
     #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
     #- CLB_drop_ankles_60_stride30_300Hz_to_60Hz
     #- FL2_drop_ankles_60_stride30_300Hz_to_60Hz
     #- TRM_60_stride30_300Hz_to_60Hz
     #- INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
     #- INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
-    #- rat7M_120_stride60_30Hz_to_30Hz
+    #- rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
 
   # - rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
   # INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
@@ -84,8 +87,8 @@ dataset:
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
 
 training: # a priori not to be changed
-  do_sanity_check: true
-  epochs: 500
+  do_sanity_check: false
+  epochs: 5
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -93,8 +96,9 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
-  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+  load: # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_and_CLB_60_30_1000_epochs
@@ -137,16 +141,19 @@ feed_data:
     add_missing:
       pad: [1, 0]
       indep_keypoints: True
-      files:
+      # For .npz datasets, these files are auto-detected by main_fillmissing.py
+      # For .h5 datasets, these files are in metadata and are auto-detected by main_fillmissing.py
+      # based on the dataset directory and 'indep_keypoints' flag.
+      files: null
        # TOCHANGE:
        # first proba missing, then missing length. order matters!
        # the 3rd file specifying the number of simultaneous missing keypoints is optional
        # path from datasets folder
-        - ${dataset.name}/proba_missing.csv
-        - ${dataset.name}/proba_missing_length.csv
+       # - ${dataset.name}/proba_missing.csv
+       # - ${dataset.name}/proba_missing_length.csv
        # - ${dataset.name}/proba_missing_set_keypoints.csv
        # - ${dataset.name}/proba_missing_length_set_keypoints.csv
-      n_distinct_missing:   # null = random n_distinct, int = fixed n_distinct
+      n_distinct_missing: null  # if int, n_distinct keypoints being missing in the sample, if None, will be inferred from the files above
     viewinvariant: true
     normalize: false
     normalizecube: true

@@ -1,4 +1,18 @@
-import os, sys
+"""
+Updated create_proba_missing_files.py with HDF5 metadata storage
+
+This version stores probability missing data in h5 metadata instead of external CSV files,
+while maintaining backward compatibility with CSV fallback during transition.
+
+Key changes:
+1. Added h5py import and helper functions for storing/loading from h5 metadata
+2. Modified proba writing to store in h5 metadata (with CSV fallback for now)
+3. Modified proba reading to prefer h5 metadata, fallback to CSV
+4. Tracks configuration registry for multi-config support
+5. Config-specific probabilities stored per config in h5
+"""
+
+import os
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -10,10 +24,180 @@ import torch
 from torch.utils.data import DataLoader
 import hydra
 from omegaconf import DictConfig
+import h5py
+import datetime
+import sys
 
-from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, find_holes, plot_distinct_missing_keypoints
+from DISK.utils.dataset_utils import load_datasets, close_h5_handles
+from DISK.utils.utils import read_constant_file, plot_save, find_holes, plot_distinct_missing_keypoints, read_constants_from_h5
 from DISK.utils.transforms import AddMissing_LengthProba
+
+
+# ==============================================================================
+# H5 METADATA HELPER FUNCTIONS
+# ==============================================================================
+
+def store_proba_in_h5_metadata(
+    h5_path: str,
+    config_name: str,
+    proba_missing_df: pd.DataFrame,
+    proba_missing_length_df: pd.DataFrame,
+    keypoints: list,
+    config_attributes: dict = None
+) -> bool:
+    """
+    Store probability data in h5 file metadata.
+    
+    Args:
+        h5_path: Path to the h5 file
+        config_name: Name of the configuration (e.g., 'config_00')
+        proba_missing_df: DataFrame with columns ['keypoint', 'proba']
+        proba_missing_length_df: DataFrame with columns ['keypoint', 'length', 'proba']
+        keypoints: List of keypoint names for this config
+        config_attributes: Dict of attributes to store
+    
+    Returns:
+        bool: True if successful, False if file not found or error occurred
+    """
+    
+    if not os.path.exists(h5_path):
+        logging.warning(f"H5 file not found: {h5_path}. Skipping h5 metadata storage.")
+        return False
+    
+    try:
+        with h5py.File(h5_path, 'a') as h5f:
+            # Create metadata group if it doesn't exist
+            if 'metadata' not in h5f:
+                h5f.create_group('metadata')
+            
+            meta_group = h5f['metadata']
+            
+            # Create or update config group
+            if config_name in meta_group:
+                # Remove old data if regenerating
+                if 'proba_missing' in meta_group[config_name]:
+                    del meta_group[config_name]['proba_missing']
+                if 'proba_missing_length' in meta_group[config_name]:
+                    del meta_group[config_name]['proba_missing_length']
+                cfg_group = meta_group[config_name]
+            else:
+                cfg_group = meta_group.create_group(config_name)
+            
+            # Store keypoints as string array
+            str_dtype = h5py.string_dtype(encoding='utf-8')
+            cfg_group.attrs['keypoints'] = np.array(keypoints, dtype=str_dtype)
+            cfg_group.attrs['num_keypoints'] = len(keypoints)
+            
+            # Store proba_missing as structured dataset
+            proba_data = proba_missing_df[['keypoint', 'proba']].values
+            dtype_proba = np.dtype([('keypoint', 'S50'), ('proba', 'f8')])
+            proba_array = np.array(
+                list(zip(proba_missing_df['keypoint'].astype(str).str.encode('utf-8'), proba_missing_df['proba'].astype(float))),
+                dtype=dtype_proba
+            )
+            cfg_group.create_dataset('proba_missing', data=proba_array, compression='gzip', compression_opts=4)
+            
+            # Store proba_missing_length as structured dataset
+            length_dtype = np.dtype([('keypoint', 'S50'), ('length', 'i4'), ('proba', 'f8')])
+            length_array = np.array(
+                [(row['keypoint'], row['length'], row['proba']) 
+                 for _, row in proba_missing_length_df.iterrows()],
+                dtype=length_dtype
+            )
+            cfg_group.create_dataset('proba_missing_length', data=length_array, compression='gzip', compression_opts=4)
+            
+            # Store generation configuration
+            if config_attributes:
+                for key, value in config_attributes.items():
+                    try:
+                        cfg_group.attrs[key] = value
+                    except (TypeError, ValueError):
+                        cfg_group.attrs[key] = str(value)
+            
+            cfg_group.attrs['generated_timestamp'] = datetime.datetime.now().isoformat()
+            cfg_group.attrs['generated_by'] = 'create_proba_missing_files.py'
+            
+            logging.info(f"Stored proba metadata for {config_name} in {h5_path}")
+            return True
+    
+    except Exception as e:
+        logging.error(f"Failed to store proba in h5: {e}")
+        return False
+
+
+def load_proba_from_h5_metadata(
+    h5_path: str,
+    config_name: str
+) -> tuple:
+    """
+    Load probability data from h5 metadata.
+    
+    Args:
+        h5_path: Path to the h5 file
+        config_name: Name of the configuration (e.g., 'config_00')
+    
+    Returns:
+        Tuple of (proba_missing_df, proba_missing_length_df) or (None, None) if not found
+    """
+    
+    if not os.path.exists(h5_path):
+        return None, None
+    
+    try:
+        with h5py.File(h5_path, 'r') as h5f:
+            if 'metadata' not in h5f or config_name not in h5f['metadata']:
+                return None, None
+            
+            cfg_meta = h5f['metadata'][config_name]
+            
+            # Load proba_missing
+            if 'proba_missing' in cfg_meta:
+                proba_ds = cfg_meta['proba_missing'][:]
+                proba_df = pd.DataFrame({
+                    'keypoint': [p[0].decode() if isinstance(p[0], bytes) else p[0] 
+                                for p in proba_ds],
+                    'proba': [float(p[1]) for p in proba_ds]
+                })
+            else:
+                proba_df = None
+            
+            # Load proba_missing_length
+            if 'proba_missing_length' in cfg_meta:
+                length_ds = cfg_meta['proba_missing_length'][:]
+                length_proba_df = pd.DataFrame({
+                    'keypoint': [p[0].decode() if isinstance(p[0], bytes) else p[0] 
+                                for p in length_ds],
+                    'length': [int(p[1]) for p in length_ds],
+                    'proba': [float(p[2]) for p in length_ds]
+                })
+            else:
+                length_proba_df = None
+            
+            return proba_df, length_proba_df
+    
+    except Exception as e:
+        logging.debug(f"Could not load proba from h5: {e}")
+        return None, None
+
+
+def load_proba_from_csv_fallback(outputdir: str, suffix: str) -> tuple:
+    """Load proba data from CSV files (fallback for legacy format)."""
+    
+    csv_proba_path = os.path.join(outputdir, f'proba_missing{suffix}.csv')
+    csv_length_path = os.path.join(outputdir, f'proba_missing_length{suffix}.csv')
+    
+    if not os.path.exists(csv_proba_path) or not os.path.exists(csv_length_path):
+        return None, None
+    
+    try:
+        proba_df = pd.read_csv(csv_proba_path)
+        length_proba_df = pd.read_csv(csv_length_path)
+        logging.info(f"Loaded proba data from CSV files (legacy format)")
+        return proba_df, length_proba_df
+    except Exception as e:
+        logging.error(f"Failed to load proba from CSV: {e}")
+        return None, None
+
 
 def create_uniform_proba(min_len, max_len, keypoints):
     assert 0 < min_len < max_len
@@ -44,9 +228,14 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
         os.mkdir(outputdir)
 
     constant_file_path = os.path.join(outputdir, 'constants.py')
-    if not os.path.exists(constant_file_path):
-        raise ValueError(f'no constant file found in', constant_file_path)
-    dataset_constants = read_constant_file(constant_file_path)
+    h5_path = os.path.join(outputdir, 'dataset_w-all-nans.h5')
+
+    if os.path.exists(constant_file_path):
+        dataset_constants = read_constant_file(constant_file_path)
+    elif os.path.exists(h5_path):
+        dataset_constants = read_constants_from_h5(h5_path)
+    else:
+        raise ValueError(f'Neither constants.py nor HDF5 dataset found in {outputdir}')
 
     suffix = f'_set_keypoints' if not _cfg.indep_keypoints else ''
     if _cfg.indep_keypoints:
@@ -55,10 +244,18 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                          f'merge_keypoints would be considered False')
             suffix += f'_merged'
     no_original_missing = False
+
+    h5_mode = any(
+        os.path.exists(os.path.join(outputdir, f'dataset_w-{n}-nans.h5'))
+        for n in ['0', '1', 'all']
+    )
     
     # Dataset information for plot titles - will be updated per iteration
     dataset_type = ''
     split_name = 'train'
+    
+    # Track configurations for multi-config support
+    config_registry = {}  # Maps config_tuple -> config_name
 
     for initial in [True, False]:
 
@@ -67,9 +264,34 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             logging.info("ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities")
             logging.info("=" * 80)
             dataset_type = '_w-all-nans'
-            length_proba_df = pd.read_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'))
-            init_proba = pd.read_csv(os.path.join(outputdir, f'proba_missing{suffix}.csv'))
-            logging.info("Proba files are generated,\n"
+            
+            # Try to load proba from h5 first, fallback to CSV
+            h5_path = os.path.join(outputdir, 'dataset_w-all-nans.h5')
+            length_proba_df = None
+            init_proba = None
+            
+            # Try loading from h5 metadata
+            if os.path.exists(h5_path):
+                try:
+                    # Use first available config for now (iteration 2 uses shared proba for all configs)
+                    if config_registry:
+                        config_name = list(config_registry.values())[0]
+                        init_proba, length_proba_df = load_proba_from_h5_metadata(h5_path, config_name)
+                        if init_proba is not None and length_proba_df is not None:
+                            logging.info(f"Loaded proba from h5 metadata (config: {config_name})")
+                except Exception as e:
+                    logging.debug(f"Could not load proba from h5: {e}")
+            
+            # Fallback to CSV
+            if init_proba is None or length_proba_df is None:
+                init_proba, length_proba_df = load_proba_from_csv_fallback(outputdir, suffix)
+                if init_proba is not None and length_proba_df is not None:
+                    logging.info("Loaded proba from CSV files (legacy format)")
+            
+            if init_proba is None or length_proba_df is None:
+                raise ValueError(f"Could not load proba data from h5 or CSV files in {outputdir}")
+            
+            logging.info("Proba files are loaded,\n"
             "- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint\n"
             "- proba_missing{suffix}.csv - initial probability of each keypoint being missing")
 
@@ -115,7 +337,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
         df = pd.DataFrame(columns=['index_sample', 'length', 'keypoint', 'original'])
         i_data = 0
 
-        for data_dict in tqdm(train_loader, desc=f"Processing Train (initial={initial})"):
+        for data_dict in tqdm(train_loader, desc=f"Processing Train (initial={initial})", file=sys.stdout):
             mask_holes = data_dict['mask_holes']
             mask_original = data_dict['original_mask']
             
@@ -123,6 +345,11 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             current_kps = dataset_constants.KEYPOINTS
             if 'keypoints' in data_dict:
                 current_kps = data_dict['keypoints']
+            
+            # Track configuration
+            kp_tuple = tuple(current_kps)
+            if kp_tuple not in config_registry and initial:
+                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
 
             for b in range(mask_holes.shape[0]):
                 if torch.any(mask_original[b] == 0):
@@ -149,6 +376,9 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                     i_data += 1
 
         logging.info(f'Done with the loop(s)')
+        close_h5_handles(train_dataset)
+        close_h5_handles(val_dataset)
+        close_h5_handles(test_dataset)
         df = df.convert_dtypes()
         
         # Debug logging for distribution analysis
@@ -176,7 +406,11 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 set_keypoints = np.append(set_keypoints, 'non_missing')
                 init_proba = np.append(init_proba, 0)
                 df_init_proba = pd.DataFrame(columns=['keypoint', 'proba'], data=np.vstack([set_keypoints, init_proba]).T)
-            df_init_proba.to_csv(os.path.join(outputdir, f'proba_missing{suffix}.csv'), index=False)
+
+                if not h5_mode:
+                    csv_path = os.path.join(outputdir, f'proba_missing{suffix}.csv')
+                    df_init_proba.to_csv(csv_path, index=False)
+                    logging.info(f"Wrote CSV (legacy): {csv_path}")
 
         if (not _cfg.indep_keypoints) and _cfg.merge_keypoints:
             """
@@ -211,8 +445,29 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 proba_df = pd.merge(proba_df, pd.merge(count_per_length_keypoint, total_count_keypoint, on=['merged_set'],
                                                        how='left'), on=['merged_set'], how='left')
                 proba_df.loc[:, 'proba'] = proba_df['count'] / proba_df['total']
-                proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length'])\
-                    .to_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'), index=False)
+                proba_sorted = proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length'])
+
+                h5_write_success = False
+                if h5_mode:
+                    for nan_name in ['0', '1', 'all']:
+                        h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
+                        for config_tuple, config_name in config_registry.items():
+                            try:
+                                store_proba_in_h5_metadata(
+                                    h5_path, config_name,
+                                    df_init_proba, proba_sorted,
+                                    list(config_tuple),
+                                    config_attributes={
+                                        'indep_keypoints': _cfg.indep_keypoints,
+                                        'merge_keypoints': _cfg.get('merge_keypoints', False)
+                                    }
+                                )
+                            except Exception as e:
+                                logging.debug(f"Could not store proba in h5: {e}")
+                if not h5_mode or not h5_write_success:
+                    csv_path = os.path.join(outputdir, f'proba_missing_length{suffix}.csv')
+                    proba_sorted.to_csv(csv_path, index=False)
+                    logging.info(f"Wrote CSV (legacy): {csv_path}")
 
             df.loc[:, 'keypoint'] = df['merged_set']
 
@@ -226,10 +481,33 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 proba_df.loc[:, 'proba'] = proba_df['count'] / proba_df['total']
                 for kp in dataset_constants.KEYPOINTS:
                     if kp not in proba_df['keypoint'].unique():
-                        ## length, keypoint, count, total, proba
                         proba_df.loc[proba_df.shape[0], :] = [0, kp, 1, 1, 1]
-            proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length'])\
-                .to_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'), index=False)
+
+            proba_sorted = proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length'])
+
+            h5_write_success = False
+            if h5_mode:
+                for nan_name in ['0', '1', 'all']:
+                    h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
+                    for config_tuple, config_name in config_registry.items():
+                        try:
+                            success = store_proba_in_h5_metadata(
+                                h5_path, config_name,
+                                df_init_proba, proba_sorted,
+                                list(config_tuple),
+                                config_attributes={
+                                    'indep_keypoints': _cfg.indep_keypoints,
+                                    'merge_keypoints': _cfg.get('merge_keypoints', False)
+                                }
+                            )
+                            h5_write_success = h5_write_success or success
+                        except Exception as e:
+                            logging.debug(f"Could not store proba in h5: {e}")
+
+            if not h5_mode or not h5_write_success:                    # <-- ADD THIS BLOCK
+                csv_path = os.path.join(outputdir, f'proba_missing_length{suffix}.csv')
+                proba_sorted.to_csv(csv_path, index=False)
+                logging.info(f"Wrote CSV (legacy): {csv_path}")
 
         def hist_length_original_vs_fake():
             plt.figure()
@@ -289,7 +567,9 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                 pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
             pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
             print(pivot_df['count'])
-            sns.catplot(data=pivot_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
+            flat_df = pivot_df.reset_index()
+            flat_df['keypoint'] = flat_df['keypoint'].astype(str)
+            sns.catplot(data=flat_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
                         height=max(5, len(keypoints) // 10))
             if no_original_missing:
                 plt.axvline(x=1 / len(keypoints), label='original')
@@ -375,180 +655,202 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
     logging.info("=" * 80)
     
     # Load probability files that were just generated
-    length_proba_df = pd.read_csv(os.path.join(outputdir, f'proba_missing_length{suffix}.csv'))
-    init_proba = pd.read_csv(os.path.join(outputdir, f'proba_missing{suffix}.csv'))
+    # Try to load from h5 first
+    h5_path = os.path.join(outputdir, 'dataset_w-all-nans.h5')
+    length_proba_df = None
+    init_proba = None
     
-    # Create AddMissing transform
-    n_distinct_missing = _cfg.add_missing.n_distinct_missing if 'n_distinct_missing' in _cfg.add_missing else None
-    addmissing_transform = AddMissing_LengthProba(length_proba_df, dataset_constants.KEYPOINTS, init_proba,
-                                                proba_n_missing=None,
-                                                n_distinct_missing=n_distinct_missing,
-                                                divider=dataset_constants.DIVIDER,
-                                                indep_keypoints=_cfg.indep_keypoints,
-                                                pad=(0, 0), verbose=0, proba=1)
-    transform = [addmissing_transform]
+    if os.path.exists(h5_path):
+        try:
+            if config_registry:
+                config_name = list(config_registry.values())[0]
+                init_proba, length_proba_df = load_proba_from_h5_metadata(h5_path, config_name)
+                if init_proba is not None and length_proba_df is not None:
+                    logging.info(f"Loaded test proba from h5 metadata (config: {config_name})")
+        except Exception as e:
+            logging.debug(f"Could not load proba from h5: {e}")
     
-    # Reload test dataset with the transform applied
-    _, _, test_dataset_with_transform = load_datasets(dataset_name=_cfg.dataset_name,
-                                                       suffix='_w-all-nans',
-                                                       dataset_constants=dataset_constants,
-                                                       transform=transform,
-                                                       dataset_type='supervised',
-                                                       root_path=basedir,
-                                                       outputdir=outputdir,
-                                                       skeleton_file=_cfg.skeleton_file,
-                                                       verbose=0)
+    # Fallback to CSV
+    if init_proba is None or length_proba_df is None:
+        init_proba, length_proba_df = load_proba_from_csv_fallback(outputdir, suffix)
+        if init_proba is not None and length_proba_df is not None:
+            logging.info("Loaded test proba from CSV files (legacy format)")
     
-    test_loader = DataLoader(test_dataset_with_transform, batch_size=1, shuffle=False)
-    
-    df_test = pd.DataFrame(columns=['index_sample', 'length', 'keypoint', 'original'])
-    i_data = 0
-    
-    logging.info(f'Starting to process test data with {len(test_dataset_with_transform)} samples...')
-    
-    # Process test data with same logic as train (collect both original and fake)
-    for data_dict in tqdm(test_loader):
-        mask_holes = data_dict['mask_holes']
-        mask_original = data_dict['original_mask']
-        if torch.any(mask_original == 0):
-            '''original hole'''
-            out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
-            original = True
-            for (_, length_nan, keypoint_name) in out:
-                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
-            out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
-                            ['non_missing'], target_val=0)
-            for (_, length_nan, name) in out:
-                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
-            i_data += 1
-        elif torch.all(mask_original == 1) and torch.any(mask_holes == 1):
-            original = False
-            out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
-            for (_, length_nan, keypoint_name) in out:
-                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
-            out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
-                            ['non_missing'], target_val=0)
-            for (_, length_nan, name) in out:
-                df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
-            i_data += 1
-    
-    df_test = df_test.convert_dtypes()
-    logging.info(f'Done with test dataset processing')
-    logging.info(f'[TEST] Collected {len(df_test[df_test["original"]])} original missing entries')
-    logging.info(f'[TEST] Collected {len(df_test[~df_test["original"]])} artificially added missing entries')
-    
-    # Set split_name to 'test' for plot titles
-    split_name_test = 'test'
-    
-    # Generate same plots as train data
-    def hist_length_original_vs_fake_test():
-        plt.figure()
-        bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
-        plt.hist(df_test.loc[df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
-                 label='original', density=True, color='cornflowerblue')
-        plt.hist(df_test.loc[~df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
-                 label='fake', density=True, color='seagreen')
-        plt.title(f'Histogram of Missing Segment Length ({split_name_test}{dataset_type})')
-        plt.legend()
+    if init_proba is None or length_proba_df is None:
+        logging.warning(f"Could not load proba data for test processing")
+    else:
+        # Create AddMissing transform
+        n_distinct_missing = _cfg.add_missing.n_distinct_missing if 'n_distinct_missing' in _cfg.add_missing else None
+        addmissing_transform = AddMissing_LengthProba(length_proba_df, dataset_constants.KEYPOINTS, init_proba,
+                                                    proba_n_missing=None,
+                                                    n_distinct_missing=n_distinct_missing,
+                                                    divider=dataset_constants.DIVIDER,
+                                                    indep_keypoints=_cfg.indep_keypoints,
+                                                    pad=(0, 0), verbose=0, proba=1)
+        transform = [addmissing_transform]
+        
+        # Reload test dataset with the transform applied
+        _, _, test_dataset_with_transform = load_datasets(dataset_name=_cfg.dataset_name,
+                                                           suffix='_w-all-nans',
+                                                           dataset_constants=dataset_constants,
+                                                           transform=transform,
+                                                           dataset_type='supervised',
+                                                           root_path=basedir,
+                                                           outputdir=outputdir,
+                                                           skeleton_file=_cfg.skeleton_file,
+                                                           verbose=0)
+        
+        test_loader = DataLoader(test_dataset_with_transform, batch_size=1, shuffle=False)
+        
+        df_test = pd.DataFrame(columns=['index_sample', 'length', 'keypoint', 'original'])
+        i_data = 0
+        
+        logging.info(f'Starting to process test data with {len(test_dataset_with_transform)} samples...')
+        
+        # Process test data with same logic as train (collect both original and fake)
+        for data_dict in tqdm(test_loader):
+            mask_holes = data_dict['mask_holes']
+            mask_original = data_dict['original_mask']
+            if torch.any(mask_original == 0):
+                '''original hole'''
+                out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
+                original = True
+                for (_, length_nan, keypoint_name) in out:
+                    df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+                out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
+                                ['non_missing'], target_val=0)
+                for (_, length_nan, name) in out:
+                    df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
+                i_data += 1
+            elif torch.all(mask_original == 1) and torch.any(mask_holes == 1):
+                original = False
+                out = find_holes(mask_holes[0], dataset_constants.KEYPOINTS, indep=_cfg.indep_keypoints)
+                for (_, length_nan, keypoint_name) in out:
+                    df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), keypoint_name, original]
+                out = find_holes(torch.sum(mask_holes[0], dim=1).view(mask_holes.shape[1], 1),
+                                ['non_missing'], target_val=0)
+                for (_, length_nan, name) in out:
+                    df_test.loc[df_test.shape[0], :] = [i_data, int(length_nan), name, original]
+                i_data += 1
+        
+        df_test = df_test.convert_dtypes()
+        logging.info(f'Done with test dataset processing')
+        logging.info(f'[TEST] Collected {len(df_test[df_test["original"]])} original missing entries')
+        logging.info(f'[TEST] Collected {len(df_test[~df_test["original"]])} artificially added missing entries')
+        
+        # Set split_name to 'test' for plot titles
+        split_name_test = 'test'
+        
+        # Generate same plots as train data
+        def hist_length_original_vs_fake_test():
+            plt.figure()
+            bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
+            plt.hist(df_test.loc[df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                     label='original', density=True, color='cornflowerblue')
+            plt.hist(df_test.loc[~df_test['original'] * (df_test['keypoint'] != 'non_missing'), 'length'], bins=bins, alpha=.5,
+                     label='fake', density=True, color='seagreen')
+            plt.title(f'Histogram of Missing Segment Length ({split_name_test}{dataset_type})')
+            plt.legend()
 
-    plot_save(hist_length_original_vs_fake_test, True,
-              title=f'hist_length_original_vs_fake_test{suffix}',
-              only_png=False, outputdir=plots_dir)
+        plot_save(hist_length_original_vs_fake_test, True,
+                  title=f'hist_length_original_vs_fake_test{suffix}',
+                  only_png=False, outputdir=plots_dir)
 
-    def hist_length_per_keypoint_test():
-        keypoints = df_test.loc[df_test['keypoint'] != 'non_missing', 'keypoint'].unique()
-        n_rows = int(np.ceil(np.sqrt(len(keypoints))))
-        n_cols = int(np.ceil(len(keypoints) / n_rows))
-        fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 3, n_rows * 3))
-        axes = axes.flatten()
-        bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
-        for ikp, kp in enumerate(keypoints):
-            distrib = df_test.loc[(df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
-            weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
-            axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
-                           label='original', linewidth=2)
-            distrib = df_test.loc[(~df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
-            weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
-            axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
-                           label='fake', linewidth=2)
-            axes[ikp].set_title(kp)
-            if ikp == 0:
-                axes[ikp].legend()
-        fig.suptitle(f'Histogram of Missing Segment Length per Keypoint ({split_name_test}{dataset_type})', fontsize=14, y=1.00)
-        plt.tight_layout()
+        def hist_length_per_keypoint_test():
+            keypoints = df_test.loc[df_test['keypoint'] != 'non_missing', 'keypoint'].unique()
+            n_rows = int(np.ceil(np.sqrt(len(keypoints))))
+            n_cols = int(np.ceil(len(keypoints) / n_rows))
+            fig, axes = plt.subplots(n_rows, n_cols, figsize=(n_cols * 3, n_rows * 3))
+            axes = axes.flatten()
+            bins = np.arange(0, dataset_constants.SEQ_LENGTH + 2) - 0.5
+            for ikp, kp in enumerate(keypoints):
+                distrib = df_test.loc[(df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
+                weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
+                axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
+                               label='original', linewidth=2)
+                distrib = df_test.loc[(~df_test['original']) & (df_test['keypoint'] == kp), 'length'].values
+                weights = np.ones_like(distrib) / len(distrib) if len(distrib) > 0 else []
+                axes[ikp].hist(distrib, bins=bins, histtype='step', weights=weights,
+                               label='fake', linewidth=2)
+                axes[ikp].set_title(kp)
+                if ikp == 0:
+                    axes[ikp].legend()
+            fig.suptitle(f'Histogram of Missing Segment Length per Keypoint ({split_name_test}{dataset_type})', fontsize=14, y=1.00)
+            plt.tight_layout()
 
-    plot_save(hist_length_per_keypoint_test, True, title=f'hist_length_per_keypoint_test{suffix}', only_png=True,
+        plot_save(hist_length_per_keypoint_test, True, title=f'hist_length_per_keypoint_test{suffix}', only_png=True,
+                      outputdir=plots_dir)
+
+        def count_vs_keypoint_test():
+            keypoints = df_test['keypoint'].unique()
+            pivot_df = df_test.sample(min(df_test.shape[0] - 1, 5000), replace=False).groupby(['keypoint', 'original'])['index_sample'].agg('count').reset_index().rename({'index_sample': 'count'}, axis=1)
+            pivot_df['count'] = pivot_df['count'].astype(float)
+            pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
+            pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
+            flat_df = pivot_df.reset_index()
+            sns.catplot(data=flat_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
+                        height=max(5, len(keypoints) // 10))
+
+        plot_save(count_vs_keypoint_test, True, title=f'count_vs_keypoint_test{suffix}', only_png=False,
                   outputdir=plots_dir)
 
-    def count_vs_keypoint_test():
-        keypoints = df_test['keypoint'].unique()
-        pivot_df = df_test.sample(min(df_test.shape[0] - 1, 5000), replace=False).groupby(['keypoint', 'original'])['index_sample'].agg('count').reset_index().rename({'index_sample': 'count'}, axis=1)
-        pivot_df['count'] = pivot_df['count'].astype(float)
-        pivot_df.loc[pivot_df['original'], 'count'] /= pivot_df.loc[pivot_df['original'], 'count'].sum()
-        pivot_df.loc[~pivot_df['original'], 'count'] /= pivot_df.loc[~pivot_df['original'], 'count'].sum()
-        sns.catplot(data=pivot_df, x='count', hue='original', y='keypoint', orient='h', alpha=0.9,
-                    height=max(5, len(keypoints) // 10))
-
-    plot_save(count_vs_keypoint_test, True, title=f'count_vs_keypoint_test{suffix}', only_png=False,
-              outputdir=plots_dir)
-
-    if _cfg.indep_keypoints:
-        def mean_length_per_keypoint_original_vs_fake_test():
-            """Plot mean segment length per keypoint comparing original vs fake"""
-            df_kp = df_test.loc[df_test['keypoint'] != 'non_missing', :].copy()
-            
-            if len(df_kp) == 0:
-                return
-            
-            keypoints_list = sorted(df_kp['keypoint'].dropna().unique())
-            
-            mean_lengths_original = []
-            mean_lengths_fake = []
-            
-            for kp in keypoints_list:
-                orig_lengths = df_kp.loc[(df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
-                if len(orig_lengths) > 0:
-                    mean_lengths_original.append(orig_lengths.mean())
-                else:
-                    mean_lengths_original.append(0)
+        if _cfg.indep_keypoints:
+            def mean_length_per_keypoint_original_vs_fake_test():
+                """Plot mean segment length per keypoint comparing original vs fake"""
+                df_kp = df_test.loc[df_test['keypoint'] != 'non_missing', :].copy()
                 
-                fake_lengths = df_kp.loc[(~df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
-                if len(fake_lengths) > 0:
-                    mean_lengths_fake.append(fake_lengths.mean())
-                else:
-                    mean_lengths_fake.append(0)
+                if len(df_kp) == 0:
+                    return
+                
+                keypoints_list = sorted(df_kp['keypoint'].dropna().unique())
+                
+                mean_lengths_original = []
+                mean_lengths_fake = []
+                
+                for kp in keypoints_list:
+                    orig_lengths = df_kp.loc[(df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
+                    if len(orig_lengths) > 0:
+                        mean_lengths_original.append(orig_lengths.mean())
+                    else:
+                        mean_lengths_original.append(0)
+                    
+                    fake_lengths = df_kp.loc[(~df_kp['original']) & (df_kp['keypoint'] == kp), 'length']
+                    if len(fake_lengths) > 0:
+                        mean_lengths_fake.append(fake_lengths.mean())
+                    else:
+                        mean_lengths_fake.append(0)
+                
+                fig, ax = plt.subplots(figsize=(max(12, len(keypoints_list) * 0.8), 5))
+                
+                x = np.arange(len(keypoints_list))
+                width = 0.35
+                
+                bars1 = ax.bar(x - width/2, mean_lengths_original, width, label='original', 
+                              alpha=0.7, color='cornflowerblue')
+                bars2 = ax.bar(x + width/2, mean_lengths_fake, width, label='fake', 
+                              alpha=0.7, color='seagreen')
+                
+                ax.set_xlabel('Keypoint')
+                ax.set_ylabel('Mean Segment Length')
+                ax.set_title(f'Mean Missing Segment Length per Keypoint ({split_name_test}{dataset_type})')
+                ax.set_xticks(x)
+                ax.set_xticklabels(keypoints_list, rotation=45, ha='right')
+                ax.legend()
+                ax.grid(axis='y', alpha=0.3)
+                plt.tight_layout()
             
-            fig, ax = plt.subplots(figsize=(max(12, len(keypoints_list) * 0.8), 5))
-            
-            x = np.arange(len(keypoints_list))
-            width = 0.35
-            
-            bars1 = ax.bar(x - width/2, mean_lengths_original, width, label='original', 
-                          alpha=0.7, color='cornflowerblue')
-            bars2 = ax.bar(x + width/2, mean_lengths_fake, width, label='fake', 
-                          alpha=0.7, color='seagreen')
-            
-            ax.set_xlabel('Keypoint')
-            ax.set_ylabel('Mean Segment Length')
-            ax.set_title(f'Mean Missing Segment Length per Keypoint ({split_name_test}{dataset_type})')
-            ax.set_xticks(x)
-            ax.set_xticklabels(keypoints_list, rotation=45, ha='right')
-            ax.legend()
-            ax.grid(axis='y', alpha=0.3)
-            plt.tight_layout()
+            plot_save(mean_length_per_keypoint_original_vs_fake_test, True,
+                    title=f'mean_length_per_keypoint_original_vs_fake_test{suffix}',
+                    only_png=False, outputdir=plots_dir)
         
-        plot_save(mean_length_per_keypoint_original_vs_fake_test, True,
-                title=f'mean_length_per_keypoint_original_vs_fake_test{suffix}',
-                only_png=False, outputdir=plots_dir)
-    
-    logging.info("=" * 80)
-    logging.info("Test dataset analysis completed")
-    logging.info("=" * 80)
+        logging.info("=" * 80)
+        logging.info("Test dataset analysis completed")
+        logging.info("=" * 80)
 
 
 if __name__ == '__main__':
     """ LOGGING """
-    logging.basicConfig(level=logging.DEBUG,
+    logging.basicConfig(level=logging.INFO,
                         format=f'[%(levelname)s][%(asctime)s] %(message)s',
                         datefmt='%d-%b-%y %H:%M:%S')
     logging.getLogger("matplotlib").setLevel(logging.WARNING)

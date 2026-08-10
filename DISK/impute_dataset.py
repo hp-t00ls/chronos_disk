@@ -5,6 +5,7 @@ import logging
 from tqdm import tqdm
 import numpy as np
 import matplotlib.pyplot as plt
+import scipy.io as sio
 from scipy.io import savemat, loadmat
 import hydra
 from omegaconf import DictConfig, OmegaConf
@@ -25,7 +26,7 @@ import torch
 from torch.utils.data import DataLoader
 
 
-def save_data_original_format(data, time, file, dataset_constants, new_folder):
+def save_data_original_format(data, time, file, dataset_constants, new_folder, original_file_path):
     """
     :args data: numpy array of 2 dimensions (timepoints, keypoints * 2D or 3D)
     :args time: numpy array with timepoints
@@ -56,12 +57,76 @@ def save_data_original_format(data, time, file, dataset_constants, new_folder):
         savemat(new_file, mat)
 
     elif dataset_constants.FILE_TYPE == 'mat_qualisys':
-        mat = loadmat(file)
-        exp_name = [m for m in mat.keys() if m[:2] != '__'][0]  ## TOCHANGE
-        # for in house mouse data, QUALISYS software
-        mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0] = np.moveaxis(data, 0, 2)
-        mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Labels'][0, 0][0] = dataset_constants.KEYPOINTS
-        savemat(new_file, mat)
+            # Load original mat file
+            mat = loadmat(original_file_path)
+
+            # Find top-level struct key
+            exp_name = [k for k in mat.keys() if not k.startswith('_')][0]
+
+            # 1. Read original keypoint labels without changing them
+            orig_labels_raw = mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Labels'][0, 0]
+            orig_labels = [
+                str(item[0]) if isinstance(item, np.ndarray) and len(item) > 0 else str(item)
+                for item in orig_labels_raw[0]
+            ]
+
+            # 2. Extract original data matrix
+            X_original = mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0].copy()
+
+            # Dynamically determine axes for (Traj, Coord, Frame) or (Frame, Coord, Traj)
+            num_labels = len(orig_labels)
+            shape = X_original.shape
+
+            traj_axis = None
+            coord_axis = None
+            frame_axis = None
+
+            # Find axis matching number of labeled keypoints
+            for idx, dim in enumerate(shape):
+                if dim == num_labels:
+                    traj_axis = idx
+                    break
+
+            # Find coordinate axis (3D or 4D with residual)
+            for idx, dim in enumerate(shape):
+                if idx != traj_axis and dim in (3, 4):
+                    coord_axis = idx
+                    break
+
+            # Remaining axis is frames
+            remaining = [idx for idx in range(3) if idx not in (traj_axis, coord_axis)]
+            if len(remaining) == 1:
+                frame_axis = remaining[0]
+
+            if traj_axis is None or coord_axis is None or frame_axis is None:
+                raise ValueError(f"Could not automatically match matrix axes for shape {shape} with {num_labels} keypoint labels.")
+
+            n_frames = shape[frame_axis]
+
+            # 3. Create mapping from model keypoint index (0..7) to original matrix label index
+            model_to_orig_idx = {}
+            for model_idx, kpt_name in enumerate(dataset_constants.KEYPOINTS):
+                if kpt_name in orig_labels:
+                    model_to_orig_idx[model_idx] = orig_labels.index(kpt_name)
+                else:
+                    logging.warning(f"Keypoint '{kpt_name}' not found in original .mat file labels.")
+
+            # 4. Overwrite ONLY the 8 model keypoint X, Y, Z coordinates at the imputed frames
+            for i, t in enumerate(time):
+                frame_idx = int(t)
+                if 0 <= frame_idx < n_frames:
+                    for model_idx, orig_idx in model_to_orig_idx.items():
+                        idx_tuple = [slice(None)] * 3
+                        idx_tuple[frame_axis] = frame_idx
+                        idx_tuple[traj_axis] = orig_idx
+                        idx_tuple[coord_axis] = slice(0, 3)  # Updates X, Y, Z; leaves Residual channel intact if 4D
+
+                        X_original[tuple(idx_tuple)] = data[i, model_idx, :3]
+
+            # 5. Reassign modified data array back to struct
+            mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0] = X_original
+
+            savemat(new_file, mat)
 
     elif dataset_constants.FILE_TYPE == 'simple_csv':
         ## for fish data from Liam
@@ -190,11 +255,23 @@ def evaluate(_cfg: DictConfig) -> None:
 
     logging.info(f'{_cfg}')
 
+    # 1. Source dataset path (for reading constants, models, config)
     dataset_path = os.path.join(basedir, 'datasets', _cfg.dataset.name)
+    
+    # 2. Dedicated output directory for imputed datasets
+    imputed_dir = os.path.join(basedir, 'results', 'imputed_datasets', _cfg.dataset.name)
+    os.makedirs(imputed_dir, exist_ok=True)
+
+    # 3. Save the running Hydra config to the imputed dataset folder
+    imputed_config_path = os.path.join(imputed_dir, 'config_impute.yaml')
+    OmegaConf.save(config=_cfg, f=imputed_config_path)
+    logging.info(f'Saved imputation Hydra config to {imputed_config_path}')
+
     constant_file_path = os.path.join(dataset_path, f'constants.py')
     if not os.path.exists(constant_file_path):
         raise ValueError(f'no constant file found at {constant_file_path}')
     dataset_constants = read_constant_file(constant_file_path)
+
     if _cfg.dataset.skeleton_file is not None:
         skeleton_file_path = os.path.join(basedir, 'datasets', _cfg.dataset.skeleton_file)
         skeleton_graph = Graph(file=skeleton_file_path)
@@ -207,8 +284,14 @@ def evaluate(_cfg: DictConfig) -> None:
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logger.info("Device: {}".format(device))
 
-    dataset_config_file = os.path.join(dataset_path, '.hydra', 'config_create_dataset.yaml')
+    dataset_config_file = os.path.join(dataset_path, '.hydra', 'config.yaml')
+    
+    # Fallback to the root folder if the native .hydra directory doesn't exist
+    if not os.path.exists(dataset_config_file):
+        dataset_config_file = os.path.join(dataset_path, 'config.yaml')
+        
     cfg_dataset = OmegaConf.load(dataset_config_file)
+    original_input_files = cfg_dataset.get('input_files', None)
 
     config_file = os.path.join(_cfg.evaluate.checkpoint, '.hydra', 'config.yaml')
     cfg_model = None
@@ -249,7 +332,7 @@ def evaluate(_cfg: DictConfig) -> None:
 
     """RMSE computation"""
     """Visualization 3D, one timepoint each"""
-    data_subpath = os.path.join(dataset_path, 'imputed_original_data_format')
+    data_subpath = os.path.join(imputed_dir, 'imputed_original_data_format')
     if not os.path.exists(data_subpath):
         os.mkdir(data_subpath)
 
@@ -286,6 +369,9 @@ def evaluate(_cfg: DictConfig) -> None:
     """LOOPING ON DATA"""
     with torch.no_grad():
         for subset, dataset in tqdm({'test': test_dataset, 'val': val_dataset, 'train': train_dataset}.items(), desc="Overall Progress (Splits)"):
+            if dataset is None:
+                logging.info(f"Skipping {subset} split as the dataset file does not exist or is empty.")
+                continue
             logging.info(f'Loading data {subset}')
             data_loader = DataLoader(dataset, batch_size=_cfg.feed_data.batch_size, shuffle=False)
             # num_workers = _cfg.evaluate.n_cpus, persistent_workers = True)
@@ -409,22 +495,39 @@ def evaluate(_cfg: DictConfig) -> None:
                                 plt.show()
                             n_plots += 1
 
-            logging.info(f'{subset}, dataset_path = {dataset_path}')
+            logging.info(f'{subset}, saving outputs to imputed_dir = {imputed_dir}')
 
             if _cfg.evaluate.save_dataset:
                 if dataset.y is None:
-                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_fulllength_dataset.npz'),
+                    np.savez(os.path.join(imputed_dir, f'imputed_{subset}_fulllength_dataset.npz'),
                              X=dataset.X, time=dataset.time)
-
                 else:
-                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_fulllength_dataset.npz'),
+                    np.savez(os.path.join(imputed_dir, f'imputed_{subset}_fulllength_dataset.npz'),
                              X=dataset.X, y=dataset.y, time=dataset.time)
 
-                if dataset.files is not None:
-                    for i_f, f in tqdm(enumerate(dataset.files), desc=f"Saving {subset} to original format", total=len(dataset.files)):
-                        save_data_original_format(dataset.X[i_f], dataset.time[i_f],
-                                                  os.path.join(basedir, _cfg.evaluate.path_to_original_files, f),
-                                                  dataset_constants, data_subpath)
+                if dataset.files is not None and original_input_files is not None:
+                    for i_f, f_name in tqdm(enumerate(dataset.files), desc=f"Saving {subset} to original format", 
+                                            total=len(dataset.files)):
+                        # Find the matching full path from original_input_files
+                        matching_orig_paths = [
+                            p for p in original_input_files if os.path.basename(p) == os.path.basename(f_name)
+                        ]
+                        if matching_orig_paths:
+                            orig_file_path = matching_orig_paths[0]
+                            
+                            # ---> PASS orig_file_path AS THE 6TH ARGUMENT HERE <---
+                            save_data_original_format(
+                                dataset.X[i_f],
+                                dataset.time[i_f],
+                                f_name,
+                                dataset_constants,
+                                os.path.join(imputed_dir, "imputed_original_data_format"),
+                                orig_file_path
+                            )
+                        else:
+                            logging.warning(f"Could not find original file path for {f_name} in dataset config.")
+                else:
+                    logging.info("Skipping original format save (no input_files found in dataset config)")
 
                 new_dataset = []
                 new_lengths = []
@@ -449,10 +552,10 @@ def evaluate(_cfg: DictConfig) -> None:
 
                 logging.info(f'New dataset {subset} has shape {np.stack(new_dataset, axis=0).shape}.')
                 if dataset.y is None:
-                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
+                    np.savez(os.path.join(imputed_dir, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
                              lengths=np.stack(new_lengths))
                 else:
-                    np.savez(os.path.join(dataset_path, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
+                    np.savez(os.path.join(imputed_dir, f'imputed_{subset}_dataset.npz'), X=np.stack(new_dataset, axis=0),
                              y=np.stack(new_y), lengths=np.stack(new_lengths))
 
 

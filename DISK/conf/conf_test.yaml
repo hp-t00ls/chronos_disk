@@ -11,7 +11,8 @@ hydra:
   run:
     # TOCHANGE: output directory
     # dir: results/models/transformer/test/test_transformer_Zero-shot_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
-    dir: results/models/chronos_disk/test/test_chronos_disk_ZS_8_kps_FL2_and_CLB_tf_TRM_to_MoS1aD_60_30_1000_epochs
+    dir: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_ZS_8_kps_Bogna_to_rat7M_60_30_1000_epochs
+    # results/models/chronos_disk/test/test_chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
     # results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
     # results/models/transformer/test/test_transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
     # results/models/transformer/test/test_transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs_og_coord
@@ -23,7 +24,8 @@ hydra:
 
 dataset:
   # name: INH2B_FL2_300_stride150_300Hz
-  name : MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
+  name : rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
+  # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # TRM_60_stride30_300Hz_to_60Hz
   # name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
@@ -68,7 +70,9 @@ evaluate:
     # TOCHANGE: folder which contains the saved model(s)
     # if the given folder contains more than one model folder, then they will all be loaded
     # you can also list several folders
-    - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_tf_TRM_to_MoS1aD_FL2_60_30_500_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
+    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_tf_TRM_to_MoS1aD_FL2_60_30_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_to_8_kps_TRM_60_30_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_to_TRM_60_30_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs

@@ -8,67 +8,77 @@ import logging
 from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 
-def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, dataset_name=None, add_missing=True):
+def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
+                    dataset_name=None, add_missing=True,
+                    init_proba_df=None, length_proba_df=None): 
     transforms = []
     if _cfg.feed_data.transforms.viewinvariant:
-        
         transforms.append(ViewInvariant(proba=1, divider=divider, verbose=0, 
                                         index_frame=int(length_input_seq / 2),
                                         outputdir=outputdir))
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
-        # 1. Determine our intended target dataset
         d_name = dataset_name if dataset_name else _cfg.dataset.name
-        
-        # 2. Build the path to check if the target has its own proba file
-        file_0 = _cfg.feed_data.transforms.add_missing.files[0].replace(_cfg.dataset.name, d_name)
-        file_0_path = os.path.join(basedir, 'datasets', file_0)
-        
-        # 3. Check for existence: stop the code with a logging if proba files are missing
-        if not os.path.exists(file_0_path):
-            error_msg = f"[Transforms] Missing probability files for dataset '{d_name}'. Expected to find: {file_0_path}."
-            logging.error(error_msg)
-            raise FileNotFoundError(error_msg)
-            
-        file_1 = _cfg.feed_data.transforms.add_missing.files[1].replace(_cfg.dataset.name, d_name)
 
-        length_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_1))
-        if 'length' not in length_proba_df.columns:
-            raise ValueError(f'No "length" column in file {file_1}.')
+        # ------------------------------------------------------------------
+        # ONLY read from disk if DataFrames weren't passed directly (from .h5)
+        # ------------------------------------------------------------------
+        if init_proba_df is None or length_proba_df is None:
+            file_0 = _cfg.feed_data.transforms.add_missing.files[0].replace(_cfg.dataset.name, d_name)
+            file_0_path = os.path.join(basedir, 'datasets', file_0)
             
-        length_proba_df['length'] = length_proba_df['length'].astype('int')
-        length_proba_df['keypoint'] = length_proba_df['keypoint'].astype('str')
+            if not os.path.exists(file_0_path):
+                error_msg = f"[Transforms] Missing probability files for dataset '{d_name}'. Expected to find: {file_0_path}."
+                logging.error(error_msg)
+                raise FileNotFoundError(error_msg)
+                
+            file_1 = _cfg.feed_data.transforms.add_missing.files[1].replace(_cfg.dataset.name, d_name)
+            length_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_1))
+            if 'length' not in length_proba_df.columns:
+                raise ValueError(f'No "length" column in file {file_1}.')
+                
+            length_proba_df['length'] = length_proba_df['length'].astype('int')
+            length_proba_df['keypoint'] = length_proba_df['keypoint'].astype('str')
+            
+            if file_0.endswith('.txt'):
+                init_proba = np.loadtxt(os.path.join(basedir, 'datasets', file_0))
+                init_proba_df = pd.DataFrame(columns=('keypoint',), data=keypoints)
+                init_proba_df.loc[:, 'proba'] = init_proba
+            elif file_0.endswith('.csv'):
+                init_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_0), dtype={'keypoint': str})
+            else:
+                raise ValueError('Invalid missing file extension.')
+        # ------------------------------------------------------------------
+        # Check whether keypoint probabilities depend on sets or are independent
+        # (Fall back to checking keypoints names if file_1 wasn't loaded from a path)
+        files = getattr(_cfg.feed_data.transforms.add_missing, 'files', None)
         
-        if file_0.endswith('.txt'):
-            init_proba = np.loadtxt(os.path.join(basedir, 'datasets', file_0))
-            init_proba_df = pd.DataFrame(columns=('keypoint',), data=keypoints)
-            init_proba_df.loc[:, 'proba'] = init_proba
-        elif file_0.endswith('.csv'):
-            init_proba_df = pd.read_csv(os.path.join(basedir, 'datasets', file_0), dtype={'keypoint': str})
+        if files is not None and len(files) > 1:
+            file_1 = files[1]
+            indep_keypoints = False if 'set_keypoint' in file_1 else True
         else:
-            raise ValueError('Invalid missing file extension.')
+            indep_keypoints = True
 
-        indep_keypoints = False if 'set_keypoint' in file_1 else True
-
-        if len(_cfg.feed_data.transforms.add_missing.files) > 2:
-            file_2 = _cfg.feed_data.transforms.add_missing.files[2].replace(_cfg.dataset.name, d_name)
+        if files is not None and len(files) > 2:
+            file_2 = files[2].replace(_cfg.dataset.name, d_name)
             proba_n_missing = np.loadtxt(os.path.join(basedir, 'datasets', file_2))
         else:
             proba_n_missing = None
 
-        # Extract n_distinct_missing from config if present
         if 'n_distinct_missing' in _cfg.feed_data.transforms.add_missing:
             n_distinct_missing = _cfg.feed_data.transforms.add_missing.n_distinct_missing
         else:
             n_distinct_missing = None
 
         if add_missing:
-            addmissing_transform = AddMissing_LengthProba(length_proba_df, keypoints, init_proba_df, divider=divider,
-                                                          proba_n_missing=proba_n_missing,
-                                                          n_distinct_missing=n_distinct_missing,
-                                                          indep_keypoints=indep_keypoints,
-                                                          pad=_cfg.feed_data.transforms.add_missing.pad,
-                                                          verbose=0, proba=1, outputdir=outputdir)
+            addmissing_transform = AddMissing_LengthProba(
+                length_proba_df, keypoints, init_proba_df, divider=divider,
+                proba_n_missing=proba_n_missing,
+                n_distinct_missing=n_distinct_missing,
+                indep_keypoints=indep_keypoints,
+                pad=_cfg.feed_data.transforms.add_missing.pad,
+                verbose=0, proba=1, outputdir=outputdir
+            )
             transforms.append(addmissing_transform)
 
     if _cfg.feed_data.transforms.normalize:
@@ -538,13 +548,23 @@ class AddMissing_LengthProba(Transform):
     ### - it needs to be applied first before other normlization to  not leak data through the normalization
     ### - it needs to be applied differently for each sample at each epoch
 
-    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True, proba_n_missing=None, n_distinct_missing=None, pad=(0, 0),
-                 **kwargs):
-        self.length_proba_df = length_proba_df
-        self.init_proba_df = init_proba_df
+    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True, 
+                 proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), **kwargs):
+        
+        # --- Clean & Standardize DataFrames loaded from H5 or CSV ---
+        self.length_proba_df = length_proba_df.copy()
+        self.length_proba_df['length'] = self.length_proba_df['length'].astype('int')
+        self.length_proba_df['keypoint'] = self.length_proba_df['keypoint'].astype('str')
+        self.length_proba_df['proba'] = self.length_proba_df['proba'].astype('float')
+
+        self.init_proba_df = init_proba_df.copy()
+        self.init_proba_df['keypoint'] = self.init_proba_df['keypoint'].astype('str')
+        self.init_proba_df['proba'] = self.init_proba_df['proba'].astype('float')
+        # ------------------------------------------------------------
+
         self.list_keypoints = list_keypoints
-        self.pad_before = max(int(pad[0]), 0)  # if 0, means we can alter all time points, if > 0 gives the number of frames untouched at the beginning and end
-        self.pad_after = max(int(pad[1]), 0)  # if 0, means we can alter all time points, if > 0 gives the number of frames untouched at the beginning and end
+        self.pad_before = max(int(pad[0]), 0)
+        self.pad_after = max(int(pad[1]), 0)
         self.proba_n_missing = proba_n_missing
         self.indep_keypoints = indep_keypoints
         self.n_distinct_missing = n_distinct_missing

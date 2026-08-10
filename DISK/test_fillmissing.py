@@ -17,9 +17,11 @@ import seaborn as sns
 import gc
 import hydra
 from omegaconf import DictConfig, OmegaConf
+import h5py
 
-from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
+from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, read_constants_from_h5, load_proba_from_h5, \
+    load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
 from DISK.utils.coordinates_utils import plot_sequence
@@ -35,18 +37,33 @@ from torch.utils.data import DataLoader
 def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
     """
     Generates bar plots showing dataset missingness diagnostics from a binary mask.
-    mask shape: (N_seqs, Time, K_kps) where 1/True indicates a missing frame.
+    mask shape: (N_seqs, Time, K_kps) OR (N_seqs, Time) where 1/True indicates a missing frame.
     """
     mask = mask.astype(bool)
-    n_seqs, seq_len, n_kps = mask.shape
-    
+
+    # HANDLE 2D OR 3D MASKS AUTOMATICALLY
+    if mask.ndim == 2:
+        # If shape is (N_seqs, Time), expand it across keypoints so downstream logic still works
+        n_seqs, seq_len = mask.shape
+        n_kps = len(keypoint_names)
+        # Broadcast the same mask across all keypoints: (N_seqs, Time, K_kps)
+        mask = np.repeat(mask[:, :, np.newaxis], n_kps, axis=2)
+    elif mask.ndim == 3:
+        n_seqs, seq_len, n_kps = mask.shape
+    else:
+        raise ValueError(f"Expected mask to be 2D or 3D, got shape {mask.shape}")
+
     # 1. Number of distinct hole segments per sequence
     seq_mask = mask.any(axis=2)
-    holes_per_seq = (np.diff(seq_mask.astype(int), axis=1, prepend=0) == 1).sum(axis=1)
-    
+    holes_per_seq = (
+        np.diff(seq_mask.astype(int), axis=1, prepend=0) == 1
+    ).sum(axis=1)
+
     # 2. Total number of holes per keypoint
-    holes_per_kp = (np.diff(mask.astype(int), axis=1, prepend=0) == 1).sum(axis=1).sum(axis=0)
-    
+    holes_per_kp = (
+        (np.diff(mask.astype(int), axis=1, prepend=0) == 1).sum(axis=1).sum(axis=0)
+    )
+
     # 3. Simultaneous holes (how many KPs missing at once?)
     simultaneous_kps = mask.sum(axis=2).flatten()
     simultaneous_kps = simultaneous_kps[simultaneous_kps > 0]
@@ -57,7 +74,7 @@ def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
         kp_mask = mask[:, :, k]  # Shape: (N_seqs, Time)
         lengths = []
         for seq_idx in range(n_seqs):
-            padded = np.pad(kp_mask[seq_idx].astype(int), (1, 1), 'constant')
+            padded = np.pad(kp_mask[seq_idx].astype(int), (1, 1), "constant")
             diffs = np.diff(padded)
             starts = np.where(diffs == 1)[0]
             ends = np.where(diffs == -1)[0]
@@ -68,9 +85,9 @@ def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
     # --- PLOTTING ---
     sns.set_theme(style="whitegrid")
     fig, axes = plt.subplots(2, 2, figsize=(16, 12))
-    
+
     main_title = f"Dataset: {dataset_name}\nMissingness Diagnostics ({n_seqs} Sequences Evaluated)"
-    fig.suptitle(main_title, fontsize=16, y=0.98, fontweight='bold')
+    fig.suptitle(main_title, fontsize=16, y=0.98, fontweight="bold")
 
     sns.countplot(x=holes_per_seq, ax=axes[0, 0], palette="viridis")
     axes[0, 0].set_title("Hole Segments per Sequence", fontsize=13)
@@ -81,7 +98,7 @@ def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
     axes[0, 1].set_title("Total Occurrences of Holes per Keypoint", fontsize=13)
     axes[0, 1].set_xlabel("")
     axes[0, 1].set_ylabel("Total Occurrences Across Dataset", fontsize=11)
-    axes[0, 1].tick_params(axis='x', rotation=45)
+    axes[0, 1].tick_params(axis="x", rotation=45)
 
     if len(simultaneous_kps) > 0:
         sns.countplot(x=simultaneous_kps, ax=axes[1, 0], palette="mako")
@@ -89,16 +106,50 @@ def plot_missingness_bars(mask, keypoint_names, dataset_name, output_path):
     axes[1, 0].set_xlabel("Number of Keypoints Missing Simultaneously", fontsize=11)
     axes[1, 0].set_ylabel("Count of Frames", fontsize=11)
 
-    sns.barplot(x=keypoint_names, y=avg_hole_len_per_kp, ax=axes[1, 1], palette="crest")
+    sns.barplot(
+        x=keypoint_names, y=avg_hole_len_per_kp, ax=axes[1, 1], palette="crest"
+    )
     axes[1, 1].set_title("Average Hole Length per Keypoint", fontsize=13)
     axes[1, 1].set_xlabel("")
     axes[1, 1].set_ylabel("Average Length (Frames)", fontsize=11)
-    axes[1, 1].tick_params(axis='x', rotation=45)
+    axes[1, 1].tick_params(axis="x", rotation=45)
 
     plt.tight_layout()
-    plt.savefig(output_path, dpi=150, bbox_inches='tight')
+    plt.savefig(output_path, dpi=150, bbox_inches="tight")
     plt.close()
 
+
+def get_data_paths(basedir, name_or_path):
+    import glob
+    """
+    Resolves absolute/relative paths and dynamically checks if the target 
+    is an HDF5 or NPZ file.
+    """
+    if os.path.isabs(name_or_path):
+        target = name_or_path
+    else:
+        target = os.path.join(basedir, 'datasets', name_or_path)
+
+    if os.path.isfile(target):
+        data_file = target
+        data_dir = os.path.dirname(target)
+        ext = os.path.splitext(target)[1][1:] 
+    else:
+        data_dir = target
+        if os.path.exists(os.path.join(data_dir, 'dataset_w-all-nans.h5')):
+            data_file = os.path.join(data_dir, 'dataset_w-all-nans.h5')
+            ext = 'h5'
+        else:
+            npz_files = glob.glob(os.path.join(data_dir, '*.npz'))
+            if len(npz_files) > 0:
+                data_file = npz_files[0]
+                ext = 'npz'
+            else:
+                data_file = os.path.join(data_dir, 'dataset_w-all-nans.h5')
+                ext = 'h5'
+
+    constant_file = os.path.join(data_dir, 'constants.py')
+    return data_dir, data_file, constant_file, ext
 
 # =========================================================================================
 # MAIN EVALUATION
@@ -115,37 +166,22 @@ def evaluate(_cfg: DictConfig) -> None:
     basedir = hydra.utils.get_original_cwd()
     logging.info(f'[BASEDIR] {basedir}')
     logging.info(f'[OUTPUT DIR] {outputdir}')
-    """ LOGGING AND PATHS """
     
-    # Set n_repeat to 1 if it's 0 (default minimum)
     if _cfg.evaluate.n_repeat == 0:
         _cfg.evaluate.n_repeat = 1
 
     logging.info(f'{_cfg}')
 
-    dataset_constants = read_constant_file(os.path.join(basedir, 'datasets', _cfg.dataset.name, f'constants.py'))
-    if _cfg.dataset.skeleton_file is not None:
-        skeleton_file_path = os.path.join(basedir, 'datasets', _cfg.dataset.skeleton_file)
-        skeleton_graph = Graph(file=skeleton_file_path)
-        if not os.path.exists(skeleton_file_path):
-            raise ValueError(f'no skeleton file found in', skeleton_file_path)
-    else:
-        skeleton_graph = None
-        skeleton_file_path = None
-
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info("Device: {}".format(device))
-
+    # 1. LOAD MODEL CONFIGS FIRST (To infer dataset name if missing)
     paths_to_models = []
     model_configs = []
     for cf in _cfg.evaluate.checkpoints:
-        # Make checkpoint path absolute using basedir if it's relative
         cf_abs = cf if os.path.isabs(cf) else os.path.join(basedir, cf)
         config_file = os.path.join(cf_abs, '.hydra', 'config.yaml')
         if os.path.exists(config_file):
             cfg_model = OmegaConf.load(config_file)
             logging.info(f'Found model at path {cf_abs}')
-            model_path = glob(os.path.join(cf_abs, 'model_epoch*'))[0] # model_epoch to not take the model from the lastepoch
+            model_path = glob(os.path.join(cf_abs, 'model_epoch*'))[0] 
             paths_to_models.append(model_path)
             if not cfg_model.training.get('mu_sigma'):
                 cfg_model.training['mu_sigma'] = False
@@ -165,29 +201,62 @@ def evaluate(_cfg: DictConfig) -> None:
     if n_models == 0:
         sys.exit('No files found.')
 
-    logging.debug(f'Full path to 1st model: {paths_to_models[0]}')
-
-    assert len(model_configs) == n_models
-
-    # If dataset.name is empty or null, infer it from the first checkpoint's training config
+    # Infer dataset name if missing
     if not _cfg.dataset.name:
         if model_configs:
             inferred_dataset_name = model_configs[0].dataset.name
             logging.info(f'dataset.name was empty, inferred from checkpoint: {inferred_dataset_name}')
             _cfg.dataset.name = inferred_dataset_name
         else:
-            raise ValueError('dataset.name is empty and no checkpoints were loaded to infer it from')
+            raise ValueError('dataset.name is empty and no checkpoints were loaded')
+
+    # 2. DETERMINE MULTI-SKELETON CAPABILITY
+    net_type = model_configs[0].network.type.lower()
+    use_group_attn = model_configs[0].network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
+    
+    if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
+        yaml_dataset_group = list(_cfg.dataset.group)
+    else:
+        yaml_dataset_group = [_cfg.dataset.name]
+
+    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and (len(yaml_dataset_group) > 1 or getattr(_cfg.dataset, 'alias', None))
+
+    if is_multi_skeleton:
+        eval_dataset_group = yaml_dataset_group
+    else:
+        eval_dataset_group = [yaml_dataset_group[0]]
+
+    primary_dataset_name = eval_dataset_group[0]
+
+    # 3. RESOLVE PRIMARY DATASET PATHS (Needed to init the model)
+    _, primary_data_file, primary_const_file, primary_ext = get_data_paths(basedir, primary_dataset_name)
+
+    if os.path.exists(primary_const_file):
+        dataset_constants = read_constant_file(primary_const_file)
+    elif primary_ext == 'h5' and os.path.exists(primary_data_file):
+        dataset_constants = read_constants_from_h5(primary_data_file)
+    else:
+        raise ValueError(f'Neither constants.py nor valid dataset found for {primary_dataset_name}')
+
+    if _cfg.dataset.skeleton_file is not None:
+        skeleton_file_path = os.path.join(basedir, 'datasets', _cfg.dataset.skeleton_file)
+        skeleton_graph = Graph(file=skeleton_file_path)
+        if not os.path.exists(skeleton_file_path):
+            raise ValueError(f'no skeleton file found in', skeleton_file_path)
+    else:
+        skeleton_graph = None
+        skeleton_file_path = None
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info("Device: {}".format(device))
 
+    # 4. INITIALIZE MODELS
     logging.info('Loading prediction model...')
-    # load model
     models = []
     model_name = []
-    full_name = ''
     for imodel, model_cfg in enumerate(model_configs):
         models.append(construct_NN_model(model_cfg, dataset_constants, skeleton_file_path, device))
+        full_name = ''
         for ini, name_item in enumerate(_cfg.evaluate.name_items):
             val = model_cfg[name_item[0]]
             for item in name_item[1:]:
@@ -197,7 +266,6 @@ def evaluate(_cfg: DictConfig) -> None:
             else:
                 full_name += f'_{name_item[-1]}-{val}'
         
-        # Extract checkpoint identifier from directory name
         checkpoint_dir = os.path.dirname(paths_to_models[imodel])
         checkpoint_id = os.path.basename(checkpoint_dir)
         full_name += f'_{checkpoint_id}'
@@ -209,86 +277,141 @@ def evaluate(_cfg: DictConfig) -> None:
         load_checkpoint(model, None, path, device)
         model.eval()
 
-    """ DATA """
-    transforms, _ = init_transforms(_cfg, dataset_constants.KEYPOINTS, dataset_constants.DIVIDER,
-                                 dataset_constants.SEQ_LENGTH, basedir, outputdir)
+    # 5. LOAD DATASETS (Looping over all permitted configs)
+    test_ds_list = []
+    primary_train_dataset = None  # We need to save the first train set to access its metadata (like PCK thresholds) later
 
-    logger.info('Loading datasets...')
-    train_dataset, val_dataset, test_dataset = load_datasets(dataset_name=_cfg.dataset.name,
-                                                             dataset_constants=dataset_constants,
-                                                             transform=transforms,
-                                                             dataset_type='full_length',
-                                                             suffix='_w-0-nans',
-                                                             root_path=basedir,
-                                                             outputdir=outputdir,
-                                                             label_type=None,  # don't care, not using
-                                                             verbose=_cfg.feed_data.verbose,
-                                                             keypoints_bool=True,
-                                                             skeleton_file=skeleton_file_path,
-                                                             stride=_cfg.dataset.stride,
-                                                             length_sample=dataset_constants.SEQ_LENGTH,
-                                                             freq=dataset_constants.FREQ)
-    
-    
+    logging.info(f'Loading datasets for evaluation (Multi-skeleton: {is_multi_skeleton})...')
+    for name in eval_dataset_group:
+        
+        # Sanitize config to prevent NoneType errors inside transforms.py
+        from omegaconf import open_dict
+        with open_dict(_cfg):
+            _cfg.dataset.name = os.path.basename(name)
+            if hasattr(_cfg.feed_data.transforms.add_missing, 'files') and _cfg.feed_data.transforms.add_missing.files is None:
+                del _cfg.feed_data.transforms.add_missing['files']
+
+        data_dir, data_file, constant_file_path, ext = get_data_paths(basedir, name)
+        
+        # Reload constants specifically for this dataset iteration (in case kps vary)
+        if os.path.exists(constant_file_path):
+            ds_constants = read_constant_file(constant_file_path)
+        elif ext == 'h5' and os.path.exists(data_file):
+            ds_constants = read_constants_from_h5(data_file)
+        else:
+            ds_constants = dataset_constants
+
+        if ext == 'h5' and os.path.exists(data_file):
+            with h5py.File(data_file, 'r') as h5f:
+                if 'metadata' in h5f:
+                    available_configs = list(h5f['metadata'].keys())
+                    target_config = available_configs[0] if available_configs else 'config_00'
+                else:
+                    target_config = 'config_00'
+            proba_df, length_proba_df = load_proba_from_h5(data_file, config_name=target_config)
+        else:
+            indep = _cfg.feed_data.transforms.add_missing.get('indep_keypoints', True)
+            suffix = '' if indep else '_set_keypoints'
+            
+            p_missing_path = os.path.join(data_dir, f'proba_missing{suffix}.csv')
+            p_length_path = os.path.join(data_dir, f'proba_missing_length{suffix}.csv')
+            
+            if os.path.exists(p_missing_path) and os.path.exists(p_length_path):
+                proba_df = pd.read_csv(p_missing_path)
+                length_proba_df = pd.read_csv(p_length_path)
+            else:
+                proba_df, length_proba_df = None, None
+
+        transforms, _ = init_transforms(
+            _cfg, 
+            ds_constants.KEYPOINTS, 
+            ds_constants.DIVIDER,
+            ds_constants.SEQ_LENGTH, 
+            basedir, 
+            outputdir,
+            dataset_name=name,
+            init_proba_df=proba_df,          
+            length_proba_df=length_proba_df  
+        )
+
+        dataset_outputs = load_datasets(
+            dataset_name=name,
+            dataset_constants=ds_constants,
+            transform=transforms,
+            dataset_type='full_length',
+            suffix='_w-0-nans',
+            root_path=basedir,
+            outputdir=outputdir,
+            label_type=None,
+            verbose=_cfg.feed_data.verbose,
+            keypoints_bool=True,
+            skeleton_file=skeleton_file_path,
+            stride=_cfg.dataset.stride,
+            length_sample=ds_constants.SEQ_LENGTH,
+            freq=ds_constants.FREQ,
+            return_per_config=True,
+        )
+
+        # Safely unpack and aggregate testing sets
+        if len(dataset_outputs) == 4:
+            tr_ds, val_dataset, test_dataset, local_test_ds_list = dataset_outputs
+            if primary_train_dataset is None:
+                primary_train_dataset = tr_ds
+            test_ds_list.extend(local_test_ds_list)
+        else:
+            tr_ds, val_dataset, test_dataset = dataset_outputs
+            if primary_train_dataset is None:
+                primary_train_dataset = tr_ds
+            if test_dataset is not None:
+                test_dataset.group_name = name
+                test_ds_list.append(test_dataset)
+
+    test_loaders = [
+        DataLoader(ds, batch_size=_cfg.evaluate.batch_size, shuffle=False,
+                num_workers=_cfg.evaluate.n_cpus)
+        for ds in test_ds_list
+    ]
+
     if _cfg.evaluate.original_coordinates:
-        pck_final_threshold = train_dataset.kwargs['max_dist_bw_keypoints'] * _cfg.evaluate.threshold_pck
+        # Pull the max_dist_bw_keypoints from the first valid training dataset we loaded
+        if primary_train_dataset is not None:
+            pck_final_threshold = primary_train_dataset.kwargs['max_dist_bw_keypoints'] * _cfg.evaluate.threshold_pck
+        else:
+            logging.warning("No training dataset found to extract max_dist_bw_keypoints. Defaulting to fallback PCK threshold.")
+            pck_final_threshold = 2 * np.sqrt(dataset_constants.DIVIDER) * _cfg.evaluate.threshold_pck
     else:
         # when normalized coordinates, approximation of the PCK score from the furthest away points could be (1, 1, 1) and (-1, -1, -1)
         # divider should be 2 in 2D and 3 in 3D
         pck_final_threshold = 2 * np.sqrt(dataset_constants.DIVIDER) * _cfg.evaluate.threshold_pck
-
+        
     pck_name = f'PCK@{_cfg.evaluate.threshold_pck}'
-    
-    test_loader = DataLoader(test_dataset, batch_size=_cfg.evaluate.batch_size, shuffle=False,
-                             num_workers=_cfg.evaluate.n_cpus, persistent_workers=True)
 
     criterion_seq = nn.L1Loss(reduction='none')
-    
-    # Log test set present timepoints statistics
+
     logging.info("\n" + "="*70)
     logging.info("TEST SET PRESENT TIMEPOINTS ANALYSIS")
     logging.info("="*70)
-    all_mask_holes = []
-    for data_dict in test_loader:
-        all_mask_holes.append(data_dict['mask_holes'].numpy())
-    all_mask_holes = np.concatenate(all_mask_holes, axis=0)
-    present_stats = compute_present_timepoints_pct(all_mask_holes, dataset_constants.SEQ_LENGTH)
-    logging.info(f"Test set - Present timepoints per sample (averaged over keypoints):")
-    logging.info(f"  Mean: {present_stats['mean_count']:.1f}/{dataset_constants.SEQ_LENGTH} timepoints ({present_stats['mean_pct']:.1f}%)")
-    logging.info(f"  Std:  ±{present_stats['std_count']:.1f} timepoints (±{present_stats['std_pct']:.1f}%)")
-    logging.info(f"  Range: {present_stats['min_count']:.0f}-{present_stats['max_count']:.0f} timepoints ({present_stats['min_pct']:.1f}%-{present_stats['max_pct']:.1f}%)")
-    
-    # Per-keypoint table
-    logging.info(f"\nTABLE: Per-Keypoint Present Timepoints (averaged over {len(present_stats['per_sample_pct'])} samples)")
-    logging.info("-" * 50)
-    logging.info(f"{'Keypoint Name':<25} | {'Present Count':>10} | {'Present %':>10}")
-    logging.info("-" * 50)
-    for i, kp in enumerate(dataset_constants.KEYPOINTS):
-        logging.info(f"{kp:<25} | {present_stats['per_keypoint_count'][i]:>10.1f} | {present_stats['per_keypoint_pct'][i]:>9.1f}%")
-    logging.info("-" * 50)
+
+    total_elements = 0
+    total_present = 0
+    for ds, test_loader in zip(test_ds_list, test_loaders):
+        group_name = getattr(ds, 'group_name', None)
+        config_label = group_name.split('/')[-1] if group_name else 'unknown_config'
+        kps = getattr(ds, 'keypoint_names', dataset_constants.KEYPOINTS)
+        logging.info(f"[{config_label}] {len(kps)} keypoints: {kps}")
+        logging.info(f"[{config_label}] {len(ds.keypoint_names)} keypoints: {ds.keypoint_names}")
+        for data_dict in test_loader:
+            mask = data_dict['mask_holes'].numpy()
+            total_elements += mask.size
+            total_present += np.sum(mask == 0)
+
+    pct = (total_present / total_elements) * 100 if total_elements > 0 else 0
+    logging.info(f"Test set total evaluated keypoint-time series rows: {total_elements // dataset_constants.SEQ_LENGTH}")
+    logging.info(f"Overall Present Timepoints: {pct:.2f}%")
     logging.info("="*70 + "\n")
 
-    visualize_val_outputdir = os.path.join(outputdir, 'visualize_prediction_val')
-    if not os.path.isdir(visualize_val_outputdir):
-        os.mkdir(visualize_val_outputdir)
-    
     plots_dir = os.path.join(outputdir, 'plots')
-    if not os.path.isdir(plots_dir):
-        os.mkdir(plots_dir)
-
-    # =========================================================================================
-    # TRIGGER DIAGNOSTIC PLOT
-    # =========================================================================================
-    overview_path = os.path.join(plots_dir, f"dataset_missingness_bars_{_cfg.dataset.name}.png")
-    logging.info("Generating missingness diagnostic plots...")
-    plot_missingness_bars(
-        mask=all_mask_holes, 
-        keypoint_names=dataset_constants.KEYPOINTS, 
-        dataset_name=_cfg.dataset.name, 
-        output_path=overview_path
-    )
-    logging.info(f"📊 Bar plot diagnostics saved to: {overview_path}")
-    # =========================================================================================
+    os.makedirs(plots_dir, exist_ok=True)
 
     mean_RMSE = []
     for i_repeat in range(_cfg.evaluate.n_repeat):
@@ -298,288 +421,308 @@ def evaluate(_cfg: DictConfig) -> None:
                       'RMSE':[], 'MPJPE':[], pck_name:[], 'mean_uncertainty':[], 'length_hole':[],
                       'swap_kp_id': [], 'swap_length': [], 'average_dist_bw_swap_kp': []
                       }
-        id_sample = 0
+    
         n_plots = 0
         """Visualization 3D, one timepoint each"""
 
         with torch.no_grad():
             logging.info(f'Starting evaluation...')
+            id_sample = 0
+            for ds, test_loader in zip(test_ds_list, test_loaders):
+                config_label = ds.group_name.split('/')[-1] if ds.group_name else 'unknown_config'
+                logging.info(f"[{config_label}] {len(ds.keypoint_names)} keypoints: {ds.keypoint_names}")
+                for ind, data_dict in tqdm.tqdm(enumerate(test_loader),
+                                                desc=f'Iterating on batch [{config_label}]',
+                                                total=len(test_loader)):
+                    """Compute the prediction from networks"""
 
-            for ind, data_dict in tqdm.tqdm(enumerate(test_loader), desc='Iterating on batch', total=len(test_loader)):
-                """Compute the prediction from networks"""
+                    data_with_holes = data_dict['X'].to(device)  # shape (timepoints, n_keypoints, 2 or 3 or 4)
+                    data_full = data_dict['x_supp'].to(device)
+                    mask_holes = data_dict['mask_holes'].to(device)
+                    data_swapped_np = data_dict['x_swap'].detach().cpu().numpy() if 'x_swap' in data_dict \
+                                    else np.zeros((_cfg.evaluate.batch_size, data_dict['X'].shape[1], dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER)) * np.nan
+                    swap_bool = True if 'x_swap' in data_dict else False
+                    assert not torch.any(torch.isnan(data_with_holes))
+                    assert not torch.any(torch.isnan(data_full))
 
-                data_with_holes = data_dict['X'].to(device)  # shape (timepoints, n_keypoints, 2 or 3 or 4)
-                data_full = data_dict['x_supp'].to(device)
-                mask_holes = data_dict['mask_holes'].to(device)
-                data_swapped_np = data_dict['x_swap'].detach().cpu().numpy() if 'x_swap' in data_dict \
-                                  else np.zeros((_cfg.evaluate.batch_size, data_dict['X'].shape[1], dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER)) * np.nan
-                swap_bool = True if 'x_swap' in data_dict else False
-                assert not torch.any(torch.isnan(data_with_holes))
-                assert not torch.any(torch.isnan(data_full))
+            
+                    extra_kwargs = {}
+                    
+                    # Retrieve group_ids if provided by a loader (not applicable for heterogeneous evaluation)
+                    if 'group_ids' in data_dict:
+                        extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
 
-                de_outs, uncertainty_estimates, _, _, _ = feed_forward_list(data_with_holes, mask_holes,
-                                                                             dataset_constants.DIVIDER, models,
-                                                                             model_configs, data_full=data_full,
-                                                                             criterion_seq=criterion_seq)
+                    # Retrieve attention_mask if present
+                    if 'attention_mask' in data_dict:
+                        extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
 
-                full_data_np = data_full.detach().cpu().clone().numpy()
-                data_with_holes_np = data_with_holes.detach().cpu().numpy()
+                    # Forward pass (train_fillmissing.py will handle dynamic group_ids and flattening natively!)
+                    de_outs, uncertainty_estimates, _, _, _ = feed_forward_list(
+                        data_with_holes, mask_holes,
+                        dataset_constants.DIVIDER, models,
+                        model_configs, data_full=data_full,
+                        criterion_seq=criterion_seq,
+                        **extra_kwargs 
+                    )
 
-                if _cfg.evaluate.original_coordinates:
-                    full_data_np = reconstruct_before_normalization(full_data_np, data_dict, transforms)
-                    data_with_holes_np = reconstruct_before_normalization(data_with_holes_np, data_dict, transforms)
-                    if swap_bool:
-                        data_swapped_np = reconstruct_before_normalization(data_swapped_np, data_dict, transforms)
+                    full_data_np = data_full.detach().cpu().clone().numpy()
+                    data_with_holes_np = data_with_holes.detach().cpu().numpy()
 
-                """Linear interpolation"""
-                mask_holes_np = mask_holes.detach().cpu().numpy()
+                    if _cfg.evaluate.original_coordinates:
+                        full_data_np = reconstruct_before_normalization(full_data_np, data_dict, transforms)
+                        data_with_holes_np = reconstruct_before_normalization(data_with_holes_np, data_dict, transforms)
+                        if swap_bool:
+                            data_swapped_np = reconstruct_before_normalization(data_swapped_np, data_dict, transforms)
 
-                ### put everything we need in numpy
-                indices_sample = data_dict['index'].detach().cpu().numpy()
+                    """Linear interpolation"""
+                    mask_holes_np = mask_holes.detach().cpu().numpy()
 
-                reshaped_mask_holes = np.repeat(mask_holes_np, dataset_constants.DIVIDER, axis=-1).reshape(full_data_np.shape)
-                # gives the total number of missing values in a sample (can be from multiple keypoints):
-                n_missing = np.sum(mask_holes_np, axis=(1, 2))  ## (batch,)
+                    ### put everything we need in numpy
+                    indices_sample = data_dict['index'].detach().cpu().numpy()
 
-                x_outputs_np = [out.detach().cpu().numpy() for out in de_outs]
-                if _cfg.evaluate.original_coordinates:
-                    x_outputs_np = [reconstruct_before_normalization(out, data_dict, transforms)
-                               for out in x_outputs_np]
+                    reshaped_mask_holes = np.repeat(mask_holes_np, dataset_constants.DIVIDER, axis=-1).reshape(full_data_np.shape)
+                    # gives the total number of missing values in a sample (can be from multiple keypoints):
+                    n_missing = np.sum(mask_holes_np, axis=(1, 2))  ## (batch,)
 
-                # List(number of models) of tensors of size (batch, time, keypoints, 3D) if mu_sigma GRU or transformer model
-                ## TODO: need to scale this in case of original coordinates!!
-                uncertainty_estimates_np = [unc if unc is None else unc.detach().cpu().numpy() for unc in uncertainty_estimates]
-                uncertainty = [unc if unc is None else np.sum(np.sqrt((unc ** 2) * reshaped_mask_holes), axis=3)
-                               for unc in uncertainty_estimates_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    x_outputs_np = [out.detach().cpu().numpy() for out in de_outs]
+                    if _cfg.evaluate.original_coordinates:
+                        x_outputs_np = [reconstruct_before_normalization(out, data_dict, transforms)
+                                for out in x_outputs_np]
 
-                # de_out : model output, pytorch tensor of shape (batch, time, keypoints, n_dim)
-                euclidean_distance = [np.sqrt(np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3))
-                                      for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
-                pck = [euc <= pck_final_threshold for euc in euclidean_distance]
-                rmse = [np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3)
-                                      for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    # List(number of models) of tensors of size (batch, time, keypoints, 3D) if mu_sigma GRU or transformer model
+                    ## TODO: need to scale this in case of original coordinates!!
+                    uncertainty_estimates_np = [unc if unc is None else unc.detach().cpu().numpy() for unc in uncertainty_estimates]
+                    uncertainty = [unc if unc is None else np.sum(np.sqrt((unc ** 2) * reshaped_mask_holes), axis=3)
+                                for unc in uncertainty_estimates_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
 
-                if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                    linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, dataset_constants.KEYPOINTS,
-                                                        dataset_constants.DIVIDER)
-                    rmse_linear_interp = np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
-                                                axis=3)  # sum on the XYZ dimension, output shape (batch, time, keypoint)
-                    euclidean_distance_linear_interp = np.sqrt(np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
-                                                axis=3))  # sum on the XYZ dimension, output shape (batch, time, keypoint)
-                    pck_linear_interpolation = euclidean_distance_linear_interp <= pck_final_threshold
+                    # de_out : model output, pytorch tensor of shape (batch, time, keypoints, n_dim)
+                    euclidean_distance = [np.sqrt(np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3))
+                                        for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    pck = [euc <= pck_final_threshold for euc in euclidean_distance]
+                    rmse = [np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3)
+                                        for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
 
-                coverage = [[]] * n_models
-                bandexcess = [[]] * n_models
-
-                for i_model in range(n_models):
-                    if model_configs[i_model].training.mu_sigma:
-                        factor = 2
-                        in_ = np.sum((full_data_np <= x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) *
-                                     (full_data_np >= x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor) *
-                                     reshaped_mask_holes,
-                                     axis=(1, 2, 3))
-                        out_ = np.sum(((full_data_np > x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) +
-                                       (full_data_np < x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor)) *
-                                      reshaped_mask_holes,
-                                      axis=(1, 2, 3))
-                        coverage[i_model] = in_ / (in_ + out_)
-
-                        be = np.sum(
-                            np.abs(np.abs(x_outputs_np[i_model] - full_data_np) - uncertainty_estimates_np[i_model] * factor) * reshaped_mask_holes,
-                            axis=(1, 2, 3))
-                        bandexcess[i_model] = be[n_missing > 0] / be[n_missing > 0]
-
-                for i_sample_in_batch in range(data_with_holes_np.shape[0]):
-                    swapped_kp_ids = np.unique(
-                        np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
-                            1])
-                    swap_times = np.unique(
-                        np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
-                            0])
-                    swap_length = np.max(swap_times) - np.min(swap_times) + 1
-                    # euclidean distance between keypoints that are swapped during the swap
-                    logging.debug(
-                        f'[DEBUG] {data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids].shape} should be (Tbis, 2, 3) -- ')
-                    swap_dist = np.mean(np.sqrt(np.sum((data_swapped_np[i_sample_in_batch, swap_times][:,
-                                                        swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:,
-                                                                          swapped_kp_ids]) ** 2, axis=-1)))
-                    logging.debug(
-                        f'{np.sum((data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:, swapped_kp_ids])**2, axis=-1).shape} should be (T, 2)')
-
-                    ## gives the length of a hole, one keypoint at a time, a sample can have multiple holes one after the other:
-                    id_hole = 0
-                    out = find_holes(mask_holes_np[i_sample_in_batch], dataset_constants.KEYPOINTS, indep=False)
-                    for o in out:  # (start, length, keypoint_name)
-                        slice_ = tuple([i_sample_in_batch, slice(o[0], o[0] + o[1], 1), [dataset_constants.KEYPOINTS.index(kp) for kp in o[2].split(' ')]])
-                        for i_model in range(n_models):
-                            mean_euclidean = np.mean(euclidean_distance[i_model][slice_])
-                            mean_rmse = np.sqrt(np.mean(rmse[i_model][slice_]))
-                            mean_pck = np.sum(pck[i_model][slice_] * mask_holes_np[slice_])/ np.sum(mask_holes_np[slice_])
-                            total_rmse['id_sample'].append(id_sample)
-                            total_rmse['id_hole'].append(id_hole)
-                            total_rmse['keypoint'].append(o[2])
-                            total_rmse['method'].append(model_configs[i_model].network.type)
-                            total_rmse['method_param'].append(model_name[i_model])
-                            total_rmse['RMSE'].append(mean_rmse)
-                            total_rmse['MPJPE'].append(mean_euclidean)
-                            total_rmse[pck_name].append(mean_pck)
-                            total_rmse['mean_uncertainty'].append(np.nan)
-                            total_rmse['length_hole'].append(o[1])
-                            total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
-                            total_rmse['swap_length'].append(swap_length)
-                            total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
-
-                        if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                            mean_rmse_linear = np.sqrt(np.mean(rmse_linear_interp[slice_]))
-                            mean_euclidean_linear = np.mean(euclidean_distance_linear_interp[slice_])
-                            mean_pck_linear = np.sum(pck_linear_interpolation[slice_] * mask_holes_np[slice_])\
-                                              / np.sum(mask_holes_np[slice_])
-                            total_rmse['id_sample'].append(id_sample)
-                            total_rmse['id_hole'].append(id_hole)
-                            total_rmse['keypoint'].append(o[2])
-                            total_rmse['method'].append('linear_interp')
-                            total_rmse['method_param'].append('linear_interp')
-                            total_rmse['RMSE'].append(mean_rmse_linear)
-                            total_rmse['MPJPE'].append(mean_euclidean_linear)
-                            total_rmse[pck_name].append(mean_pck_linear)
-                            total_rmse['mean_uncertainty'].append(np.nan)
-                            total_rmse['length_hole'].append(o[1])
-                            total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
-                            total_rmse['swap_length'].append(swap_length)
-                            total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
-                        id_hole += 1
-
-                    ## the sample as a whole, not hole by hole
                     if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                        total_rmse['id_sample'].append(id_sample)
-                        total_rmse['id_hole'].append(-1)
-                        total_rmse['keypoint'].append('all')
-                        total_rmse['method'].append('linear_interp')
-                        total_rmse['method_param'].append('linear_interp')
-                        total_rmse['RMSE'].append(np.sqrt(np.sum(rmse_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch]))
-                        total_rmse['MPJPE'].append(np.sum(euclidean_distance_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch])
-                        total_rmse[pck_name].append(
-                            np.sum(pck_linear_interpolation[i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) /
-                            n_missing[i_sample_in_batch])
-                        total_rmse['mean_uncertainty'].append(np.nan)
-                        total_rmse['length_hole'].append(n_missing[i_sample_in_batch])
-                        total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
-                        total_rmse['swap_length'].append(swap_length)
-                        total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+                        linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, dataset_constants.KEYPOINTS,
+                                                            dataset_constants.DIVIDER)
+                        rmse_linear_interp = np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
+                                                    axis=3)  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                        euclidean_distance_linear_interp = np.sqrt(np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
+                                                    axis=3))  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                        pck_linear_interpolation = euclidean_distance_linear_interp <= pck_final_threshold
+
+                    coverage = [[]] * n_models
+                    bandexcess = [[]] * n_models
+
                     for i_model in range(n_models):
                         if model_configs[i_model].training.mu_sigma:
-                            mean_uncertainty_model = np.sum(uncertainty[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]
-                        else:
-                            mean_uncertainty_model = np.nan
-                        total_rmse['id_sample'].append(id_sample)
-                        total_rmse['id_hole'].append(-1)
-                        total_rmse['keypoint'].append('all')
-                        total_rmse['method'].append(model_configs[i_model].network.type)
-                        total_rmse['method_param'].append(model_name[i_model])
-                        total_rmse['RMSE'].append(np.sqrt(np.sum(rmse[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]))
-                        total_rmse['MPJPE'].append(np.sum(euclidean_distance[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch])
-                        total_rmse[pck_name].append(
-                            np.sum(pck[i_model][i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) / n_missing[
-                                i_sample_in_batch])
-                        total_rmse['mean_uncertainty'].append(mean_uncertainty_model)
-                        total_rmse['length_hole'].append(n_missing[i_sample_in_batch])
-                        total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
-                        total_rmse['swap_length'].append(swap_length)
-                        total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
-                    id_sample += 1
+                            factor = 2
+                            in_ = np.sum((full_data_np <= x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) *
+                                        (full_data_np >= x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor) *
+                                        reshaped_mask_holes,
+                                        axis=(1, 2, 3))
+                            out_ = np.sum(((full_data_np > x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) +
+                                        (full_data_np < x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor)) *
+                                        reshaped_mask_holes,
+                                        axis=(1, 2, 3))
+                            coverage[i_model] = in_ / (in_ + out_)
 
-                """VISUALIZATION, only first batch"""
-                if n_plots < _cfg.evaluate.n_plots:
-                    logging.info(f'Plotting sample: {n_plots} / {_cfg.evaluate.n_plots}')
-                    potential_indices = np.where(n_missing > 0)[0]
-                    np.random.seed(0)
-                    for i in np.random.choice(potential_indices,  #full_data_np.shape[0],
-                                              min(len(potential_indices), _cfg.evaluate.n_plots),
-                                              replace=False):
-                        if skeleton_graph is not None:
-                            for i_model, xo in enumerate(x_outputs_np):
-                                plot_sequence(full_data_np[i, 1:], xo[i, 1:], mask_holes_np[i, 1:], skeleton_graph, nplots=15,
-                                              save_path=os.path.join(visualize_val_outputdir,
-                                                                     f'traj3D_{indices_sample[i][0]}{model_name[i_model]}{suffix}'),
-                                              size=_cfg.evaluate.size, azim=_cfg.evaluate.azim,
-                                              normalized_coordinates=(not _cfg.evaluate.original_coordinates))
+                            be = np.sum(
+                                np.abs(np.abs(x_outputs_np[i_model] - full_data_np) - uncertainty_estimates_np[i_model] * factor) * reshaped_mask_holes,
+                                axis=(1, 2, 3))
+                            bandexcess[i_model] = be[n_missing > 0] / be[n_missing > 0]
 
-                        title = '(swap) ' if swap_bool else ''
-                        title += f'RMSE & MPJPE'
-                        title += ' -  '.join(
-                            [f'{i_model}: {np.sqrt(np.mean(rmse[i_model][i])):.3f} & {np.mean(euclidean_distance[i_model][i]):.3f}' for i_model in range(n_models)])
+                    for i_sample_in_batch in range(data_with_holes_np.shape[0]):
+                        swapped_kp_ids = np.unique(
+                            np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
+                                1])
+                        swap_times = np.unique(
+                            np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
+                                0])
+                        swap_length = np.max(swap_times) - np.min(swap_times) + 1
+                        # euclidean distance between keypoints that are swapped during the swap
+                        logging.debug(
+                            f'[DEBUG] {data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids].shape} should be (Tbis, 2, 3) -- ')
+                        swap_dist = np.mean(np.sqrt(np.sum((data_swapped_np[i_sample_in_batch, swap_times][:,
+                                                            swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:,
+                                                                            swapped_kp_ids]) ** 2, axis=-1)))
+                        logging.debug(
+                            f'{np.sum((data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:, swapped_kp_ids])**2, axis=-1).shape} should be (T, 2)')
+
+                        ## gives the length of a hole, one keypoint at a time, a sample can have multiple holes one after the other:
+                        id_hole = 0
+                        out = find_holes(mask_holes_np[i_sample_in_batch], dataset_constants.KEYPOINTS, indep=False)
+                        for o in out:  # (start, length, keypoint_name)
+                            slice_ = tuple([i_sample_in_batch, slice(o[0], o[0] + o[1], 1), [dataset_constants.KEYPOINTS.index(kp) for kp in o[2].split(' ')]])
+                            for i_model in range(n_models):
+                                mean_euclidean = np.mean(euclidean_distance[i_model][slice_])
+                                mean_rmse = np.sqrt(np.mean(rmse[i_model][slice_]))
+                                mean_pck = np.sum(pck[i_model][slice_] * mask_holes_np[slice_])/ np.sum(mask_holes_np[slice_])
+                                total_rmse['id_sample'].append(id_sample)
+                                total_rmse['id_hole'].append(id_hole)
+                                total_rmse['keypoint'].append(o[2])
+                                total_rmse['method'].append(model_configs[i_model].network.type)
+                                total_rmse['method_param'].append(model_name[i_model])
+                                total_rmse['RMSE'].append(mean_rmse)
+                                total_rmse['MPJPE'].append(mean_euclidean)
+                                total_rmse[pck_name].append(mean_pck)
+                                total_rmse['mean_uncertainty'].append(np.nan)
+                                total_rmse['length_hole'].append(o[1])
+                                total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
+                                total_rmse['swap_length'].append(swap_length)
+                                total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+
+                            if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
+                                mean_rmse_linear = np.sqrt(np.mean(rmse_linear_interp[slice_]))
+                                mean_euclidean_linear = np.mean(euclidean_distance_linear_interp[slice_])
+                                mean_pck_linear = np.sum(pck_linear_interpolation[slice_] * mask_holes_np[slice_])\
+                                                / np.sum(mask_holes_np[slice_])
+                                total_rmse['id_sample'].append(id_sample)
+                                total_rmse['id_hole'].append(id_hole)
+                                total_rmse['keypoint'].append(o[2])
+                                total_rmse['method'].append('linear_interp')
+                                total_rmse['method_param'].append('linear_interp')
+                                total_rmse['RMSE'].append(mean_rmse_linear)
+                                total_rmse['MPJPE'].append(mean_euclidean_linear)
+                                total_rmse[pck_name].append(mean_pck_linear)
+                                total_rmse['mean_uncertainty'].append(np.nan)
+                                total_rmse['length_hole'].append(o[1])
+                                total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
+                                total_rmse['swap_length'].append(swap_length)
+                                total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+                            id_hole += 1
+
+                        ## the sample as a whole, not hole by hole
                         if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                            title += f'; linear: {np.sqrt(np.mean(rmse_linear_interp[i])):.3f} & {np.mean(euclidean_distance_linear_interp[i]):.3f}'
-                        def make_xyz_plot():
-                            fig, axes = plt.subplots(dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER,
-                                                     figsize=(max(dataset_constants.SEQ_LENGTH // 10,
-                                                                  dataset_constants.DIVIDER * 7),
-                                                              dataset_constants.NUM_FEATURES),
-                                                     sharex='all', sharey='col')
-                            axes = axes.flatten()
-                            t_vect = np.arange(1, dataset_constants.SEQ_LENGTH) / dataset_constants.FREQ
+                            total_rmse['id_sample'].append(id_sample)
+                            total_rmse['id_hole'].append(-1)
+                            total_rmse['keypoint'].append('all')
+                            total_rmse['method'].append('linear_interp')
+                            total_rmse['method_param'].append('linear_interp')
+                            total_rmse['RMSE'].append(np.sqrt(np.sum(rmse_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch]))
+                            total_rmse['MPJPE'].append(np.sum(euclidean_distance_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch])
+                            total_rmse[pck_name].append(
+                                np.sum(pck_linear_interpolation[i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) /
+                                n_missing[i_sample_in_batch])
+                            total_rmse['mean_uncertainty'].append(np.nan)
+                            total_rmse['length_hole'].append(n_missing[i_sample_in_batch])
+                            total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
+                            total_rmse['swap_length'].append(swap_length)
+                            total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+                        for i_model in range(n_models):
+                            if model_configs[i_model].training.mu_sigma:
+                                mean_uncertainty_model = np.sum(uncertainty[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]
+                            else:
+                                mean_uncertainty_model = np.nan
+                            total_rmse['id_sample'].append(id_sample)
+                            total_rmse['id_hole'].append(-1)
+                            total_rmse['keypoint'].append('all')
+                            total_rmse['method'].append(model_configs[i_model].network.type)
+                            total_rmse['method_param'].append(model_name[i_model])
+                            total_rmse['RMSE'].append(np.sqrt(np.sum(rmse[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]))
+                            total_rmse['MPJPE'].append(np.sum(euclidean_distance[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch])
+                            total_rmse[pck_name].append(
+                                np.sum(pck[i_model][i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) / n_missing[
+                                    i_sample_in_batch])
+                            total_rmse['mean_uncertainty'].append(mean_uncertainty_model)
+                            total_rmse['length_hole'].append(n_missing[i_sample_in_batch])
+                            total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
+                            total_rmse['swap_length'].append(swap_length)
+                            total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+                        id_sample += 1
 
-                            for j in range(dataset_constants.N_KEYPOINTS):
-                                if _cfg.evaluate.only_holes:
-                                    t_mask = (mask_holes_np[i, 1:, j] == 1)
-                                    t_mask_holes = (mask_holes_np[i, 1:, j] == 1)
-                                else:
-                                    t_mask = np.ones_like(mask_holes_np[i, 1:, j]).astype(bool)
-                                    t_mask_holes = (mask_holes_np[i, 1:, j] == 1)
-                                for i_dim in range(dataset_constants.DIVIDER):
-                                    axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect, data_swapped_np[i, 1:, j, i_dim], 'o-', color='grey', ms=1, label='swap')
-                                    axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect, full_data_np[i, 1:, j, i_dim], 'o-')
-                                    if np.sum(t_mask) > 0:
-                                        for i_model, xo in enumerate(x_outputs_np):
-                                            plot_ = axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask], 'o',
-                                                             label=model_name[i_model], )
-                                            if model_configs[i_model].training.mu_sigma:
-                                                # 3 * std otherwise 1/ we do not see anything,
-                                                # 2/ because the underlying distribution is supposed to be Gaussian
-                                                axes[dataset_constants.DIVIDER * j + i_dim]\
-                                                    .fill_between(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask]
-                                                                          - 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
-                                                                          xo[i, 1:, j, i_dim][t_mask]
-                                                                          + 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
-                                                                          color=plot_[0].get_color(), alpha=0.2)
-                                            assert not np.any(np.isnan(xo))
+                    """VISUALIZATION, only first batch"""
+                    if n_plots < _cfg.evaluate.n_plots:
+                        logging.info(f'Plotting sample: {n_plots} / {_cfg.evaluate.n_plots}')
+                        potential_indices = np.where(n_missing > 0)[0]
+                        np.random.seed(0)
+                        for i in np.random.choice(potential_indices,  #full_data_np.shape[0],
+                                                min(len(potential_indices), _cfg.evaluate.n_plots),
+                                                replace=False):
+                            if skeleton_graph is not None:
+                                for i_model, xo in enumerate(x_outputs_np):
+                                    plot_sequence(full_data_np[i, 1:], xo[i, 1:], mask_holes_np[i, 1:], skeleton_graph, nplots=15,
+                                                save_path=os.path.join(visualize_val_outputdir,
+                                                                        f'traj3D_{indices_sample[i][0]}{model_name[i_model]}{suffix}'),
+                                                size=_cfg.evaluate.size, azim=_cfg.evaluate.azim,
+                                                normalized_coordinates=(not _cfg.evaluate.original_coordinates))
 
-                                    out = find_holes(np.array(t_mask_holes).reshape(dataset_constants.SEQ_LENGTH - 1, 1).astype(int), ['0'], indep=True)
-                                    if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                                        for o in out:
-                                            axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect[o[0]:o[0]+o[1]],
-                                                                                     linear_interp_data[i, 1:, j, i_dim][o[0]:o[0]+o[1]], 'r-',
-                                                     label='linear interp 1D')
+                            title = '(swap) ' if swap_bool else ''
+                            title += f'RMSE & MPJPE'
+                            title += ' -  '.join(
+                                [f'{i_model}: {np.sqrt(np.mean(rmse[i_model][i])):.3f} & {np.mean(euclidean_distance[i_model][i]):.3f}' for i_model in range(n_models)])
+                            if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
+                                title += f'; linear: {np.sqrt(np.mean(rmse_linear_interp[i])):.3f} & {np.mean(euclidean_distance_linear_interp[i]):.3f}'
+                            def make_xyz_plot():
+                                fig, axes = plt.subplots(dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER,
+                                                        figsize=(max(dataset_constants.SEQ_LENGTH // 10,
+                                                                    dataset_constants.DIVIDER * 7),
+                                                                dataset_constants.NUM_FEATURES),
+                                                        sharex='all', sharey='col')
+                                axes = axes.flatten()
+                                t_vect = np.arange(1, dataset_constants.SEQ_LENGTH) / dataset_constants.FREQ
 
-                                    if not _cfg.evaluate.original_coordinates:
-                                        axes[dataset_constants.DIVIDER * j + i_dim].set_ylim(-1.2, 1.2)
+                                for j in range(dataset_constants.N_KEYPOINTS):
+                                    if _cfg.evaluate.only_holes:
+                                        t_mask = (mask_holes_np[i, 1:, j] == 1)
+                                        t_mask_holes = (mask_holes_np[i, 1:, j] == 1)
+                                    else:
+                                        t_mask = np.ones_like(mask_holes_np[i, 1:, j]).astype(bool)
+                                        t_mask_holes = (mask_holes_np[i, 1:, j] == 1)
+                                    for i_dim in range(dataset_constants.DIVIDER):
+                                        axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect, data_swapped_np[i, 1:, j, i_dim], 'o-', color='grey', ms=1, label='swap')
+                                        axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect, full_data_np[i, 1:, j, i_dim], 'o-')
+                                        if np.sum(t_mask) > 0:
+                                            for i_model, xo in enumerate(x_outputs_np):
+                                                plot_ = axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask], 'o',
+                                                                label=model_name[i_model], )
+                                                if model_configs[i_model].training.mu_sigma:
+                                                    # 3 * std otherwise 1/ we do not see anything,
+                                                    # 2/ because the underlying distribution is supposed to be Gaussian
+                                                    axes[dataset_constants.DIVIDER * j + i_dim]\
+                                                        .fill_between(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask]
+                                                                            - 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
+                                                                            xo[i, 1:, j, i_dim][t_mask]
+                                                                            + 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
+                                                                            color=plot_[0].get_color(), alpha=0.2)
+                                                assert not np.any(np.isnan(xo))
 
-                                if np.any(t_mask_holes):
-                                    axes[dataset_constants.DIVIDER * j].legend()
-                                    axes[dataset_constants.DIVIDER * j + 1].set_title(title)
+                                        out = find_holes(np.array(t_mask_holes).reshape(dataset_constants.SEQ_LENGTH - 1, 1).astype(int), ['0'], indep=True)
+                                        if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
+                                            for o in out:
+                                                axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect[o[0]:o[0]+o[1]],
+                                                                                        linear_interp_data[i, 1:, j, i_dim][o[0]:o[0]+o[1]], 'r-',
+                                                        label='linear interp 1D')
 
-                                axes[dataset_constants.DIVIDER * j].set_ylabel(dataset_constants.KEYPOINTS[j])
-                            axes[0].set_title('X')
-                            axes[1].set_title('Y')
-                            if dataset_constants.DIVIDER >= 3:
-                                axes[2].set_title('Z')
+                                        if not _cfg.evaluate.original_coordinates:
+                                            axes[dataset_constants.DIVIDER * j + i_dim].set_ylim(-1.2, 1.2)
 
-                            return
+                                    if np.any(t_mask_holes):
+                                        axes[dataset_constants.DIVIDER * j].legend()
+                                        axes[dataset_constants.DIVIDER * j + 1].set_title(title)
 
-                        plot_save(make_xyz_plot,
-                                  title=f'RMSE_reconstruction_xyz_{indices_sample[i][0]}{suffix}',
-                                  only_png=False,
-                                  outputdir=visualize_val_outputdir)
+                                    axes[dataset_constants.DIVIDER * j].set_ylabel(dataset_constants.KEYPOINTS[j])
+                                axes[0].set_title('X')
+                                axes[1].set_title('Y')
+                                if dataset_constants.DIVIDER >= 3:
+                                    axes[2].set_title('Z')
+
+                                return
+
+                            plot_save(make_xyz_plot,
+                                    title=f'RMSE_reconstruction_xyz_{indices_sample[i][0]}{suffix}',
+                                    only_png=False,
+                                    outputdir=visualize_val_outputdir)
 
 
 
-                        n_plots += 1
+                            n_plots += 1
 
-                    logging.info(f'Done with sample plot {n_plots}')
+                        logging.info(f'Done with sample plot {n_plots}')
 
-                for _ in range(3):
-                    torch.cuda.empty_cache()
-                    gc.collect()
+                    for _ in range(3):
+                        torch.cuda.empty_cache()
+                        gc.collect()
 
         logging.info(f'Finished with iterating the dataset')
         total_rmse = pd.DataFrame.from_dict(total_rmse)

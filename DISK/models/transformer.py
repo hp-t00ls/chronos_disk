@@ -313,11 +313,14 @@ class AlternSTBlock(nn.Module):
         layer_norm_eps: float = 1e-6,
         use_rope: bool = False,
         rope_theta: float = 10000,
-        use_group_attn: bool = True,          
+        use_group_attn: bool = True,
+        n_keypoints: int = None,
         device: str = "cpu",
     ):
         super().__init__()
         self.norm_first = norm_first
+        self.use_group_attn = use_group_attn
+        self.n_keypoints = n_keypoints
 
         self.group_attn = GroupSelfAttention(
             d_model=d_model,
@@ -335,7 +338,6 @@ class AlternSTBlock(nn.Module):
             rope_theta=rope_theta,
         ).to(device)
              
-
         self.ffn = ChronosFeedForward(
             d_model=d_model,
             d_ff=dim_ff,
@@ -346,19 +348,35 @@ class AlternSTBlock(nn.Module):
     def forward(self, x, T, group_ids, time_attention_mask=None, group_time_mask=None):
         BK, T_, D = x.shape
 
-        # 1. TIME ATTENTION — now masked
+        # 1. TIME ATTENTION
         position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(BK, T)
         x = self.time_attn(x, attention_mask=time_attention_mask, position_ids=position_ids)
 
-        # 2. GROUP (SPATIAL) ATTENTION — now gated by group AND time-validity
-        x = x.transpose(0, 1)                       # (T, BK, D)
-        x = self.group_attn(x, attention_mask=group_time_mask)
+        # 2. GROUP (SPATIAL) ATTENTION
+        x = x.transpose(0, 1)  # (T, BK, D)
+        
+        if self.use_group_attn:
+            # Multi-skeleton mode: Use the heavy block-diagonal mask
+            x = self.group_attn(x, attention_mask=group_time_mask)
+        else:
+            # Vanilla DISK mode: Reshape to isolate batches structurally
+            K = self.n_keypoints
+            B = BK // K
+            
+            # Reshape (T, B*K, D) -> (T*B, K, D)
+            x = x.view(T, B, K, D).reshape(T * B, K, D)
+            
+            # Apply spatial attention without any cross-batch mask
+            x = self.group_attn(x, attention_mask=None)
+            
+            # Reshape back (T*B, K, D) -> (T, B*K, D)
+            x = x.view(T, B, K, D).reshape(T, BK, D)
+
         x = x.transpose(0, 1)
 
         # 3. FEED FORWARD
         x = self.ffn(x)
         return x
-
 class AlternSTTransformer(nn.Module):
     """
     Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
@@ -403,7 +421,8 @@ class AlternSTTransformer(nn.Module):
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
                 use_rope=getattr(cfg.network, "use_rope", False),
                 rope_theta=getattr(cfg.network, "rope_theta", 10000),
-                use_group_attn=self.use_group_attn,   # NEW
+                use_group_attn=self.use_group_attn,
+                n_keypoints=self.n_keypoints,  # <-- ADD THIS
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
@@ -458,11 +477,16 @@ class AlternSTTransformer(nn.Module):
             attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=h.dtype)
 
         extended_time_mask = self._expand_and_invert_time_attention_mask(attention_mask, h.dtype)
-        effective_group_ids = group_ids if self.use_group_attn else torch.zeros_like(group_ids)
-        group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
 
+        # Only construct the heavy mask if we are actually in multi-skeleton mode
+        if self.use_group_attn:
+            group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
+        else:
+            group_time_mask = None 
+
+        # Pass through the blocks EXACTLY ONCE
         for block in self.blocks:
-            h = block(h, T=T, group_ids=effective_group_ids,
+            h = block(h, T=T, group_ids=group_ids,
                       time_attention_mask=extended_time_mask,
                       group_time_mask=group_time_mask)
 

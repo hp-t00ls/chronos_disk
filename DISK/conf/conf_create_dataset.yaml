@@ -4,9 +4,9 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
+dataset_name: bogna_mocap_60_stride30_300Hz_to_60Hz
+# big_bogna_60_stride30_300Hz_to_60Hz
 format: npz
-# rat7M_120_stride60_30Hz_to_30Hz_like_in_paper
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
 
 # frequencies (in Hz):
@@ -25,15 +25,15 @@ discard_beginning: 0 # if not used, should be set t 0
 discard_end: 0  # if not used, should be set to 0
 fill_gap: 20  # linear interpolation under the provided length, done before resampling
 
-drop_keypoints: ['left_ankle','right_ankle'] # should be a list with formatting like the input_files entry
+drop_keypoints: # should be a list with formatting like the input_files entry
 # if no name was given to keypoints just add the index of the keypoint as an integer
 
 random_kp: false
 random_kp_seed: 42
 
-sequential: false 
+sequential: true 
 # type_file should be one of the following: mat_dannce, mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5
-file_type: mat_qualisys 
+file_type: mat_qualisys  
 #mat_dannce 
 #mat_dannce 
 
@@ -41,49 +41,23 @@ file_type: mat_qualisys
 # Automatically generate probability missing files after dataset creation
 auto_create_proba_missing_files: true
 dlc_likelihood_threshold: 0.8
+
+data_salad: true
+
 input_files:
-######################## MoS1aD FL2
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S1_M4_MC2_T1_FL2_2023_04_07_proc_bij_2024_04_25_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S2_M5_MC2_T2_FL2_2023_04_07_proc_bij_2024_04_25_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S5_M8_MC3_T2_FL2_2023_04_07_proc_bij_2024_04_25_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S7_M10_MC3_T4_FL2_2023_04_07_proc_bij_2024_04_25_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S8_M4_MC2_T1_FL2_2023_04_11_proc_bij_2024_04_25_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S10_M6_MC2_T3_FL2_2023_04_11_proc_bij_2024_04_25_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S12_M9_MC3_T3_FL2_2023_04_11_proc_bij_2024_04_25_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S13_M10_MC3_T4_FL2_2023_04_11_proc_bij_2024_04-25_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S15_M5_MC2_T2_FL2_2023_04_14_proc_bij_2024_04_25_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S19_M10_MC3_T4_FL2_2023_04_14_proc_bij_2024_04_26_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S22_M6_MC2_T3_FL2_2023_04_18_proc_bij_2024_04_26-B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S23_M8_MC3_T2_FL2_2023_04_18_proc_bij_2024_04_26_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S26_M4_MC2_T1_FL2_2023_04_21_proc_bij_2024_04_26_E.mat
-# - /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S29_M8_MC3_T2_FL2_2023_04_21_proc_bij_2024_05_07_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S30_M9_MC3_T3_FL2_2023_04_21_proc_bij_2024_05_07_E_BAD.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S33_M5_MCL2_T2_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S34_M5_MCL2_T3_FL2_2023_04_25_proc_bij_2024_05_08_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_FL2/MOS1aD_S40_M9_MC2_T3_FL2_2023_05_02_proc_bij_2024_05_08_A2.mat
-######################## MoS1aD CLB
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S1_M4_MC2_T1_CLB_2023_04_07_processed_THT_2024_01_23_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S2_M5_MC2_T2_CLB_2023_04_07_processed_THT_2024_04_09_bad_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S5_M8_MC3_T2_CLB_2023_04_07_processed_THT_2024_01_31_bij_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S6_M9_MC3_T3_CLB_2023_04_07_processed_THT_2024_01_25_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S7_M10_MC3_T4_CLB_2023_04_07_processed_THT_2024_01_27_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S8_M4_MC2_T1_CLB_2023_04_11_processed_THT_2024_01_27_bij_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S9_M5_MC2_T2_CLB_2023_04_11_processed_THT_2024_01_27_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S10_M6_MC2_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S12_M9_MC3_T3_CLB_2023_04_11_processed_THT_2024_01_29_bij_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S13_M10_MC3_T4_CLB_2023_04_11_processed_THT_2024_02_01_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S15_M5_MC2_T2_CLB_2023_04_14_processed_THT_2024_02_01_bij_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S16_M6_MC2_T3_CLB_2023_04_14_processed_THT_2024_02_01_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S19_M10_MC3_T4_CLB_2023_04_14_processed_THT_2024_02_02_bij_B.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S22_M6_MC2_T3_CLB_2023_04_18_processed_THT_2024_02_02_bij_B.mat
-# - /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S23_M8_MC3_T2_CLB_2023_04_18_processed_THT_2024_02_03_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S26_M4_MC2_T1_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S29_M8_MC3_T2_CLB_2023_04_21_processed_THT_2024_02_03_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S30_M9_MC3_T3_CLB_2023_04_21_processed_THT_2024_02_03_bij_E.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S32_M4_MC2_T1_CLB_2023_04_25_processed_THT_2024_02_04_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S33_M5_MC2_T2_CLB_2023_04_25_processed_THT_2024_02_26_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S34_M5_MC2_T3_CLB_2023_04_25_processed_THT_2024_02_28_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S35_M8_MC3_T2_CLB_2023_04_25_processed_THT_2024_03_29_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S39_M10_MC3_T4_CLB_2023_04_28_25S_processed_THT_2024_04_01_bij_A1.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S40_M9_MC2_T3_CLB_2023_05_02_processed_THT_2024_04_01_bij_A2.mat
-- /home/hippolyte/projects/behavior_data/bogna_mocap/dataFolder_MoS1aD_CLB/MOS1aD_S41_M10_MC3_T4_CLB_2023_05_02_processed_THT_2024_04_01_bij_A1.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S1_M14_MC2_FL2_12_09_2018_1300_proc_BIJ_5_11_2018_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S2_M15_MC2_FL2_12_09_2018_1350_proc_bij_5_11_2018_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S3_M1_MC3_FL2_12_09_2018_1450_proc_BIJ_5_11_2018_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S4_M19_MC2_FL2_12_09_2018_1540_proc_bij_5_11_2018_v2_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S5_M14_MC2_FL2_14_09_2018_1000_proc_bij_15_11_2018_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S6_M15_MC2_FL2_14_09_2018_1100_proc_bij_5_11_2018_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S7_M1_MC3_FL2_14_09_2018_1430_proc_bij_5_11_2018_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S8_M19_MC3_FL2_14_09_2018_1530_proc_bij_5_11_2018_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S9_M14_MC2_FL2_18_09_2018_1330_proc_bij_5_11_2018_B.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1A_open_field_proc/CP1_S10_M15_MC2_FL2_18_09_2018_1430_proc_bij_7_11_2018_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S2_M2_MC4_FL2_31_01_2019_14_00_proc_bij_4_3_2019_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S3_M3_MC4_FL2_31_01_2019_16_00_proc_bij_4_3_2019_B_UNFINISHED.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S4_M4_MC5_FL2_1_02_2019_15_00_proc_bij_5_3_2019_C.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S5_M5_MC5_FL2_1_02_2019_16_00_proc_bij_5_3_2019_D.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S6_M6_MC5_FL2_1_02_2019_17_00_proc_bij_5_3_2019_A.mat
+- /home/hippolyte/projects/behavior_data/bogna_mocap/CP1B_open_field_proc/CP1B_S7_M1_MC4_FL2_4_02_2019_10_00_proc_bij_6_3_2019_C.mat

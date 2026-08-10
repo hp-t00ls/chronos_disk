@@ -12,7 +12,11 @@ import logging
 import hydra
 import subprocess
 import sys
-from omegaconf import DictConfig
+import yaml
+from collections import defaultdict
+from omegaconf import DictConfig, OmegaConf
+import warnings
+from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
 
 def chop_coordinates_in_timeseries(time_vect: np.array,
@@ -220,13 +224,23 @@ def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None
         cfg_grp.create_dataset(f'X_{ds_idx}', data=c_data, dtype=np.float32)
         cfg_grp.create_dataset(f'time_{ds_idx}', data=c_time, dtype=np.float64)
         cfg_grp.attrs[f'file_{ds_idx}'] = c_file
+        
+        # Compute max/min for this full-length array (K, T, C)
+        new_max = np.nanmax(c_data, axis=(0, 1))  # shape (C,)
+        new_min = np.nanmin(c_data, axis=(0, 1))  # shape (C,)
+        
+        # Extract a subsample of frames for distance calculation: (T, K, C)
+        T = c_data.shape[1]
+        idx = np.random.choice(T, min(1000, T), replace=False)
+        subsample = c_data[:, idx, :].transpose(1, 0, 2)
+        
     else:
         if 'X' not in cfg_grp:
             trailing = c_data.shape[1:]
             chunk_size = max(1, (1024 * 1024) // (np.prod(trailing) * 4))
             cfg_grp.create_dataset('X', shape=(0, *trailing), maxshape=(None, *trailing), chunks=(chunk_size, *trailing), dtype=np.float32)
             cfg_grp.create_dataset('lengths', shape=(0,), maxshape=(None,), chunks=(chunk_size,), dtype=np.int64)
-            
+        
         old_size = cfg_grp['X'].shape[0]
         n_new = c_data.shape[0]
         
@@ -235,7 +249,85 @@ def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None
         
         cfg_grp['lengths'].resize(old_size + n_new, axis=0)
         cfg_grp['lengths'][old_size:] = c_len
+        
+        # Compute max/min for supervised data (N, K, T, C)
+        new_max = np.nanmax(c_data, axis=(0, 1, 2))  # shape (C,)
+        new_min = np.nanmin(c_data, axis=(0, 1, 2))  # shape (C,)
+        
+        # Extract a subsample of frames for distance calculation: (N*T, K, C)
+        N, K_num, T, C = c_data.shape
+        flat_data = c_data.transpose(0, 2, 1, 3).reshape(N * T, K_num, C)
+        idx = np.random.choice(N * T, min(1000, N * T), replace=False)
+        subsample = flat_data[idx]
 
+    if 'max_dataset' not in cfg_grp.attrs:
+        cfg_grp.attrs['max_dataset'] = new_max
+        cfg_grp.attrs['min_dataset'] = new_min
+    else:
+        # Update with new extremes if this is not the first append
+        old_max = cfg_grp.attrs['max_dataset']
+        old_min = cfg_grp.attrs['min_dataset']
+        cfg_grp.attrs['max_dataset'] = np.maximum(old_max, new_max)
+        cfg_grp.attrs['min_dataset'] = np.minimum(old_min, new_min)
+        
+    # Calculate Max Pairwise Distance across valid keypoints
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        dists = []
+        for frame in subsample:
+            # Filter out missing keypoints before computing pdist
+            valid_points = frame[~np.isnan(frame).any(axis=1)]
+            if len(valid_points) > 1:
+                dists.append(np.max(pdist(valid_points)))
+        chunk_max_dist = np.max(dists) if len(dists) > 0 else 1.0
+
+    # Store or update the absolute maximum distance in the group attributes
+    if 'max_dist_bw_keypoints' not in cfg_grp.attrs:
+        cfg_grp.attrs['max_dist_bw_keypoints'] = float(chunk_max_dist)
+    else:
+        cfg_grp.attrs['max_dist_bw_keypoints'] = max(cfg_grp.attrs['max_dist_bw_keypoints'], float(chunk_max_dist))
+
+def write_constants_py(out_dir, kps, cfg):
+    constant_file_path = os.path.join(out_dir, 'constants.py')
+    logging.info(f'Writing constants.py to {constant_file_path}...')
+    with open(constant_file_path, 'w') as opened_file:
+        txt = f"NUM_FEATURES = {len(kps) * 3}\n"
+        txt += f"KEYPOINTS = {kps}\n"
+        txt += f"N_KEYPOINTS = {len(kps)}\n"
+        txt += f"DIVIDER = 3\n"
+        txt += f"ORIG_FREQ = {cfg.original_freq}\n"
+        txt += f"FREQ = {cfg.subsampling_freq}\n"
+        txt += f"SEQ_LENGTH = {cfg.length}\n"
+        txt += f"STRIDE = {cfg.stride}\n"
+        txt += f"W_RESIDUALS = False\n"
+        txt += f"FILE_TYPE = '{cfg.file_type}'\n"
+        txt += f"DLC_LIKELIHOOD_THRESHOLD = {cfg.dlc_likelihood_threshold}\n"
+        txt += f"RANDOMIZED_KEYPOINT_ORDER = {cfg.get('random_kp', False)}\n"
+        txt += f"KEYPOINT_ORDER_SEED = {cfg.get('random_kp_seed', 42)}\n"
+        opened_file.write(txt)
+
+def write_constants_h5(h5_path, cfg, keypoints, extra=None):
+    extra = extra or {}
+    attrs = {
+        'NUM_FEATURES': len(keypoints) * 3,
+        'KEYPOINTS': json.dumps(list(keypoints)),
+        'N_KEYPOINTS': len(keypoints),
+        'DIVIDER': 3,
+        'ORIG_FREQ': cfg.original_freq,
+        'FREQ': cfg.subsampling_freq,
+        'SEQ_LENGTH': cfg.length,
+        'STRIDE': cfg.stride,
+        'W_RESIDUALS': False,
+        'FILE_TYPE': cfg.file_type,
+        'DLC_LIKELIHOOD_THRESHOLD': cfg.dlc_likelihood_threshold,
+        'RANDOMIZED_KEYPOINT_ORDER': cfg.get('random_kp', False),
+        'KEYPOINT_ORDER_SEED': cfg.get('random_kp_seed', 42),
+    }
+    attrs.update(extra)
+
+    with h5py.File(h5_path, 'a') as h5f:
+        for k, v in attrs.items():
+            h5f.attrs[k] = v
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_create_dataset")
 def create_dataset(_cfg: DictConfig) -> None:
@@ -243,7 +335,6 @@ def create_dataset(_cfg: DictConfig) -> None:
     logging.info(f'[BASEDIR] {basedir}')
     outputdir = os.path.join(basedir, 'datasets', _cfg.dataset_name)
     os.makedirs(outputdir, exist_ok=True)
-    constant_file_path = os.path.join(outputdir, 'constants.py')
 
     th_std = 0.2 if 'DF3D' in _cfg.dataset_name else 0
     logging.info(f'THRESHOLD TO REMOVE FLAT SAMPLES: {th_std}')
@@ -254,9 +345,29 @@ def create_dataset(_cfg: DictConfig) -> None:
     partitions = ['train', 'val', 'test']
 
     dataset_format = _cfg.get('format', 'h5')  # Auto-default to h5, fallback to npz if requested
+    use_data_salad = _cfg.get('data_salad', False)
 
+    file_to_source = {}
+    if use_data_salad:
+        ds_yaml_path = os.path.join(basedir, 'DISK', 'conf', 'data_salad.yaml')
+        if not os.path.exists(ds_yaml_path):
+            raise FileNotFoundError(f"Expected to find {ds_yaml_path} but it does not exist.")
+            
+        with open(ds_yaml_path, 'r') as yaml_file:
+            external_ds = yaml.safe_load(yaml_file).get('data_salad', {})
+            
+        input_files = []
+        for src, files in external_ds.items():
+            input_files.extend(files)
+            for f in files:
+                file_to_source[f] = src
+        # Override input_files dynamically 
+        _cfg.input_files = input_files
+        
     # Initialize storage structures depending on format
+    config_registry = {}
     if dataset_format == 'h5':
+        generated_dataset_names = [_cfg.dataset_name]
         h5_files = {}
         for nan_name in nan_modalities_names:
             h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
@@ -264,23 +375,17 @@ def create_dataset(_cfg: DictConfig) -> None:
             for p in partitions:
                 h5_files[nan_name].require_group(p)
                 h5_files[nan_name].require_group(f'fulllength_{p}')
-        config_registry = {}
     else:
-        dataset = {}
-        data_lengths = {}
-        fulllength_data = {}
-        fulllength_time = {}
-        fulllength_maxlength = {}
-        fulllength_original_files = {}
-
-        for n in nan_modalities_names:
-            for t in partitions:
-                dataset[(n, t)] = []
-                data_lengths[(n, t)] = []
-                fulllength_data[(n, t)] = []
-                fulllength_original_files[(n, t)] = []
-                fulllength_time[(n, t)] = []
-                fulllength_maxlength[(n, t)] = []
+        generated_dataset_names = []          # <-- ONLY this line, delete the loop that follows it
+        # Use nested defaultdicts for dynamic folder generation
+        npz_ds = defaultdict(lambda: defaultdict(list))
+        npz_len = defaultdict(lambda: defaultdict(list))
+        npz_fl_data = defaultdict(lambda: defaultdict(list))
+        npz_fl_time = defaultdict(lambda: defaultdict(list))
+        npz_fl_maxlen = defaultdict(lambda: defaultdict(list))
+        npz_fl_files = defaultdict(lambda: defaultdict(list))
+        subds_to_keypoints = {}
+        subds_to_files = defaultdict(list)
 
     canonical_keypoint_order = None
     old_keypoints = None
@@ -319,25 +424,24 @@ def create_dataset(_cfg: DictConfig) -> None:
             data = data[:, reorder_indices]
             keypoints = [keypoints[i] for i in reorder_indices]
 
-        if dataset_format == 'h5':
-                    # Dynamically group different skeleton layouts into config subgroups
-                    kp_tuple = tuple(keypoints)
-                    if kp_tuple not in config_registry:
-                        config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
-                    config_name = config_registry[kp_tuple]
-        else:
-            # Legacy NPZ requires a strictly uniform skeleton layout across all files
-            if old_keypoints is None:
-                old_keypoints = list(keypoints)
-            elif len(set(old_keypoints).symmetric_difference(set(keypoints))) > 0:
-                raise ValueError(f'Legacy NPZ format requires uniform keypoints. '
-                                f'Mismatch found: {old_keypoints} vs {keypoints} in {f}')
+        kp_tuple = tuple(keypoints)
+        if kp_tuple not in config_registry:
+            config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
+        config_name = config_registry[kp_tuple]
 
-        if dataset_format == 'h5':
-            kp_tuple = tuple(keypoints)
-            if kp_tuple not in config_registry:
-                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
-            config_name = config_registry[kp_tuple]
+        if dataset_format == 'npz':
+            if use_data_salad:
+                src_name = file_to_source.get(f, "UnknownSource")
+                sub_ds = f"{src_name}_{config_name}"
+            else:
+                sub_ds = "default"
+                if old_keypoints is None:
+                    old_keypoints = list(keypoints)
+                elif len(set(old_keypoints).symmetric_difference(set(keypoints))) > 0:
+                    raise ValueError(f'Legacy NPZ format requires uniform keypoints. Mismatch found in {f}')
+            
+            subds_to_keypoints[sub_ds] = keypoints
+            subds_to_files[sub_ds].append(f) 
 
         if _cfg.fill_gap > 0:
             flattened_data = data.reshape(data.shape[0], -1)
@@ -399,103 +503,115 @@ def create_dataset(_cfg: DictConfig) -> None:
                         sub_time = new_time_vect[indices_ttv[i_partition]: indices_ttv[i_partition + 1]]
                         chopped_data, len_, _ = chop_coordinates_in_timeseries(sub_time, sub_slice, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                         if len(chopped_data) > 0:
-                            dataset[(nan_name, part)].extend(chopped_data)
-                            data_lengths[(nan_name, part)].extend(len_)
+                            npz_ds[sub_ds][(nan_name, part)].extend(chopped_data)
+                            npz_len[sub_ds][(nan_name, part)].extend(len_)
                         crop_len = len(sub_slice)
                         if crop_len > 0:
-                            fulllength_data[(nan_name, part)].append(sub_slice.reshape(crop_len, -1))
-                            fulllength_time[(nan_name, part)].append(sub_time / _cfg.subsampling_freq)
-                            fulllength_maxlength[(nan_name, part)].append(crop_len)
-                            fulllength_original_files[(nan_name, part)].append(os.path.basename(f))
+                            npz_fl_data[sub_ds][(nan_name, part)].append(sub_slice.reshape(crop_len, -1))
+                            npz_fl_time[sub_ds][(nan_name, part)].append(sub_time / _cfg.subsampling_freq)
+                            npz_fl_maxlen[sub_ds][(nan_name, part)].append(crop_len)
+                            npz_fl_files[sub_ds][(nan_name, part)].append(os.path.basename(f))
                 else:
                     chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                     if len(chopped_data) > 0:
-                        dataset[(nan_name, partition)].extend(chopped_data)
-                        data_lengths[(nan_name, partition)].extend(len_)
-                        fulllength_data[(nan_name, partition)].append(new_data.reshape(new_data.shape[0], -1))
-                        fulllength_time[(nan_name, partition)].append(new_time_vect / _cfg.subsampling_freq)
-                        fulllength_maxlength[(nan_name, partition)].append(new_data.shape[0])
-                        fulllength_original_files[(nan_name, partition)].append(os.path.basename(f))
+                        npz_ds[sub_ds][(nan_name, partition)].extend(chopped_data)
+                        npz_len[sub_ds][(nan_name, partition)].extend(len_)
+                        npz_fl_data[sub_ds][(nan_name, partition)].append(new_data.reshape(new_data.shape[0], -1))
+                        npz_fl_time[sub_ds][(nan_name, partition)].append(new_time_vect / _cfg.subsampling_freq)
+                        npz_fl_maxlen[sub_ds][(nan_name, partition)].append(new_data.shape[0])
+                        npz_fl_files[sub_ds][(nan_name, partition)].append(os.path.basename(f))
 
         del data, new_data
         gc.collect()
 
     # Finalize HDF5 vs NPZ Saving
     if dataset_format == 'h5':
-        for h5f in h5_files.values():
+        for nan_name, h5f in h5_files.items():
             h5f.close()
+            h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
+            keypoints = list(config_registry.keys())[0] if config_registry else keypoints
+            write_constants_h5(h5_path, _cfg, keypoints)
         create_dataset_summary(outputdir, file_format='h5')
     else:
-        for nb_allowed_nans, nan_name in zip(nan_modalities, nan_modalities_names):
-            for i_ttv, partition in enumerate(partitions):
-                if len(dataset[(nan_name, partition)]) == 0:
-                    continue
-                subdata = np.stack(dataset[(nan_name, partition)], axis=0)
-                sublengths = np.array(data_lengths[(nan_name, partition)])
+        for sub_ds in npz_ds.keys():
+            # Create a separate folder for each source/config pair
+            current_outdir = outputdir if sub_ds == "default" else os.path.join(outputdir, sub_ds)
+            os.makedirs(current_outdir, exist_ok=True)
+            
+            for nb_allowed_nans, nan_name in zip(nan_modalities, nan_modalities_names):
+                for i_ttv, partition in enumerate(partitions):
+                    if len(npz_ds[sub_ds][(nan_name, partition)]) == 0:
+                        continue
+                    
+                    subdata = np.stack(npz_ds[sub_ds][(nan_name, partition)], axis=0)
+                    sublengths = np.array(npz_len[sub_ds][(nan_name, partition)])
 
-                sub_fulllength_data = np.ones((len(fulllength_maxlength[(nan_name, partition)]), max(fulllength_maxlength[(nan_name, partition)]), subdata.shape[-1])) * (-1)
-                for i_length, length in enumerate(fulllength_maxlength[(nan_name, partition)]):
-                    sub_fulllength_data[i_length, :length] = fulllength_data[(nan_name, partition)][i_length]
+                    sub_fulllength_data = np.ones((len(npz_fl_maxlen[sub_ds][(nan_name, partition)]), max(npz_fl_maxlen[sub_ds][(nan_name, partition)]), subdata.shape[-1])) * (-1)
+                    for i_length, length in enumerate(npz_fl_maxlen[sub_ds][(nan_name, partition)]):
+                        sub_fulllength_data[i_length, :length] = npz_fl_data[sub_ds][(nan_name, partition)][i_length]
 
-                sub_fulllength_time = np.ones((len(fulllength_maxlength[(nan_name, partition)]), max(fulllength_maxlength[(nan_name, partition)]))) * (-1)
-                for i_length, length in enumerate(fulllength_maxlength[(nan_name, partition)]):
-                    sub_fulllength_time[i_length, :length] = fulllength_time[(nan_name, partition)][i_length]
+                    sub_fulllength_time = np.ones((len(npz_fl_maxlen[sub_ds][(nan_name, partition)]), max(npz_fl_maxlen[sub_ds][(nan_name, partition)]))) * (-1)
+                    for i_length, length in enumerate(npz_fl_maxlen[sub_ds][(nan_name, partition)]):
+                        sub_fulllength_time[i_length, :length] = npz_fl_time[sub_ds][(nan_name, partition)][i_length]
 
-                outputfile = os.path.join(outputdir, f'{partition}_dataset_w-{nan_name}-nans')
-                np.savez(outputfile, X=subdata, lengths=sublengths)
+                    outputfile = os.path.join(current_outdir, f'{partition}_dataset_w-{nan_name}-nans')
+                    np.savez(outputfile, X=subdata, lengths=sublengths)
 
-                outputfile = os.path.join(outputdir, f'{partition}_fulllength_dataset_w-{nan_name}-nans')
-                np.savez(outputfile, X=sub_fulllength_data, time=sub_fulllength_time, files=np.array(fulllength_original_files[(nan_name, partition)]))
-        create_dataset_summary(outputdir, file_format='npz')
+                    outputfile = os.path.join(current_outdir, f'{partition}_fulllength_dataset_w-{nan_name}-nans')
+                    np.savez(outputfile, X=sub_fulllength_data, time=sub_fulllength_time, files=np.array(npz_fl_files[sub_ds][(nan_name, partition)]))
+            
+            # Write independent constants.py and summary for each generated directory
+            write_constants_py(current_outdir, subds_to_keypoints[sub_ds], _cfg)
+            create_dataset_summary(current_outdir, file_format='npz')
 
-    logging.info('Writing constants.py...')
-    with open(constant_file_path, 'w') as opened_file:
-        txt = f"NUM_FEATURES = {len(keypoints) * 3}\n"
-        txt += f"KEYPOINTS = {keypoints}\n"
-        txt += f"N_KEYPOINTS = {len(keypoints)}\n"
-        txt += f"DIVIDER = 3\n"
-        txt += f"ORIG_FREQ = {_cfg.original_freq}\n"
-        txt += f"FREQ = {_cfg.subsampling_freq}\n"
-        txt += f"SEQ_LENGTH = {_cfg.length}\n"
-        txt += f"STRIDE = {_cfg.stride}\n"
-        txt += f"W_RESIDUALS = False\n"
-        txt += f"FILE_TYPE = '{_cfg.file_type}'\n"
-        txt += f"DLC_LIKELIHOOD_THRESHOLD = {_cfg.dlc_likelihood_threshold}\n"
-        txt += f"RANDOMIZED_KEYPOINT_ORDER = {_cfg.get('random_kp', False)}\n"
-        txt += f"KEYPOINT_ORDER_SEED = {_cfg.get('random_kp_seed', 42)}\n"
-        opened_file.write(txt)
+            local_cfg = _cfg.copy()
+            if sub_ds != "default":
+                local_cfg.dataset_name = f"{_cfg.dataset_name}/{sub_ds}"
+            local_cfg.input_files = list(subds_to_files[sub_ds]) 
+            
+            config_path = os.path.join(current_outdir, 'config.yaml')
+            logging.info(f"Writing Hydra config to {config_path}...")
+            OmegaConf.save(config=local_cfg, f=config_path)
+
+            generated_dataset_names.append(local_cfg.dataset_name)
     
     ### AUTO PROBA MISSING FILES GENERATION
     auto_create_proba = _cfg.get('auto_create_proba_missing_files', True)
     if auto_create_proba:
         logging.info("==================================================")
         logging.info("Starting automatic probability missing files generation...")
-        
+
         script_path = os.path.join(basedir, "DISK", "create_proba_missing_files.py")
-        
-        # Build the command with explicit overrides and format matching
-        cmd = [
-            sys.executable,
-            script_path,
-            f"dataset_name={_cfg.dataset_name}",
-            "indep_keypoints=True",
-            "merge_keypoints=False",
-            "hydra.run.dir=.hydra_proba_temp",  
-            "hydra.job.chdir=False",  
-        ]
-        
-        logging.info(f"Running command: {' '.join(cmd)}")
-        
-        try:
-            subprocess.run(cmd, cwd=basedir, check=True)
-            logging.info("Probability missing files generation completed successfully.")
-        except subprocess.CalledProcessError as e:
-            logging.error(f"[ERROR][CREATE_DATASET] create_proba_missing_files subprocess failed with exit code {e.returncode}")
-            logging.warning("You can still run create_proba_missing_files manually later if needed.")
+
+        for dataset_name in generated_dataset_names:                # <-- NEW: loop over every generated folder
+            logging.info(f"--- Generating proba files for {dataset_name} ---")
+
+            cmd = [
+                sys.executable,
+                script_path,
+                f"dataset_name={dataset_name}",
+                "indep_keypoints=True",
+                "merge_keypoints=False",
+                "hydra.run.dir=.hydra_proba_temp",
+                "hydra.job.chdir=False",
+            ]
+
+            logging.info(f"Running command: {' '.join(cmd)}")
+
+            try:
+                subprocess.run(
+                    cmd, 
+                    cwd=basedir, 
+                    check=True
+                )
+
+                logging.info(f"Probability missing files generation completed for {dataset_name}.")
+            except subprocess.CalledProcessError as e:
+                logging.error(f"[ERROR][CREATE_DATASET] Subprocess failed for {dataset_name} with exit code {e.returncode}")
 
     print('______ End of create_dataset ______')
 
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.DEBUG, format='[%(levelname)s][%(asctime)s] %(message)s', datefmt='%d-%b-%y %H:%M:%S')
+    logging.basicConfig(level=logging.INFO, format='[%(levelname)s][%(asctime)s] %(message)s', datefmt='%d-%b-%y %H:%M:%S')
     create_dataset()

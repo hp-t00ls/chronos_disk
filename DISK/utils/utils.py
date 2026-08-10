@@ -9,6 +9,8 @@ import time
 import json
 import pandas as pd
 from pathlib import Path as PathlibPath
+from types import SimpleNamespace
+import h5py
 
 
 def compute_present_timepoints_pct(mask_holes, seq_length):
@@ -306,6 +308,44 @@ def read_constant_file(constant_file):
 
     return constants
 
+def read_constants_from_h5(h5_path):
+    with h5py.File(h5_path, 'r') as h5f:
+        attrs = dict(h5f.attrs)
+
+    if 'KEYPOINTS' in attrs and isinstance(attrs['KEYPOINTS'], (bytes, str)):
+        attrs['KEYPOINTS'] = json.loads(attrs['KEYPOINTS'])
+    elif 'KEYPOINTS' in attrs:
+        attrs['KEYPOINTS'] = json.loads(attrs['KEYPOINTS'].decode() if hasattr(attrs['KEYPOINTS'], 'decode') else attrs['KEYPOINTS'])
+
+    return SimpleNamespace(**attrs)
+
+def load_proba_from_h5(h5_path: str, config_name: str = 'config_00'):
+    """
+    Reads 'proba_missing' and 'proba_missing_length' from HDF5 metadata 
+    and returns them as pandas DataFrames.
+    """
+    with h5py.File(h5_path, 'r') as h5f:
+        if 'metadata' not in h5f or config_name not in h5f['metadata']:
+            raise KeyError(f"Metadata group '{config_name}' not found in {h5_path}")
+        
+        cfg_meta = h5f['metadata'][config_name]
+        
+        # Load proba_missing
+        proba_ds = cfg_meta['proba_missing'][:]
+        proba_df = pd.DataFrame({
+            'keypoint': [p[0].decode('utf-8') if isinstance(p[0], bytes) else p[0] for p in proba_ds],
+            'proba': [float(p[1]) for p in proba_ds]
+        })
+        
+        # Load proba_missing_length
+        length_ds = cfg_meta['proba_missing_length'][:]
+        length_proba_df = pd.DataFrame({
+            'keypoint': [p[0].decode('utf-8') if isinstance(p[0], bytes) else p[0] for p in length_ds],
+            'length': [int(p[1]) for p in length_ds],
+            'proba': [float(p[2]) for p in length_ds]
+        })
+        
+        return proba_df, length_proba_df
 
 def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
     # Use seaborn style if available, otherwise use default

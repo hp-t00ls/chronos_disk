@@ -14,12 +14,13 @@ import hydra
 from omegaconf import DictConfig
 import yaml
 import json
+import glob
 from tqdm import tqdm
 import itertools
-
+import h5py
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
-from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, \
-    save_checkpoint, compute_present_timepoints_pct, apply_freeze,  log_param_stats
+from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
+    save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -48,6 +49,41 @@ def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
                 f"({os.path.basename(h5_path_used)}). These skeletons/animals will never be trained on."
             )
 
+def get_data_paths(basedir, name_or_path):
+    """
+    Resolves absolute/relative paths and dynamically checks if the target 
+    is an HDF5 or NPZ file.
+    """
+    if os.path.isabs(name_or_path):
+        target = name_or_path
+    else:
+        target = os.path.join(basedir, 'datasets', name_or_path)
+
+    if os.path.isfile(target):
+        # User explicitly passed a direct file path in the config
+        data_file = target
+        data_dir = os.path.dirname(target)
+        ext = os.path.splitext(target)[1][1:] # 'h5' or 'npz'
+    else:
+        # User passed a directory, look for the data files inside
+        data_dir = target
+        if os.path.exists(os.path.join(data_dir, 'dataset_w-all-nans.h5')):
+            data_file = os.path.join(data_dir, 'dataset_w-all-nans.h5')
+            ext = 'h5'
+        else:
+            # Check if any .npz files exist in the directory
+            npz_files = glob.glob(os.path.join(data_dir, '*.npz'))
+            if len(npz_files) > 0:
+                data_file = npz_files[0]  # Just grab the first one to prove it exists
+                ext = 'npz'
+            else:
+                # Fallback to default h5 string to let standard errors catch it
+                data_file = os.path.join(data_dir, 'dataset_w-all-nans.h5')
+                ext = 'h5'
+
+    constant_file = os.path.join(data_dir, 'constants.py')
+    return data_dir, data_file, constant_file, ext
+
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
     if _cfg.training.seed:
@@ -57,36 +93,58 @@ def my_app(_cfg: DictConfig) -> None:
 
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
-    logging.info(f'basedir: {basedir}')
+    
     # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
     torch.autograd.set_detect_anomaly(False)
+    
     """ LOGGING AND PATHS """
-
+    logging.info(f'basedir: {basedir}')
     logging.info(f'{_cfg}')
 
-    constant_file_path = os.path.join(basedir, 'datasets', _cfg.dataset.name, f'constants.py')
-    if not os.path.exists(constant_file_path):
-        raise ValueError(f'no constant file found in', constant_file_path)
-    dataset_constants = read_constant_file(constant_file_path)
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info("Device: {}".format(device))
-
     net_type = _cfg.network.type.lower()
-
     print_every = _cfg.training.get('print_every', 1)
 
     # set up TensorBoard logging
     log_dir = os.path.join(outputdir, 'tensorboard')
     os.makedirs(log_dir, exist_ok=True)
     writer = SummaryWriter(log_dir=log_dir)
-    global_step = 0
 
     """ DATA """
-    # ── Determine single vs multi-skeleton training ──────────────────────────
+    # ── NEW DYNAMIC ANCHOR LOGIC ──
     use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
-    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and hasattr(_cfg.dataset, 'names') and _cfg.dataset.names is not None
-    dataset_names = _cfg.dataset.names if is_multi_skeleton else [_cfg.dataset.name]
-    primary_dataset_name = dataset_names[0]
+    
+    # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure
+    if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
+        dataset_group = list(_cfg.dataset.group)
+    else:
+        dataset_group = [_cfg.dataset.name]
+
+    if len(dataset_group) > 1 and not use_group_attn and 'chronos_disk' not in net_type:
+        logging.error(
+            f"Cannot train on multiple datasets ({len(dataset_group)}) without using chronos_disk architecture and "
+            f"use_group_attn. Multi-skeleton training requires the masked attention "
+            f"approach (use_group_attn: True) to prevent tensor shape mismatches."
+        )
+        sys.exit(1)
+        
+    primary_dataset_name = dataset_group[0]
+    
+    # 2. Determine if we are doing multi-skeleton training
+    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and (len(dataset_group) > 1 or getattr(_cfg.dataset, 'alias', None))
+
+    # 3. Establish the global anchor constants from the primary dataset
+    _, primary_data_file, primary_const_file, primary_ext = get_data_paths(basedir, primary_dataset_name)
+
+    if os.path.exists(primary_const_file):
+        dataset_constants = read_constant_file(primary_const_file)
+    elif primary_ext == 'h5' and os.path.exists(primary_data_file):
+        dataset_constants = read_constants_from_h5(primary_data_file)
+    else:
+        raise ValueError(f'Neither constants.py nor valid dataset found for {primary_dataset_name}')
+        
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    logging.info("Device: {}".format(device))
+    
     train_datasets, val_datasets = [], []
 
     logging.info('Loading datasets...')
@@ -97,28 +155,78 @@ def my_app(_cfg: DictConfig) -> None:
     else:
         skeleton_file_path = None
 
-    for name in dataset_names:
-        constant_file_path = os.path.join(basedir, 'datasets', name, 'constants.py')
-        ds_constants = read_constant_file(constant_file_path)
+    for name in dataset_group:
+        data_dir, data_file, constant_file_path, ext = get_data_paths(basedir, name)
+
+        if os.path.exists(constant_file_path):
+            ds_constants = read_constant_file(constant_file_path)
+        elif ext == 'h5' and os.path.exists(data_file):
+            ds_constants = read_constants_from_h5(data_file)
+        else:
+            raise ValueError(f'Neither constants.py nor dataset found for {name}')
+
+        # Safely handle configs depending on file format
+        proba_df, length_proba_df = None, None
         
-        # Pass `dataset_name=name` to override the CSV paths
+        if ext == 'h5' and os.path.exists(data_file):
+            with h5py.File(data_file, 'r') as h5f:
+                if 'metadata' in h5f and len(h5f['metadata'].keys()) > 0:
+                    available_configs = list(h5f['metadata'].keys())
+                    target_config = available_configs[0]
+                    # Only try to load from h5 if metadata actually exists
+                    proba_df, length_proba_df = load_proba_from_h5(data_file, config_name=target_config)
+
+        # If it's an NPZ file OR an H5 file that didn't have internal metadata, fallback to CSVs
+        if proba_df is None or length_proba_df is None:
+            indep = _cfg.feed_data.transforms.add_missing.get('indep_keypoints', True)
+            suffix = '' if indep else '_set_keypoints'
+            
+            p_missing_path = os.path.join(data_dir, f'proba_missing{suffix}.csv')
+            p_length_path = os.path.join(data_dir, f'proba_missing_length{suffix}.csv')
+            
+            if os.path.exists(p_missing_path) and os.path.exists(p_length_path):
+                proba_df = pd.read_csv(p_missing_path)
+                length_proba_df = pd.read_csv(p_length_path)
+            else:
+                logging.warning(f"Could not find internal metadata OR {p_missing_path} / {p_length_path}")
+            
+            if os.path.exists(p_missing_path) and os.path.exists(p_length_path):
+                # Read normally (NO index_col=0) because they were saved with index=False
+                proba_df = pd.read_csv(p_missing_path)
+                length_proba_df = pd.read_csv(p_length_path)
+            else:
+                logging.warning(f"Could not find {p_missing_path} or {p_length_path}")
+                proba_df, length_proba_df = None, None
+
+        # 2. Pass the loaded DataFrames explicitly to init_transforms
         dataset_transforms, _ = init_transforms(
-            _cfg, ds_constants.KEYPOINTS, ds_constants.DIVIDER,
-            ds_constants.SEQ_LENGTH, basedir, outputdir, dataset_name=name
+            _cfg, 
+            ds_constants.KEYPOINTS, 
+            ds_constants.DIVIDER,
+            ds_constants.SEQ_LENGTH, 
+            basedir, 
+            outputdir, 
+            dataset_name=name,
+            init_proba_df=proba_df,           
+            length_proba_df=length_proba_df   
         )
 
-        data_path = os.path.join(basedir, 'datasets', name)
-        _check_config_coverage(
-            h5_path_all=os.path.join(data_path, 'dataset_w-all-nans.h5'),
-            h5_path_used=os.path.join(data_path, 'dataset_w-0-nans.h5'),
-            split_name='train',
-        )
-        _check_config_coverage(
-            h5_path_all=os.path.join(data_path, 'dataset_w-all-nans.h5'),
-            h5_path_used=os.path.join(data_path, 'dataset_w-0-nans.h5'),
-            split_name='val',
-        )
+        # Only check config coverage if we are working with h5 files
+        if ext == 'h5':
+            _check_config_coverage(
+                h5_path_all=os.path.join(data_dir, 'dataset_w-all-nans.h5'),
+                h5_path_used=os.path.join(data_dir, 'dataset_w-0-nans.h5'),
+                split_name='train',
+            )
+            _check_config_coverage(
+                h5_path_all=os.path.join(data_dir, 'dataset_w-all-nans.h5'),
+                h5_path_used=os.path.join(data_dir, 'dataset_w-0-nans.h5'),
+                split_name='val',
+            )
         
+        # Override the dataset format dynamically based on what we found
+        actual_format = _cfg.dataset.get('format', ext)
+
         tr_ds, val_ds, _ = load_datasets(
             dataset_name=name, 
             dataset_constants=ds_constants,
@@ -130,10 +238,23 @@ def my_app(_cfg: DictConfig) -> None:
             skeleton_file=skeleton_file_path, 
             label_type='all',
             verbose=_cfg.feed_data.verbose,
-            file_format=_cfg.dataset.get('format', None)
+            file_format=actual_format
         )
-        train_datasets.append(tr_ds)
-        val_datasets.append(val_ds)
+        # Only append valid datasets (filters out missing splits)
+        if tr_ds is not None:
+            train_datasets.append(tr_ds)
+        if val_ds is not None:
+            val_datasets.append(val_ds)
+
+    # Failsafe in case nothing loaded at all
+    if len(train_datasets) == 0:
+        raise ValueError("Failed to load any training datasets. Check if dataset_w-0-nans files exist in your folders.")
+    
+    # Handle missing validation sets smoothly
+    if len(val_datasets) == 0:
+        logging.warning("None of the loaded datasets have enough samples for a validation split.")
+        logging.warning("Falling back to using the training data for validation to prevent crashes.")
+        val_datasets = train_datasets  # Fallback to train data for evaluation
 
     # Combine datasets if multiple folders were provided 
     combined_train_ds = torch.utils.data.ConcatDataset(train_datasets) if len(train_datasets) > 1 else train_datasets[0]
@@ -482,6 +603,9 @@ def my_app(_cfg: DictConfig) -> None:
                 extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
             if 'attention_mask' in data_dict:
                 extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
+            # ADD THIS LINE:
+            if 'batch_kp_names' in data_dict:
+                extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
         
             de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
                                                                            mask_holes, dataset_constants.DIVIDER,
@@ -491,12 +615,22 @@ def my_app(_cfg: DictConfig) -> None:
             
             ave_loss_train += total_loss.item()
             ave_rmse_train += list_rmse.mean().item()
+
             if ave_loss_per_kp_train is None:
-                ave_loss_per_kp_train = loss_per_kp.detach() if loss_per_kp is not None else torch.zeros(1, device=device)
-                ave_rmse_per_kp_train = rmse_per_kp.detach() if rmse_per_kp is not None else torch.zeros(1, device=device)
+                if isinstance(loss_per_kp, dict):
+                    ave_loss_per_kp_train = {k: [v] for k, v in loss_per_kp.items()}
+                    ave_rmse_per_kp_train = {k: [v] for k, v in rmse_per_kp.items()}
+                else:
+                    ave_loss_per_kp_train = loss_per_kp.detach() if loss_per_kp is not None else torch.zeros(1, device=device)
+                    ave_rmse_per_kp_train = rmse_per_kp.detach() if rmse_per_kp is not None else torch.zeros(1, device=device)
             else:
-                if loss_per_kp is not None: ave_loss_per_kp_train += loss_per_kp.detach()
-                if rmse_per_kp is not None: ave_rmse_per_kp_train += rmse_per_kp.detach()
+                if isinstance(loss_per_kp, dict):
+                    for k, v in loss_per_kp.items():
+                        ave_loss_per_kp_train.setdefault(k, []).append(v)
+                        ave_rmse_per_kp_train.setdefault(k, []).append(rmse_per_kp[k])
+                else:
+                    if loss_per_kp is not None: ave_loss_per_kp_train += loss_per_kp.detach()
+                    if rmse_per_kp is not None: ave_rmse_per_kp_train += rmse_per_kp.detach()
 
             total_loss.backward()
             clip_grad_norm_(
@@ -514,8 +648,13 @@ def my_app(_cfg: DictConfig) -> None:
         model_scheduler.step()
         ave_loss_train /= steps_per_epoch
         ave_rmse_train /= steps_per_epoch
-        ave_loss_per_kp_train /= steps_per_epoch
-        ave_rmse_per_kp_train /= steps_per_epoch
+        
+        if isinstance(ave_loss_per_kp_train, dict):
+            ave_loss_per_kp_train = {k: sum(v)/len(v) for k, v in ave_loss_per_kp_train.items()}
+            ave_rmse_per_kp_train = {k: sum(v)/len(v) for k, v in ave_rmse_per_kp_train.items()}
+        else:
+            ave_loss_per_kp_train /= steps_per_epoch
+            ave_rmse_per_kp_train /= steps_per_epoch
 
         logging.info(f"Finished training Epoch {ith_epoch}. Running validation and saving model...")
 
@@ -532,10 +671,19 @@ def my_app(_cfg: DictConfig) -> None:
                              f'-- Completed: {(ith_epoch - start_epoch) / _cfg.training.epochs * 100:.1f}% \n')
 
                 # Format per-keypoint loss and RMSE as space-separated values
-                loss_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp.cpu().numpy()])
-                rmse_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp.cpu().numpy()])
-                loss_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp_train.cpu().numpy()])  
-                rmse_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp_train.cpu().numpy()]) 
+                if isinstance(ave_loss_per_kp, dict):
+                    # Safely extract ONLY the anchor keypoints in a fixed order so Pandas plotting doesn't crash.
+                    # (TensorBoard already safely contains everything else!)
+                    anchor_kps = dataset_constants.KEYPOINTS
+                    loss_per_kp_eval_str  = ' '.join([f'{ave_loss_per_kp.get(kp, 0.0):.6f}' for kp in anchor_kps])
+                    rmse_per_kp_eval_str  = ' '.join([f'{ave_rmse_per_kp.get(kp, 0.0):.6f}' for kp in anchor_kps])
+                    loss_per_kp_train_str = ' '.join([f'{ave_loss_per_kp_train.get(kp, 0.0):.6f}' for kp in anchor_kps])  
+                    rmse_per_kp_train_str = ' '.join([f'{ave_rmse_per_kp_train.get(kp, 0.0):.6f}' for kp in anchor_kps]) 
+                else:
+                    loss_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp.cpu().numpy()]) if ave_loss_per_kp is not None else ''
+                    rmse_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp.cpu().numpy()]) if ave_rmse_per_kp is not None else ''
+                    loss_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp_train.cpu().numpy()]) if ave_loss_per_kp_train is not None else ''
+                    rmse_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp_train.cpu().numpy()]) if ave_rmse_per_kp_train is not None else ''
 
                 file_output.writelines('%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
                     ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
@@ -550,14 +698,20 @@ def my_app(_cfg: DictConfig) -> None:
                 writer.add_scalar('RMSE/train', ave_rmse_train, global_step=ith_epoch)
                 writer.add_scalar('RMSE/eval', ave_rmse_eval, global_step=ith_epoch)
                 writer.add_scalar('LearningRate', model_scheduler.get_last_lr()[0], global_step=ith_epoch)
-                
                 # Log per-keypoint losses and RMSEs
-                for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
-                    kp_name = dataset_constants.KEYPOINTS[kp_idx]
-                    writer.add_scalar(f'Loss_per_kp/{kp_name}', kp_loss, global_step=ith_epoch)
-                for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
-                    kp_name = dataset_constants.KEYPOINTS[kp_idx]
-                    writer.add_scalar(f'RMSE_per_kp/{kp_name}', kp_rmse, global_step=ith_epoch)
+                if ave_loss_per_kp is not None:
+                    if isinstance(ave_loss_per_kp, dict):
+                        for kp_name, kp_loss in ave_loss_per_kp.items():
+                            writer.add_scalar(f'Loss_per_kp_eval/{kp_name}', kp_loss, global_step=ith_epoch)
+                        for kp_name, kp_rmse in ave_rmse_per_kp.items():
+                            writer.add_scalar(f'RMSE_per_kp_eval/{kp_name}', kp_rmse, global_step=ith_epoch)
+                    elif not is_multi_skeleton:
+                        for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
+                            kp_name = dataset_constants.KEYPOINTS[kp_idx]
+                            writer.add_scalar(f'Loss_per_kp_eval/{kp_name}', kp_loss, global_step=ith_epoch)
+                        for kp_idx, kp_rmse in enumerate(ave_rmse_per_kp.cpu().numpy()):
+                            kp_name = dataset_constants.KEYPOINTS[kp_idx]
+                            writer.add_scalar(f'RMSE_per_kp_eval/{kp_name}', kp_rmse, global_step=ith_epoch)
 
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
@@ -662,7 +816,7 @@ def my_app(_cfg: DictConfig) -> None:
             "evaluate.batch_size=32",
 
             # feed_data overrides to ensure evaluation uses the same transforms as training
-            "feed_data.transforms.add_missing.pad = [1,1]",
+            f"feed_data.transforms.add_missing.pad={_cfg.feed_data.transforms.add_missing.pad}",
             
             # 5. Evaluation specific settings
             "evaluate.original_coordinates=false",
@@ -680,21 +834,18 @@ def my_app(_cfg: DictConfig) -> None:
                 items = []
                 for k, v in d.items():
                     new_key = f"{parent_key}.{k}" if parent_key else k
+                    # Use ++ (add or override) instead of + to prevent Hydra strictness errors
+                    prefix = "++" if add_plus_prefix else "" 
                     if isinstance(v, dict):
                         items.extend(flatten_for_hydra(v, new_key, add_plus_prefix=True))
                     elif isinstance(v, list):
-                        # Format lists for Hydra CLI: [val1,val2] with quotes for strings
                         list_str = ",".join([f"'{item}'" if isinstance(item, str) else str(item) for item in v])
-                        prefix = "+" if add_plus_prefix else ""
                         items.append(f"{prefix}{new_key}=[{list_str}]")
                     elif isinstance(v, str):
-                        prefix = "+" if add_plus_prefix else ""
                         items.append(f"{prefix}{new_key}='{v}'")
                     elif v is None:
-                        prefix = "+" if add_plus_prefix else ""
                         items.append(f"{prefix}{new_key}=null")
                     else:
-                        prefix = "+" if add_plus_prefix else ""
                         items.append(f"{prefix}{new_key}={v}")
                 return items
 

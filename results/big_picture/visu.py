@@ -41,7 +41,8 @@ def _():
     from omegaconf import DictConfig, OmegaConf
     import logging
 
-    return h5py, logging, np, os, pd, pickle, scipy, tqdm
+    # Added json to the returned modules
+    return h5py, json, logging, np, os, pd, pickle, scipy, tqdm
 
 
 @app.cell(hide_code=True)
@@ -571,7 +572,15 @@ def _():
         "/home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json",
         "/home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json"
     ]
-    return
+    CalMS21_task2 = [
+        "/home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_train.json",
+        "/home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_test.json"
+    ]
+    CalMS21_task3 = [
+        "/home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_train.json",
+        "/home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_test.json"
+    ]
+    return CalMS21_task1, CalMS21_task2, CalMS21_task3
 
 
 @app.cell(hide_code=True)
@@ -675,8 +684,16 @@ def _():
     ]
     return (PAIRS,)
 
+@app.cell()
+def _():
+    crim13 = [
+        "/home/hippolyte/projects/behavior_data/CRIM13_lightning_pose/crim13/labels_InD.csv",
+        "/home/hippolyte/projects/behavior_data/CRIM13_lightning_pose/crim13/labels_OutD.csv"
+    ]
+    return crim13
+
 @app.cell
-def _(h5py, logging, np, pd, pickle, scipy):
+def _(h5py, json, logging, np, pd, pickle, scipy):
     def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         """
         :args f: (str) path to data file
@@ -687,97 +704,111 @@ def _(h5py, logging, np, pd, pickle, scipy):
 
         If keypoints not found in file, then they will be named '0', '1', '2', ...
 
-        :return data: numpy array of shape (timesteps, n_keypoints, 2D or 3D)
-        :return keypoints: list of keypoint names as strings
+        :return data_dict: dictionary mapping animal ids (or '' for single animal) to data arrays
+        :return kp_dict: dictionary mapping animal ids to keypoint string lists
         """
+        data_dict = {}
+        kp_dict = {}
+
         if file_type == 'mat_dannce':
             mat = scipy.io.loadmat(f)
-            # for Rat7M dataset
             data = np.moveaxis(np.array(list(mat['mocap'][0][0])), 1, 0)
             keypoints = list(mat['mocap'][0][0].dtype.fields.keys())
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'mat_qualisys':
-            # for in house mouse data, QUALISYS software
             mat = scipy.io.loadmat(f)
-            exp_name = [m for m in mat.keys() if m[:2] != '__'][0]  ## TOCHANGE
-            data = np.moveaxis(mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0],
-                               2, 0)
-            keypoints = [label[0].replace('coordinate', 'coord') for label in
-                         mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Labels'][0, 0][0]]
-
-            # very important
-            # make sure the keypoints are always in the same order even if not saved so in the original files
+            exp_name = [m for m in mat.keys() if m[:2] != '__'][0]
+            data = np.moveaxis(mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Data'][0, 0], 2, 0)
+            keypoints = [label[0].replace('coordinate', 'coord') for label in mat[exp_name][0, 0]['Trajectories'][0, 0]['Labeled']['Labels'][0, 0][0]]
             new_order = np.argsort(keypoints)
             keypoints = [keypoints[n] for n in new_order]
             data = data[:, new_order, :]
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'simple_csv':
-            ## for fish data from Liam
-            df = pd.read_csv(f)  # columns time, keypoint_x, kp_y, kp_z
-            # sort the keypoints with np.unique
-            keypoints = list(np.unique([c.rstrip('_xyz') for c in df.columns if c.endswith('_x') or c.endswith('_y') or c.endswith('_z')]))
-            columns = []
-            for k in keypoints:
-                columns.extend([k + '_x', k + '_y', k + '_z'])
-            # get the columns corresponding to sorted keypoints so the data can be stacked
-            data = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), -1))
+            df = pd.read_csv(f)
+            coordinate_suffixes = ('_x', '_y', '_z')
+            keypoints = sorted({
+                column.rsplit('_', 1)[0]
+                for column in df.columns
+                if column.endswith(coordinate_suffixes)
+            })
+
+            available_coordinates = [
+                coordinate for coordinate in ('x', 'y', 'z')
+                if all(f'{kp}_{coordinate}' in df.columns for kp in keypoints)
+            ]
+
+            columns = [
+                f'{kp}_{coordinate}'
+                for kp in keypoints
+                for coordinate in available_coordinates
+            ]
+
+            data = df.loc[:, columns].to_numpy().reshape(df.shape[0], len(keypoints), len(available_coordinates))
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'npy':
-            ## for human MoCap files
             data = np.array(np.load(f))
-            logging.info(f'[WARNING][CREATE_DATASET][OPEN_AND_EXTRACT_DATA function][NPY INPUT FILES] keypoints cannot be loaded from input files. '
-                         f'Expected behavior: the columns correspond to the keypoints and are in fixed order')
-            # WARNING - here no information about keypoint, so we expect that the columns match for every file
+            logging.info(f'[WARNING] NPY INPUT FILES keypoints cannot be loaded from input files. Expected fixed order.')
             keypoints = [f'{i:02d}' for i in range(data.shape[1])]
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'df3d_pkl':
-            ## for DeepFly data
             with open(f, 'rb') as openedf:
                 pkl_content = pickle.load(openedf)
             data = pkl_content['points3d']
-            logging.info(f'[WARNING][CREATE_DATASET][OPEN_AND_EXTRACT_DATA function][PKL INPUT FILES] keypoints cannot be loaded from input files. '
-                         f'Expected behavior: the columns correspond to the keypoints and are in fixed order')
+            logging.info(f'[WARNING] PKL INPUT FILES keypoints cannot be loaded from input files. Expected fixed order.')
             keypoints = [f'{i:02d}' for i in range(data.shape[1])]
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'dlc_csv':
-            ## for csv from DeepLabCut
             df = pd.read_csv(f, header=[1, 2])
             keypoints = [bp for bp in df.columns.levels[0] if bp != 'bodyparts']
             keypoints.sort()
-            coordinates = [c for c in df.columns.levels[1] if c != 'likelihood' and c != 'coords']
-            likelihood_columns = []
-            for k in keypoints:
-                likelihood_columns.append((k, 'likelihood'))
+            
+            coordinates = [
+                coordinate for coordinate in ('x', 'y', 'z')
+                if all((kp, coordinate) in df.columns for kp in keypoints)
+            ]
 
             columns = []
             for k in keypoints:
                 for c in coordinates:
-                    df.loc[df.loc[:, (k, 'likelihood')] <= dlc_likelihood_threshold, (k, c)] = np.nan
+                    if (k, 'likelihood') in df.columns:
+                        df.loc[df.loc[:, (k, 'likelihood')] <= dlc_likelihood_threshold, (k, c)] = np.nan
                     columns.append((k, c))
             data = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), -1))
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'dlc_h5':
-            content = h5py.File(f)
-            extracted_content = np.vstack([c[1] for c in content['df_with_missing']['table'][:]])
-            mask_columns_likelihood = np.all((extracted_content <= 1) * (extracted_content >= 0), axis=0)
-            likelihood_columns = extracted_content[:, mask_columns_likelihood] <= dlc_likelihood_threshold
-            coordinates_columns = extracted_content[:, ~mask_columns_likelihood]
-            n_dim = coordinates_columns.shape[1] / likelihood_columns.shape[1]
-            assert int(n_dim) == n_dim
-            n_dim = int(n_dim)
-            for i_dim in range(n_dim):
-                coordinates_columns[:, i_dim::n_dim][likelihood_columns] = np.nan
-            data = coordinates_columns.reshape((coordinates_columns.shape[0], -1, n_dim))
-            keypoints = [f'{i:02d}' for i in range(data.shape[1])]
+            with h5py.File(f, 'r') as content:
+                extracted_content = np.vstack([c[1] for c in content['df_with_missing']['table'][:]])
+                mask_columns_likelihood = np.all((extracted_content <= 1) * (extracted_content >= 0), axis=0)
+                likelihood_columns = extracted_content[:, mask_columns_likelihood] <= dlc_likelihood_threshold
+                coordinates_columns = extracted_content[:, ~mask_columns_likelihood]
+                n_dim = coordinates_columns.shape[1] / likelihood_columns.shape[1]
+                assert int(n_dim) == n_dim
+                n_dim = int(n_dim)
+                for i_dim in range(n_dim):
+                    coordinates_columns[:, i_dim::n_dim][likelihood_columns] = np.nan
+                data = coordinates_columns.reshape((coordinates_columns.shape[0], -1, n_dim))
+                keypoints = [f'{i:02d}' for i in range(data.shape[1])]
+                data_dict[''] = data
+                kp_dict[''] = keypoints
 
         elif file_type == 'sleap_h5':
-            ## compatibility with SLEAP analysis h5 files
             with h5py.File(f, 'r') as openedf:
                 if 'tracks_3D_smooth' in openedf.keys():
                     data = openedf['tracks_3D_smooth'][:]
-                    # shape: ['numFrames' 'numFish' 'numBodyPoints' 'XYZ']
                     data = np.moveaxis(data, 1, 3)
-                    # reshape in (numFrames, numBodyPoints, xyz, numFish
                     keypoints = [str(i) for i in range(data.shape[1])]
                 else:
                     data = openedf['tracks'][:].T
@@ -785,62 +816,48 @@ def _(h5py, logging, np, pd, pickle, scipy):
 
             if data.shape[3] > 1:
                 # multi-animal scenario
-                new_keypoints = []
-                # data.shape[3] should be number of animals
                 for animal_id in range(data.shape[3]):
-                    new_keypoints.extend([f'animal{animal_id}_{k}' for k in keypoints])
-                keypoints = new_keypoints
-                # move number of animals from 3 to 1 to flatten the 2nd dimension in num animals x num keypoints
-                data = np.moveaxis(data, 3, 1).reshape(data.shape[0], -1, data.shape[2])
+                    animal_keypoints = [f'animal{animal_id}_{k}' for k in keypoints]
+                    new_order = np.argsort(animal_keypoints)
+                    ordered_kps = [animal_keypoints[n] for n in new_order]
+                    # extract specific animal and order
+                    animal_data = data[:, :, :, animal_id][:, new_order]
+                    data_dict[str(animal_id)] = animal_data
+                    kp_dict[str(animal_id)] = ordered_kps
             else:
-                # one animal, remove the last axis
                 data = data[..., 0]
-
-            # very important
-            # make sure the keypoints are always in the same order even if not saved so in the original files
-            new_order = np.argsort(keypoints)
-            keypoints = [keypoints[n] for n in new_order]
-            data = data[:, new_order]
+                new_order = np.argsort(keypoints)
+                keypoints = [keypoints[n] for n in new_order]
+                data = data[:, new_order]
+                data_dict[''] = data
+                kp_dict[''] = keypoints
 
         elif file_type == 'rodent3d_csv':
-            # OptiPose3D format: semicolon delimited, coordinates as string lists "[x, y, z]"
             df = pd.read_csv(f, sep=';')
-            
-            # Identify valid keypoint columns (ignore empty names, the frame index, and the behaviour column)
             keypoints = [c for c in df.columns if c and 'Unnamed' not in c and c.lower() != 'behaviour']
             
             n_frames = len(df)
             n_keypoints = len(keypoints)
-            # Default to NaN to handle missing frames safely
             data = np.full((n_frames, n_keypoints, 3), np.nan)
             
             for i, kp in enumerate(keypoints):
                 raw_col = df[kp].astype(str)
-                # Only parse rows that actually start with a bracket (avoids breaking on NaNs/empty strings)
                 valid_mask = raw_col.str.startswith('[')
                 
                 if valid_mask.any():
-                    # Strip the brackets, split by comma, and convert directly to floats
                     parsed_coords = raw_col[valid_mask].str.strip('[]').str.split(',', expand=True).astype(float).values
                     data[valid_mask, i, :parsed_coords.shape[1]] = parsed_coords
+            data_dict[''] = data
+            kp_dict[''] = keypoints
 
         elif file_type == 'pairs_csv':
             df = pd.read_csv(f)
-            
-            # Isolate absolutePosition columns
             raw_columns = [c for c in df.columns if c.startswith('absolutePosition') and c.endswith(('_x', '_y', '_z'))]
-            
-            # Detect unique animals dynamically from the column names (e.g., 'an1', 'an2')
             animals = list(np.unique([c.split('_')[1] for c in raw_columns]))
-            
             has_z = any(c.endswith('_z') for c in raw_columns)
             n_dims = 3 if has_z else 2
             
-            data_dict = {}
-            kp_dict = {}
-            
             for animal in animals:
-                # Filter columns for this specific animal
                 animal_cols = [c for c in raw_columns if f'_{animal}_' in c]
                 keypoints = list(np.unique([c.rsplit('_', 1)[0] for c in animal_cols]))
                 
@@ -850,69 +867,127 @@ def _(h5py, logging, np, pd, pickle, scipy):
                     if has_z:
                         columns.append(k + '_z')
                 
-                # Extract and reshape
                 data_dict[animal] = df.loc[:, columns].values.reshape((df.shape[0], len(keypoints), n_dims))
-                
-                # Clean up keypoint names (e.g., 'absolutePosition_an1_HeadB' -> 'HeadB')
                 kp_dict[animal] = [k.replace(f'absolutePosition_{animal}_', '') for k in keypoints]
+
+        elif file_type == 'crim13_csv':
+            ## The Caltech Resident-Intruder Mouse dataset (CRIM13)
+            ## Top-view only, 2 mice, 7 keypoints per mouse
+            df = pd.read_csv(f, header=[0, 1, 2], index_col=0)
+            
+            ## The left-most column contains paths like "labeled-data_InD/012609_A29_Block12_BCma1_t/img00010035.png"
+            ## Extract the session name to partition the data
+            df['seq_name'] = [str(idx).split('/')[-2] for idx in df.index]
+            
+            ## Map CRIM13 keypoints directly to CalMS21 equivalents for uniform aggregation
+            kp_map = {
+                'nose': 'nose',
+                'left_ear': 'left_ear',
+                'right_ear': 'right_ear',
+                'top_of_neck': 'neck',
+                'left_rear_knee': 'left_hip',
+                'right_rear_knee': 'right_hip',
+                'base_of_tail': 'tail_base'
+            }
+            
+            ## Level 0 contains the annotator label (e.g., 'mt' for the median)
+            annotator = df.columns.levels[0][0]
+            
+            keypoints_black = [bp for bp in df.columns.levels[1] if bp.startswith('black_mouse')]
+            keypoints_white = [bp for bp in df.columns.levels[1] if bp.startswith('white_mouse')]
+            
+            base_kps_black = [kp_map[k.replace('black_mouse_', '')] for k in keypoints_black]
+            base_kps_white = [kp_map[k.replace('white_mouse_', '')] for k in keypoints_white]
+            
+            for seq_name, seq_df in df.groupby('seq_name'):
+                ## Extract Resident/Intruder (Mouse 0 / Mouse 1)
+                black_cols = [(annotator, k, c) for k in keypoints_black for c in ['x', 'y']]
+                black_data = seq_df[black_cols].values.reshape((len(seq_df), len(keypoints_black), 2))
+                data_dict[f"{seq_name}_black_mouse"] = black_data
+                kp_dict[f"{seq_name}_black_mouse"] = base_kps_black
                 
-            return data_dict, kp_dict
+                white_cols = [(annotator, k, c) for k in keypoints_white for c in ['x', 'y']]
+                white_data = seq_df[white_cols].values.reshape((len(seq_df), len(keypoints_white), 2))
+                data_dict[f"{seq_name}_white_mouse"] = white_data
+                kp_dict[f"{seq_name}_white_mouse"] = base_kps_white
 
         elif file_type == 'calms21_json':
             with open(f, 'r') as file:
                 raw_data = json.load(file)
 
-            # Top-level key is the annotator ID
             annotator_id = list(raw_data.keys())[0]
             sequences = raw_data[annotator_id]
-            
-            data_dict = {}
-            kp_dict = {}
             keypoints = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
             
-            # Iterate over all sequences in the file
             for seq_name, seq_data in sequences.items():
                 raw_kpts = np.array(seq_data['keypoints'])
                 
-                # Extract Mouse 0 (Resident)
                 mouse0_data = raw_kpts[:, 0, :, :]
                 if not np.all(np.isnan(mouse0_data)):
-                    animal_id = f"{seq_name}_mouse0"
-                    data_dict[animal_id] = mouse0_data
-                    kp_dict[animal_id] = keypoints
+                    data_dict[f"{seq_name}_mouse0"] = mouse0_data
+                    kp_dict[f"{seq_name}_mouse0"] = keypoints.copy()
                     
-                # Extract Mouse 1 (Intruder)
                 mouse1_data = raw_kpts[:, 1, :, :]
                 if not np.all(np.isnan(mouse1_data)):
-                    animal_id = f"{seq_name}_mouse1"
-                    data_dict[animal_id] = mouse1_data
-                    kp_dict[animal_id] = keypoints
-
-            return data_dict, kp_dict
+                    data_dict[f"{seq_name}_mouse1"] = mouse1_data
+                    kp_dict[f"{seq_name}_mouse1"] = keypoints.copy()
 
         else:
-            raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
-                             f'mat_qualisys,simple_csv, dlc_csv, npy, df3d_pkl, sleap_h5')
+            raise ValueError(f'File format not understood {f}')
 
-        # we replace the spaces by underscore because when dealing with set of keypoints we separate them by spaces (fake and orginal holes)
-        keypoints = [k.replace(' ', '_') for k in keypoints]
-        return data, keypoints
+        # Standardize return dictionary values
+        for animal, data in data_dict.items():
+            if data.ndim != 3:
+                raise ValueError(f"Extracted shape error. Expected (frames, keypoints, dimensions), got {data.shape}")
+        
+        # Replace spaces in keypoints for all branches
+        for animal in kp_dict:
+            kp_dict[animal] = [k.replace(' ', '_') for k in kp_dict[animal]]
+
+        return data_dict, kp_dict
 
     return (open_and_extract_data,)
 
 
 @app.cell
 def _(logging, np, open_and_extract_data, os, pd, tqdm):
+    def summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate):
+        data = np.asarray(data)
+        n_frames, n_keypoints, n_dimensions = data.shape
+        missing_values = np.isnan(data).sum()
+        total_values = data.size
+        missing_pct = (100 * missing_values / total_values) if total_values else 0.0
+
+        base_filename = os.path.basename(filepath)
+        if base_filename == "markerDataset.csv":
+            parent_folder = os.path.basename(os.path.dirname(filepath))
+            base_filename = f"{parent_folder}_{base_filename}"
+            
+        display_file = f"{base_filename}_{animal_id}" if animal_id else base_filename
+        
+        return {
+            "File": display_file,
+            "Source_Path": os.path.abspath(filepath),
+            "Cohort": cohort_name,
+            "File_Type": file_type,
+            "Animal_ID": animal_id if animal_id else None,
+            "N_Keypoints": n_keypoints,
+            "N_Dimensions": n_dimensions,
+            "Keypoint_Config": ", ".join(keypoints),
+            "File_Length": n_frames,
+            "Sampling_Rate_Hz": sampling_rate,
+            "Missing_Data_Pct": round(missing_pct, 2),
+            "Has_NaN": bool(missing_values),
+        }
+
     def export_cohort_metadata_to_tsv(cohorts_dict, output_dir, dlc_likelihood_threshold=0.9):
         output_dir = os.path.abspath(output_dir)
         os.makedirs(output_dir, exist_ok=True)
         print(f"Writing TSVs to: {output_dir}")
 
-        columns = ['File', 'Cohort', 'N_Keypoints', 'Keypoint_Config', 'File_Length', 'Sampling_Rate_Hz', 'Missing_Data']
         all_cohorts_summary = []
 
         for cohort_name, config in cohorts_dict.items():
-            # Unpack config: allow 2 or 3 elements (list, type, [rate])
             file_list = config[0]
             file_type = config[1]
             sampling_rate = config[2] if len(config) > 2 else None
@@ -926,48 +1001,12 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
                     continue
 
                 try:
-                    extracted = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
+                    data_dict, kp_dict = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
                     
-                    # Handle both single-animal (tuple) and multi-animal (dict) returns
-                    if isinstance(extracted[0], dict):
-                        data_dict, kp_dict = extracted
-                    else:
-                        # Wrap single animal in a dict with an empty string key to share the logic
-                        data_dict = {'': extracted[0]}
-                        kp_dict = {'': extracted[1]}
-
-                    # Loop through each animal found in the file
                     for animal_id, data in data_dict.items():
                         keypoints = kp_dict[animal_id]
-                        
-                        base_filename = os.path.basename(filepath)
-                        
-                        # If the file is generic, prepend the parent folder name to make it unique
-                        if base_filename == "markerDataset.csv":
-                            parent_folder = os.path.basename(os.path.dirname(filepath))
-                            base_filename = f"{parent_folder}_{base_filename}"
-                        
-                        # Append the animal ID to the filename if it exists (e.g., PAIRS)
-                        filename = f"{base_filename}_{animal_id}" if animal_id else base_filename
-                        
-                        n_keypoints = len(keypoints)
-                        kp_config = ", ".join(keypoints)
-                        file_length = data.shape[0]
-
-                        total_values = data.size
-                        missing_values = np.isnan(data).sum()
-                        missing_pct = (missing_values / total_values) * 100 if total_values > 0 else 0
-                        missing_str = f"{missing_pct:.2f}%"
-
-                        cohort_rows.append({
-                            'File': filename,
-                            'Cohort': cohort_name,
-                            'N_Keypoints': n_keypoints,
-                            'Keypoint_Config': kp_config,
-                            'File_Length': file_length,
-                            'Sampling_Rate_Hz': sampling_rate,
-                            'Missing_Data': missing_str
-                        })
+                        row = summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate)
+                        cohort_rows.append(row)
 
                 except Exception as e:
                     n_errors += 1
@@ -976,7 +1015,7 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             print(f"[{cohort_name}] found={len(cohort_rows)} missing={n_missing} errors={n_errors} (of {len(file_list)})")
 
             if cohort_rows:
-                df = pd.DataFrame(cohort_rows, columns=columns)
+                df = pd.DataFrame(cohort_rows)
                 out_path = os.path.join(output_dir, f"{cohort_name}_metadata.tsv")
                 df.to_csv(out_path, sep='\t', index=False)
                 print(f"  -> saved {out_path}")
@@ -986,9 +1025,9 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
 
         if all_cohorts_summary:
             return pd.concat(all_cohorts_summary, ignore_index=True)
-        return pd.DataFrame(columns=columns)
+        return pd.DataFrame()
 
-    return (export_cohort_metadata_to_tsv,)
+    return summarize_extracted_data, export_cohort_metadata_to_tsv
 
 @app.cell
 def _(np, os, pd):
@@ -1077,10 +1116,12 @@ def _(
     CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
     MoS1aD_TRM1, MoS1aD_TRM10, MoS1aD_TRM15, MoS1aD_TRM20,
     MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
-    PAIRS, export_cohort_metadata_to_tsv, aggregate_cohort_configs, rat7M, rodent3D
-):
+    PAIRS, rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
+    export_cohort_metadata_to_tsv, aggregate_cohort_configs, 
+    ):
     # Map all the cohorts to the correct 'file_type' string parameter
     cohorts_configuration = {
+        ############# BOGNA DATASETS #############
         # Climbing
         'CP1A_clb': (CP1A_clb, 'mat_qualisys'),
         'CP1B_clb': (CP1B_clb, 'mat_qualisys'),
@@ -1101,7 +1142,23 @@ def _(
         'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys'),
         'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys'),
         'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys'),
-        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys'),  
+        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys'), 
+        ##############
+        # Rat7M
+        'rat7M': (rat7M, 'mat_dannce'),
+        # Rodent3D
+        'rodent3D': (rodent3D, 'rodent3d_csv'),
+        # PAIRS
+        'PAIRS': (PAIRS, 'pairs_csv'),
+        # CRIM13
+        'CRIM13': (crim13, 'crim13_csv'),
+        # CalMS21
+        'CalMS21_task1': (CalMS21_task1, 'calms21_json'),
+        'CalMS21_task2': (CalMS21_task2, 'calms21_json'),
+        'CalMS21_task3': (CalMS21_task3, 'calms21_json'),
+
+
+
     }
 
     # 1. Generate the raw TSV files

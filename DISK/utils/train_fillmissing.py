@@ -44,29 +44,46 @@ def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     
     return rmse_per_kp
 
-def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids):
+def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None):
     """
     data, de_out, mask_holes_tensor: (BK, T, D)
     group_ids: (BK,) -- which skeleton instance each row belongs to
-    Returns: rmse per skeleton instance (one value per unique group_id), mirroring
-    the original _rmse's one-value-per-sample-in-batch semantics.
     """
     sq_err = ((de_out - data) ** 2) * mask_holes_tensor          # (BK, T, D)
-    sq_err = torch.sum(sq_err[:, 1:, :], dim=2)                   # (BK, T-1) -- sum over D, keep T offset as before
+    sq_err_time = torch.sum(sq_err[:, 1:, :], dim=2)             # (BK, T-1) -- sum over D
 
     n_groups = group_ids.max().item() + 1
     rmse_per_group = []
     for g in range(n_groups):
         row_mask = (group_ids == g)
-        group_sq_err_sum = torch.sum(sq_err[row_mask])            # scalar: sum over this group's rows and time
+        group_sq_err_sum = torch.sum(sq_err_time[row_mask])            
         n_missing = torch.sum(mask_holes_tensor[row_mask][:, 1:, :])
         if n_missing > 0:
             rmse_per_group.append(torch.sqrt(group_sq_err_sum / n_missing))
 
     rmse = torch.stack(rmse_per_group) if rmse_per_group else torch.zeros(0, device=data.device)
+    
+    # NEW: Dictionary aggregation for multi-skeleton
+    rmse_per_kp_dict = None
+    if batch_kp_names is not None:
+        row_sq_err = torch.sum(sq_err_time, dim=1) # (BK,)
+        row_n_missing = torch.sum(mask_holes_tensor[:, 1:, :], dim=(1, 2)) # (BK,)
+        
+        sq_err_dict = {}
+        n_missing_dict = {}
+        # ZIP safely maps the names to the exact length of the batch rows
+        for kp_name, sq_err, n_miss in zip(batch_kp_names, row_sq_err, row_n_missing):
+            sq_err_dict[kp_name] = sq_err_dict.get(kp_name, 0.0) + sq_err.item()
+            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss.item()
+            
+        rmse_per_kp_dict = {}
+        for k in sq_err_dict:
+            if n_missing_dict[k] > 0:
+                rmse_per_kp_dict[k] = (sq_err_dict[k] / n_missing_dict[k]) ** 0.5
+
     if torch.any(torch.isnan(rmse)):
         raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse_mixed_k function] !!!! nan in RMSE !!!!')
-    return rmse
+    return rmse, rmse_per_kp_dict
 
 def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor, criterion_seq, cfg):
     """
@@ -131,12 +148,11 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
 
     return loss, loss_original, loss_per_kp
 
-def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None):
+def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None):
     loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
     mask_loss = mask_holes_tensor[:, 1:, :] if cfg.training.loss.get('mask') else torch.ones_like(mask_holes_tensor[:, 1:, :])
 
     if attention_mask is not None:
-        # attention_mask is (BK, T). We align it with the T-1 loss shape
         valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
         mask_loss = mask_loss * valid_frames
 
@@ -151,10 +167,32 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
         per_group_losses.append(torch.clamp(group_loss, -20, 20))
 
     loss_original = torch.mean(torch.stack(per_group_losses))
-    loss = loss_original
+    
+    # NEW: Dictionary aggregation for multi-skeleton
+    loss_per_kp_dict = None
+    if batch_kp_names is not None:
+        row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2)) # (BK,)
+        row_n_missing = torch.sum(mask_loss[..., -1], dim=1) # (BK,)
+        
+        loss_sum_dict = {}
+        n_missing_dict = {}
+        # ZIP safely maps the names to the exact length of the batch rows
+        for kp_name, loss_val, n_miss in zip(batch_kp_names, row_loss_sum, row_n_missing):
+            loss_sum_dict[kp_name] = loss_sum_dict.get(kp_name, 0.0) + loss_val.item()
+            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss.item()
+            
+        loss_per_kp_dict = {}
+        for k in loss_sum_dict:
+            if n_missing_dict[k] > 0:
+                val = loss_sum_dict[k] / n_missing_dict[k]
+                if cfg.training.loss.get('factor'):
+                    val *= cfg.training.loss.factor
+                loss_per_kp_dict[k] = val
+
+    final_loss = loss_original
     if cfg.training.loss.get('factor'):
-        loss = loss * cfg.training.loss.factor
-    return loss, loss_original  # loss_per_kp deferred -- see per-keypoint identity question above
+        final_loss = final_loss * cfg.training.loss.factor
+    return final_loss, loss_original, loss_per_kp_dict
 
 def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full=None, criterion_seq=None, **kwargs):
@@ -285,13 +323,17 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
 
         if cfg.network.type == 'chronos_disk':
             group_ids_local = kwargs.get('group_ids', None)
+            batch_kp_names = kwargs.get('batch_kp_names', None)
             if group_ids_local is None:
                 raise ValueError("chronos_disk requires group_ids for tokenized training.")
-            rmse = _rmse_mixed_k(data_full, de_out, mask_holes_tensor, group_ids_local)
-            loss_per_kp = None
-            rmse_per_kp = None
-            loss, loss_original = _loss_mixed_k(
-                data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg
+            
+            rmse, rmse_per_kp = _rmse_mixed_k(
+                data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names
+            )
+            loss, loss_original, loss_per_kp = _loss_mixed_k(
+                data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg, 
+                attention_mask=kwargs.get('attention_mask', None), 
+                batch_kp_names=batch_kp_names
             )
         else:
             n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
@@ -305,7 +347,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp, rmse_per_kp
 
 
-def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_full=None, criterion_seq=None):
+def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_full=None, criterion_seq=None, **kwargs):
     """
 
     Parameters
@@ -336,14 +378,16 @@ def feed_forward_list(data_with_holes, mask_holes, n_dim, models, cfgs,  data_fu
     loss_per_kp_out = []
     for m, cfg in zip(models, cfgs):
         if data_full is None or criterion_seq is None:
-            out, uncertainty_estimate = feed_forward(data_with_holes, mask_holes, n_dim, m, cfg,  data_full=None,
-                                                     criterion_seq=None)
+            out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(
+                data_with_holes, mask_holes, n_dim, m, cfg, 
+                data_full=data_full, criterion_seq=criterion_seq, **kwargs
+            )
             de_out.append(out)
             if uncertainty_estimate:
                 uncertainty_out.append(uncertainty_estimate)
         else:
             out, uncertainty_estimate, loss, _, list_rmse, loss_kp, rmse_per_kp = feed_forward(data_with_holes, mask_holes, n_dim, m, cfg,
-                                                   data_full=data_full, criterion_seq=criterion_seq)
+                                                   data_full=data_full, criterion_seq=criterion_seq, **kwargs)
             de_out.append(out)
             uncertainty_out.append(uncertainty_estimate)
             loss_out.append(loss.item())
@@ -460,11 +504,10 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
         n_steps = len(data_loader)
         iterator = data_loader
     except TypeError:
-        # IterableDataset (e.g. MultiSkeletonIterableDataset) has no len()
         batch_size = cfg.training.batch_size
         n_steps = len(data_loader.flat_index) // batch_size
         if n_steps == 0:
-            n_steps = 100  # safety fallback, same as training loop
+            n_steps = 100 
         iterator = itertools.islice(data_loader, n_steps)
 
     for ind, data_dict in enumerate(iterator):
@@ -477,30 +520,50 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
             extra_kwargs['group_ids'] = data_dict['group_ids'].to(device)
         if 'attention_mask' in data_dict:
             extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
+        if 'batch_kp_names' in data_dict:
+            extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
+            
         max_len = (data_full.shape[0])
         data_full = data_full[:max_len]
         data_with_holes = data_with_holes[:max_len]
         mask_holes = mask_holes[:max_len]
+        
         de_out, _, batch_loss, batch_loss_orig, batch_rmse, batch_loss_kp, batch_rmse_kp = feed_forward(
             data_with_holes, mask_holes, n_dim, model, cfg,
             data_full=data_full, criterion_seq=criterion_seq, **extra_kwargs)
+            
         total_loss += batch_loss.item()
         total_rmse += torch.mean(batch_rmse).item()
         loss_original += batch_loss_orig.item()
+        
         if accum_loss_per_kp is None:
-            accum_loss_per_kp = batch_loss_kp.detach().cpu() if batch_loss_kp is not None else torch.zeros(1)
-            accum_rmse_per_kp = batch_rmse_kp.detach().cpu() if batch_rmse_kp is not None else torch.zeros(1)
+            if isinstance(batch_loss_kp, dict):
+                accum_loss_per_kp = {k: [v] for k, v in batch_loss_kp.items()}
+                accum_rmse_per_kp = {k: [v] for k, v in batch_rmse_kp.items()}
+            else:
+                accum_loss_per_kp = batch_loss_kp.detach().cpu() if batch_loss_kp is not None else torch.zeros(1)
+                accum_rmse_per_kp = batch_rmse_kp.detach().cpu() if batch_rmse_kp is not None else torch.zeros(1)
         else:
-            if batch_loss_kp is not None: accum_loss_per_kp += batch_loss_kp.detach().cpu()
-            if batch_rmse_kp is not None: accum_rmse_per_kp += batch_rmse_kp.detach().cpu()
+            if isinstance(batch_loss_kp, dict):
+                for k, v in batch_loss_kp.items():
+                    accum_loss_per_kp.setdefault(k, []).append(v)
+                    accum_rmse_per_kp.setdefault(k, []).append(batch_rmse_kp[k])
+            else:
+                if batch_loss_kp is not None: accum_loss_per_kp += batch_loss_kp.detach().cpu()
+                if batch_rmse_kp is not None: accum_rmse_per_kp += batch_rmse_kp.detach().cpu()
 
     ave_loss = total_loss / (ind + 1)
     ave_rmse = total_rmse / (ind + 1)
     loss_original = loss_original / (ind + 1)
-    ave_loss_per_kp = accum_loss_per_kp / (ind + 1)
-    ave_rmse_per_kp = accum_rmse_per_kp / (ind + 1)
+    
+    if isinstance(accum_loss_per_kp, dict):
+        ave_loss_per_kp = {k: sum(v)/len(v) for k, v in accum_loss_per_kp.items()}
+        ave_rmse_per_kp = {k: sum(v)/len(v) for k, v in accum_rmse_per_kp.items()}
+    else:
+        ave_loss_per_kp = accum_loss_per_kp / (ind + 1)
+        ave_rmse_per_kp = accum_rmse_per_kp / (ind + 1)
+        
     return ave_loss, ave_rmse, loss_original, ave_loss_per_kp, ave_rmse_per_kp
-
 
 def construct_NN_model(cfg, dataset_constants, skeleton_file, device):
     """
