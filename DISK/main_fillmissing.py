@@ -1,6 +1,7 @@
 import numpy as np
 import os
 import sys
+import fcntl
 import functools
 import matplotlib
 
@@ -32,6 +33,28 @@ from torch.utils.data import DataLoader
 from torch import optim
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.tensorboard import SummaryWriter
+
+def _acquire_run_dir_lock(outputdir):
+    """Fail fast if another training run is already writing to `outputdir`.
+
+    The returned file object must stay referenced for the lifetime of the run; the OS drops the
+    flock when the process exits, so there is no stale lock to clean up.
+    """
+    lock_file = open(os.path.join(outputdir, '.run_lock'), 'w')
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        logging.error(
+            f"Another training run is already writing to {outputdir}. Two runs in one directory "
+            f"interleave their logs, overwrite each other's checkpoints and tear training_losses.txt "
+            f"(which then crashes the plotting step at the very end). Give this run its own "
+            f"directory, e.g. a different dataset.alias or hydra.run.dir=<explicit/path>."
+        )
+        sys.exit(1)
+    lock_file.write(f'pid={os.getpid()} started={time.strftime("%Y-%m-%d %H:%M:%S")}\n')
+    lock_file.flush()
+    return lock_file
+
 
 def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
     """Warn if any config present in the full (w-all-nans) data is absent from the
@@ -94,7 +117,11 @@ def my_app(_cfg: DictConfig) -> None:
 
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
-    
+
+    # hydra.run.dir is templated only on (network.type, dataset.alias, training.epochs), so two
+    # launches agreeing on those three share a directory and trample each other. Refuse the second.
+    _run_lock = _acquire_run_dir_lock(outputdir)
+
     # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
     torch.autograd.set_detect_anomaly(False)
     
