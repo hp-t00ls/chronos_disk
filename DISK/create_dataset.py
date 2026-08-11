@@ -21,6 +21,19 @@ from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
 
 CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
+# MARS ships the same 7 top-view keypoints as CalMS21, in the SAME array order -- verified
+# geometrically rather than assumed: taking the heading vector (nose - neck) and the sign of the
+# cross product with each keypoint offset, index 1 lies on the animal's right in 100% of
+# well-tracked MARS frames and 99.7% of CalMS21 frames (indices 2/4/5 agree likewise). Aliasing
+# rather than copying keeps the two cohorts consistent by construction, which is what matters
+# when they are pooled (e.g. via data_salad).
+# CAVEAT: that same test says these labels have left and right SWAPPED -- index 1 is
+# anatomically the right ear, not the left. The inference relies on top-view pixel coordinates
+# having y increasing downward, which the data supports (x,y span 1024x570, the MARS frame
+# size). Left as-is because it is a pre-existing CalMS21 naming issue, it affects both cohorts
+# identically, and renaming would silently change existing datasets; settling it for good needs
+# a keypoint overlay on one video frame.
+MARS_KEYPOINTS = CALMS21_KEYPOINTS
 # One CalMS21 json file holds several top-level GROUPS -- a single annotator for task1, five
 # annotation styles for task2, seven behaviour groups for task3 -- each holding many sequences
 # x 2 mice. Every (group, sequence, mouse) is expanded into its own virtual "file path" (see
@@ -71,6 +84,48 @@ def expand_calms21_input_files(input_files):
 # supported format provides, so that is the prefix we read.
 PAIRS_MARKER_PREFIX = 'absolutePosition'
 
+# One MARS pose json is ~20 MB and is read once per mouse, so cache the parse. Single slot, for
+# the same reason as _calms21_json_cache: the full MARS set is 132 sequences and holding every
+# parsed one would be gigabytes for no benefit, since the main loop walks input_files in order.
+_mars_json_cache = {}
+
+def _load_mars_pose(json_path):
+    """Return the raw {'keypoints': ..., 'scores': ..., ...} mapping for a MARS pose json."""
+    if json_path not in _mars_json_cache:
+        _mars_json_cache.clear()
+        with open(json_path, 'r') as opened_file:
+            _mars_json_cache[json_path] = json.load(opened_file)
+    return _mars_json_cache[json_path]
+
+def expand_mars_input_files(input_files):
+    """
+    MARS stores one sequence per DIRECTORY (pose json + annotations + the multi-GB .seq video),
+    and each pose json holds TWO mice -- the resident and the intruder. Accept either a
+    sequence directory, a split directory containing many of them (train/, validation/, test_1/,
+    test_2/), or a pose json path directly, and expand to one virtual path per mouse:
+    "{json_path}#{mouse_idx}".
+
+    Listing the four split directories in input_files is therefore enough to pull in all 132
+    sequences. Both pose file versions in the wild are matched ('*_pose_*.json' covers the
+    v1_7 and v1_8 suffixes, which are mixed across splits).
+
+    No data is read here: MARS keypoints contain no NaN at all, so unlike CalMS21 there is no
+    all-NaN mouse to filter out, and the main loop's generic all-NaN skip covers it anyway if
+    that ever changes. Mouse indices are emitted unconditionally and validated at extraction,
+    where an out-of-range index raises and is logged by the main loop's handler.
+    """
+    expanded = []
+    for f in input_files:
+        if os.path.isdir(f):
+            pose_files = sorted(glob.glob(os.path.join(f, '**', '*_pose_*.json'), recursive=True))
+            if not pose_files:
+                logging.error(f'[ERROR][CREATE_DATASET] No *_pose_*.json found under {f}, skipping.')
+        else:
+            pose_files = [f]
+        for pose_file in pose_files:
+            expanded.extend(f'{pose_file}#{mouse_idx}' for mouse_idx in range(2))
+    return expanded
+
 def expand_pairs_input_files(input_files):
     """
     One PAIR-R24M markerDataset.csv holds TWO animals side by side (columns
@@ -115,6 +170,10 @@ def _provenance_label(f, file_type):
     if file_type == 'pairs_csv' and '#' in f:
         csv_path, animal = f.rsplit('#', 1)
         return f'{os.path.basename(os.path.dirname(csv_path))}_{os.path.basename(csv_path)}_{animal}'
+    if file_type == 'mars_json' and '#' in f:
+        # the json basename already carries mouse id + date + time, so it is unique on its own
+        json_path, mouse_idx = f.rsplit('#', 1)
+        return f'{os.path.basename(json_path)}#{mouse_idx}'
     return os.path.basename(f)
 
 def compute_partition_groups(input_files, file_type):
@@ -124,11 +183,11 @@ def compute_partition_groups(input_files, file_type):
     file -- ensuring files that must stay together in the same split land in the same
     partition. For calms21_json, both mice of one sequence share a virtual-path prefix
     ("{json_path}#{group_key}#{seq_name}") and are grouped together, so a sequence's two mice
-    never get split across train/val/test. pairs_csv works the same way: both rats share the
-    "{csv_path}" prefix, which matters more there than anywhere else -- the two animals are in
-    the same arena at the same timestamps, so letting an1 land in train and an2 in test would
-    leak the test session's behaviour (and its social interaction partner) straight into
-    training. NOTE this only has any effect when sequential is
+    never get split across train/val/test. pairs_csv and mars_json work the same way: both
+    animals share the source-file prefix, which matters more there than anywhere else -- the two
+    animals are in the same arena at the same timestamps, so letting an1 land in train and an2
+    in test would leak the test session's behaviour (and its social interaction partner)
+    straight into training. NOTE this only has any effect when sequential is
     false -- the sequential branch of the main loop splits every file across all three
     partitions by time and ignores the per-file assignment entirely.
     Every other format has exactly one file per group (group
@@ -138,7 +197,7 @@ def compute_partition_groups(input_files, file_type):
     group_key_to_index = {}
     groups = []
     for f in input_files:
-        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv') else f
+        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv', 'mars_json') else f
         if key not in group_key_to_index:
             group_key_to_index[key] = len(group_key_to_index)
         groups.append(group_key_to_index[key])
@@ -214,7 +273,7 @@ def find_hole_nan(mask):
     return out  # returns a list of tuples (start, length_nan, keypoint_name)
 
 
-def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
+def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_threshold=0.0):
     """
     :args f: (str) path to data file
 
@@ -225,6 +284,8 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
          by expand_calms21_input_files, not a raw .json path
        - pairs_csv: PAIR-R24M (3D, 12 markers per rat); f must be a virtual path produced by
          expand_pairs_input_files, not a raw .csv path
+       - mars_json: MARS (2D top view, 7 keypoints per mouse); f must be a virtual path produced
+         by expand_mars_input_files, not a raw .json path
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -380,10 +441,35 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         if goodframe_column in header:
             quality_mask = df[goodframe_column].values.astype(bool)
 
+    elif file_type == 'mars_json':
+        ## for MARS (2D top-view mouse social behaviour); f is a virtual path produced by
+        ## expand_mars_input_files: "{json_path}#{mouse_idx}"
+        json_path, mouse_idx = f.rsplit('#', 1)
+        mouse_idx = int(mouse_idx)
+        pose = _load_mars_pose(json_path)
+        raw_kpts = np.array(pose['keypoints'])
+        if mouse_idx >= raw_kpts.shape[1]:
+            raise ValueError(f'{json_path} holds {raw_kpts.shape[1]} animal(s), no index {mouse_idx}')
+        # raw_kpts is (T, mouse, xy, keypoint) -- exactly CalMS21's layout -- so transpose the
+        # last two axes after slicing a mouse to get (T, keypoint, xy).
+        data = raw_kpts[:, mouse_idx, :, :].transpose(0, 2, 1).astype(float)
+        keypoints = MARS_KEYPOINTS.copy()
+        if mars_score_threshold > 0 and 'scores' in pose:
+            # MARS ships a per-(frame, keypoint) detector confidence and NO NaN at all, so
+            # without this the cohort has zero missing data. Thresholding turns low-confidence
+            # detections into genuine gaps -- the thing DISK is meant to impute -- and, as a
+            # side effect, keeps them out of max_dist_bw_keypoints, since the pdist there
+            # already drops NaN points.
+            # Pick the threshold deliberately: scores here sit around a median of ~0.72, so the
+            # dlc_likelihood_threshold default of 0.8 would blank over half the dataset. That is
+            # why this is a separate knob, defaulting to 0.0 (keep everything).
+            scores = np.array(pose['scores'])[:, mouse_idx, :]
+            data[scores < mars_score_threshold] = np.nan
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
                          f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, '
-                         f'pairs_csv')
+                         f'pairs_csv, mars_json')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints, quality_mask
@@ -646,6 +732,12 @@ def create_dataset(_cfg: DictConfig) -> None:
         # otherwise expects one input file to be one continuous single-animal recording.
         _cfg.input_files = expand_pairs_input_files(_cfg.input_files)
 
+    if _cfg.file_type == 'mars_json':
+        # One MARS pose json holds a resident and an intruder mouse, and sequences are laid out
+        # one per directory -- expand configured directories (or json paths) into one virtual
+        # per-mouse path before the main per-file loop.
+        _cfg.input_files = expand_mars_input_files(_cfg.input_files)
+
     # Initialize storage structures depending on format
     config_registry = {}
     if dataset_format == 'h5':
@@ -687,7 +779,9 @@ def create_dataset(_cfg: DictConfig) -> None:
             partition = 'train'
 
         try:
-            data, keypoints, quality_mask = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
+            data, keypoints, quality_mask = open_and_extract_data(
+                f, _cfg.file_type, _cfg.dlc_likelihood_threshold,
+                mars_score_threshold=_cfg.get('mars_score_threshold', 0.0))
         except Exception as e:
             logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
             continue

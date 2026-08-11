@@ -16,6 +16,7 @@ def _():
     import cv2
     import pandas as pd
     import os
+    import glob
     import numpy as np
     import csv
     import scipy.io as sio
@@ -42,7 +43,7 @@ def _():
     import logging
 
     # Added json to the returned modules
-    return h5py, json, logging, np, os, pd, pickle, scipy, tqdm
+    return glob, h5py, json, logging, np, os, pd, pickle, scipy, tqdm
 
 
 @app.cell(hide_code=True)
@@ -684,6 +685,21 @@ def _():
     ]
     return (PAIRS,)
 
+
+@app.cell
+def _(glob, os):
+    # MARS stores one sequence per DIRECTORY across four official splits (train, validation,
+    # test_1, test_2), each directory holding a pose json next to a multi-GB .seq video. Globbed
+    # rather than listed one by one: there are 132 of them. Two pose file versions coexist --
+    # v1_7 and v1_8, mixed across splits -- so match on '_pose_*' rather than a fixed suffix.
+    MARS = sorted(glob.glob(
+        "/home/hippolyte/projects/behavior_data/MARS/*/*/*_pose_*.json"))
+    # guard against anything other than the four data splits appearing alongside them later
+    MARS = [f for f in MARS
+            if os.path.basename(os.path.dirname(os.path.dirname(f)))
+            in ("train", "validation", "test_1", "test_2")]
+    return (MARS,)
+
 @app.cell()
 def _():
     crim13 = [
@@ -911,6 +927,24 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
                 data_dict[f"{seq_name}_white_mouse"] = white_data
                 kp_dict[f"{seq_name}_white_mouse"] = base_kps_white
 
+        elif file_type == 'mars_json':
+            ## MARS top view, 2 mice (resident + intruder), 7 keypoints each.
+            ## One pose json per sequence; 'keypoints' is (T, mouse, xy, keypoint) -- the same
+            ## layout as CalMS21, and verified to use the same keypoint ORDER as well (the
+            ## heading/cross-product test puts index 1 on the animal's right in ~100% of frames
+            ## for both cohorts), so the two are directly comparable.
+            with open(f, 'r') as file:
+                pose_data = json.load(file)
+
+            mars_keypoints = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip',
+                              'tail_base']
+            raw_kpts = np.array(pose_data['keypoints'])
+            for mouse_idx in range(raw_kpts.shape[1]):
+                mouse_data = raw_kpts[:, mouse_idx, :, :].transpose(0, 2, 1)
+                if not np.all(np.isnan(mouse_data)):
+                    data_dict[f"mouse{mouse_idx}"] = mouse_data
+                    kp_dict[f"mouse{mouse_idx}"] = mars_keypoints.copy()
+
         elif file_type == 'calms21_json':
             with open(f, 'r') as file:
                 raw_data = json.load(file)
@@ -1119,8 +1153,8 @@ def _(
     CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
     MoS1aD_TRM1, MoS1aD_TRM10, MoS1aD_TRM15, MoS1aD_TRM20,
     MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
-    PAIRS, rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
-    export_cohort_metadata_to_tsv, aggregate_cohort_configs, 
+    PAIRS, MARS, rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
+    export_cohort_metadata_to_tsv, aggregate_cohort_configs,
     ):
     # Map all the cohorts to the correct 'file_type' string parameter
     cohorts_configuration = {
@@ -1151,8 +1185,13 @@ def _(
         'rat7M': (rat7M, 'mat_dannce'),
         # Rodent3D
         'rodent3D': (rodent3D, 'rodent3d_csv'),
-        # PAIRS
-        'PAIRS': (PAIRS, 'pairs_csv'),
+        # PAIRS -- 30 Hz per the PAIR-R24M README ("stored per timepoint at 30 Hz"), and
+        # 108000 frames == exactly 1 h per recording. The third tuple element is the sampling
+        # rate; without it the Sampling_Rate_Hz column comes out empty.
+        'PAIRS': (PAIRS, 'pairs_csv', 30),
+        # MARS -- 30 Hz read straight from the .seq video header (frame_rate = 30.0), whose
+        # allocated_frames also matches the pose json length exactly.
+        'MARS': (MARS, 'mars_json', 30),
         # CRIM13
         'CRIM13': (crim13, 'crim13_csv'),
         # CalMS21

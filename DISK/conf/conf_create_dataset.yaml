@@ -40,6 +40,14 @@ random_kp_seed: 42
 # No effect on formats without a quality flag, and it never filters the data itself.
 use_quality_frames: true
 
+# mars_json only. MARS ships a per-(frame, keypoint) detector confidence and no NaN whatsoever,
+# so at 0.0 (the default) the cohort has zero missing data. Raise it to turn low-confidence
+# detections into genuine gaps for DISK to impute. Choose the value deliberately: MARS scores
+# sit around a median of ~0.72, and roughly 6-12% fall below 0.5 / 1-6% below 0.3, so this is
+# NOT interchangeable with dlc_likelihood_threshold (default 0.8), which would blank more than
+# half the dataset.
+mars_score_threshold: 0.0
+
 # sequential: true splits EACH input file along its own timeline into 70/15/15 train/val/test,
 # so every recording (and, for calms21_json, every individual mouse) appears in all three
 # splits -- same session in train and test, which makes evaluation optimistic.
@@ -47,7 +55,7 @@ use_quality_frames: true
 # CalMS21 sequence's two mice together, and both rats of a PAIRS recording together), so a
 # given mouse-session lands in exactly one split.
 sequential: false
-# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv
+# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json
 file_type: pairs_csv
 #mat_dannce
 #mat_dannce
