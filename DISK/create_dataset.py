@@ -27,12 +27,15 @@ CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right
 # well-tracked MARS frames and 99.7% of CalMS21 frames (indices 2/4/5 agree likewise). Aliasing
 # rather than copying keeps the two cohorts consistent by construction, which is what matters
 # when they are pooled (e.g. via data_salad).
-# CAVEAT: that same test says these labels have left and right SWAPPED -- index 1 is
-# anatomically the right ear, not the left. The inference relies on top-view pixel coordinates
-# having y increasing downward, which the data supports (x,y span 1024x570, the MARS frame
-# size). Left as-is because it is a pre-existing CalMS21 naming issue, it affects both cohorts
-# identically, and renaming would silently change existing datasets; settling it for good needs
-# a keypoint overlay on one video frame.
+# NOTE ON LEFT/RIGHT: these names follow the dataset's own published order. Under the usual
+# y-down image-coordinate reading, the geometric test above puts index 1 on the animal's RIGHT,
+# so either these labels are named in the image frame rather than the animal's, or the overhead
+# view is handed differently than assumed (a mirrored rig would do it). DO NOT "fix" the names
+# on the strength of the geometry alone: they match the upstream releases, they are consistent
+# across every 2D cohort here, and renaming would break that agreement and silently change
+# existing datasets. Settling it needs a keypoint overlay on one video frame. It matters only
+# for anything that treats a side as anatomical -- left/right-aware augmentation or mirroring,
+# or comparing a side to a 3D cohort like SDANNCE -- and not for imputation itself.
 MARS_KEYPOINTS = CALMS21_KEYPOINTS
 # One CalMS21 json file holds several top-level GROUPS -- a single annotator for task1, five
 # annotation styles for task2, seven behaviour groups for task3 -- each holding many sequences
