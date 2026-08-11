@@ -2,6 +2,7 @@ import numpy as np
 import os
 import sys
 import fcntl
+import shutil
 import functools
 import matplotlib
 
@@ -522,6 +523,13 @@ def my_app(_cfg: DictConfig) -> None:
     past_val_rmse = np.inf
     start_epoch = 1
 
+    # Only the current best checkpoint is kept (each improvement deletes the previous one), so a
+    # long run leaves no trace of how the model looked earlier. Every Nth improvement is therefore
+    # also copied to a model_milestone_epoch* file, which the pruning below never matches and so
+    # keeps for good. 0 disables milestones. Counter restarts from 0 when resuming a run.
+    keep_every_n_best = _cfg.training.get('keep_every_n_best', 10)
+    n_best_saves = 0
+
     # ── Step 1: load model weights only, before optimizer exists ─────────────
     w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
 
@@ -788,6 +796,15 @@ def my_app(_cfg: DictConfig) -> None:
                                   'lr': model_scheduler.get_last_lr()[0],
                                   'print_every': print_every}
                     save_checkpoint(model, ith_epoch, optimizer, value_dict, path_model, scheduler=model_scheduler)
+
+                    n_best_saves += 1
+                    if keep_every_n_best and n_best_saves % keep_every_n_best == 0:
+                        # Copy rather than re-serialise: identical bytes, no second pass over the
+                        # model, and no risk of the two files disagreeing.
+                        milestone_path = os.path.join(outputdir, f'model_milestone_epoch{ith_epoch}')
+                        shutil.copyfile(path_model, milestone_path)
+                        logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)} '
+                                     f'(improvement #{n_best_saves})')
 
         if ith_epoch % 50 == 0 or ith_epoch == start_epoch + _cfg.training.epochs - 1:  # to flush
             filename = file_output.name

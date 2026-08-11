@@ -122,6 +122,10 @@ training: # a priori not to be changed
   # print_every modifies the frequency at which the model infers on the validation set and the frequency at which
   # models can be saved (save when validation loss is better than previous one)
   plot_per_keypoint: true  # if true, creates additional plots for per-keypoint loss/RMSE
+  # Only the latest best checkpoint is normally kept -- each improvement deletes the previous one.
+  # Every Nth improvement is additionally copied to model_milestone_epoch*, which is never deleted,
+  # so a long run leaves a trail of earlier models. Each one costs ~7.6 MB. 0 disables milestones.
+  keep_every_n_best: 10
 
   ## if mu_sigma is True, then will change the output of the model from a point prediction (one value per keypoint per timepoint)
   ## to a probabilistic output where for each keypoint and each timepoint, it will output a mean (mu) and a standard
