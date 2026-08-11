@@ -64,7 +64,7 @@ dataset:
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
-    - CalMS21_task1
+    - CalMS21_task1_stride30_length60_30Hz_to_30Hz
     #- big_bogna_60_stride30_300Hz_to_60Hz
     #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
     #- CLB_drop_ankles_60_stride30_300Hz_to_60Hz
@@ -85,7 +85,7 @@ dataset:
 
 training: # a priori not to be changed
   do_sanity_check: false
-  epochs: 5
+  epochs: 500
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001

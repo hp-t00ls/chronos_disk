@@ -4,7 +4,7 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: CalMS21
+dataset_name: CalMS21_stride30_length60_30Hz_to_30Hz
 # big_bogna_60_stride30_300Hz_to_60Hz
 format: h5
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
