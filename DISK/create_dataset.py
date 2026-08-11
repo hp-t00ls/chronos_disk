@@ -65,16 +65,56 @@ def expand_calms21_input_files(input_files):
                         expanded.append(f"{f}#{group_key}#{seq_name}#{mouse_idx}")
     return expanded
 
+# PAIR-R24M ("PAIRS") markerDataset.csv holds three position variables per marker --
+# centerOfmass, alignedPosition (egocentric, so SpineM is identically 0) and absolutePosition
+# (arena coordinates). Only the absolute one is real 3D world data, which is what every other
+# supported format provides, so that is the prefix we read.
+PAIRS_MARKER_PREFIX = 'absolutePosition'
+
+def expand_pairs_input_files(input_files):
+    """
+    One PAIR-R24M markerDataset.csv holds TWO animals side by side (columns
+    absolutePosition_an1_* and absolutePosition_an2_*) rather than one continuous single-animal
+    recording. Expand each csv path into one virtual path per animal -- "{csv_path}#{animal}" --
+    mirroring each rat as its own sample, the same convention already used for CalMS21 mice in
+    expand_calms21_input_files and in results/big_picture/visu.py.
+
+    Only the header is read here (nrows=0), so this pass is essentially free -- these csvs are
+    ~129 MB each and a full parse of all 40 would cost ~5 GB of I/O just to enumerate animals.
+    Unlike the CalMS21 expansion this therefore does NOT drop all-NaN animals; that check needs
+    the actual data and is done once, in the main per-file loop, where it is already loaded.
+    It matters here: in 14 of the 40 recordings animal 2 is MARKERLESS (its rat id carries an
+    'm' suffix -- SR4m/SR6m/SR11m) and every one of its marker columns is NaN.
+    """
+    expanded = []
+    for f in input_files:
+        header = pd.read_csv(f, nrows=0).columns
+        animals = sorted({c.split('_')[1] for c in header
+                          if c.startswith(f'{PAIRS_MARKER_PREFIX}_') and c.endswith(('_x', '_y', '_z'))})
+        if not animals:
+            logging.error(f'[ERROR][CREATE_DATASET] No {PAIRS_MARKER_PREFIX}_* columns in {f}, skipping.')
+            continue
+        expanded.extend(f'{f}#{animal}' for animal in animals)
+    return expanded
+
 def _provenance_label(f, file_type):
     """
     Short but unambiguous source name, stored as the h5 'file_N' attr. For calms21_json, f is a
     virtual path whose seq_name itself contains '/' (e.g. 'task1/train/mouse079_...'), so a
     plain os.path.basename would silently drop both the json file and the group key -- and two
     groups can reuse a sequence name. Keep the whole virtual path, minus the json's directory.
+    For pairs_csv the basename is useless on its own -- every one of the 40 recordings is called
+    'markerDataset.csv' and only the parent directory identifies the session -- so prepend the
+    parent directory. The result matches the 'File' column written by
+    results/big_picture/visu.py, so provenance labels join directly against the cohort metadata
+    TSVs.
     """
     if file_type == 'calms21_json' and '#' in f:
         json_path, rest = f.split('#', 1)
         return f'{os.path.basename(json_path)}#{rest}'
+    if file_type == 'pairs_csv' and '#' in f:
+        csv_path, animal = f.rsplit('#', 1)
+        return f'{os.path.basename(os.path.dirname(csv_path))}_{os.path.basename(csv_path)}_{animal}'
     return os.path.basename(f)
 
 def compute_partition_groups(input_files, file_type):
@@ -84,7 +124,11 @@ def compute_partition_groups(input_files, file_type):
     file -- ensuring files that must stay together in the same split land in the same
     partition. For calms21_json, both mice of one sequence share a virtual-path prefix
     ("{json_path}#{group_key}#{seq_name}") and are grouped together, so a sequence's two mice
-    never get split across train/val/test. NOTE this only has any effect when sequential is
+    never get split across train/val/test. pairs_csv works the same way: both rats share the
+    "{csv_path}" prefix, which matters more there than anywhere else -- the two animals are in
+    the same arena at the same timestamps, so letting an1 land in train and an2 in test would
+    leak the test session's behaviour (and its social interaction partner) straight into
+    training. NOTE this only has any effect when sequential is
     false -- the sequential branch of the main loop splits every file across all three
     partitions by time and ignores the per-file assignment entirely.
     Every other format has exactly one file per group (group
@@ -94,7 +138,7 @@ def compute_partition_groups(input_files, file_type):
     group_key_to_index = {}
     groups = []
     for f in input_files:
-        key = f.rsplit('#', 1)[0] if file_type == 'calms21_json' else f
+        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv') else f
         if key not in group_key_to_index:
             group_key_to_index[key] = len(group_key_to_index)
         groups.append(group_key_to_index[key])
@@ -179,6 +223,8 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
        - .csv format with 3 columns per keypoints with names {kp}_x, {kp}_y, {kp}_z
        - calms21_json: CalMS21 (2D, 7 keypoints per mouse); f must be a virtual path produced
          by expand_calms21_input_files, not a raw .json path
+       - pairs_csv: PAIR-R24M (3D, 12 markers per rat); f must be a virtual path produced by
+         expand_pairs_input_files, not a raw .csv path
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -302,9 +348,30 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         data = raw_kpts[:, mouse_idx, :, :].transpose(0, 2, 1)
         keypoints = CALMS21_KEYPOINTS.copy()
 
+    elif file_type == 'pairs_csv':
+        ## for PAIR-R24M (3D rat social behaviour); f is a virtual path produced by
+        ## expand_pairs_input_files: "{csv_path}#{animal}"
+        csv_path, animal = f.rsplit('#', 1)
+        prefix = f'{PAIRS_MARKER_PREFIX}_{animal}_'
+        header = pd.read_csv(csv_path, nrows=0).columns
+        marker_columns = [c for c in header if c.startswith(prefix) and c.endswith(('_x', '_y', '_z'))]
+        if not marker_columns:
+            raise ValueError(f'No {prefix}* columns found in {csv_path}')
+        # Sort the marker names so the keypoint axis is in the same order for every recording
+        # AND for both animals -- an1 and an2 then share one keypoint config, so the two rats
+        # pool into a single 12-keypoint dataset instead of two near-duplicate configs.
+        keypoints = sorted({c[len(prefix):].rsplit('_', 1)[0] for c in marker_columns})
+        coords = [c for c in ('_x', '_y', '_z') if f'{prefix}{keypoints[0]}{c}' in header]
+        columns = [f'{prefix}{k}{c}' for k in keypoints for c in coords]
+        # usecols keeps this to 36 of the 157 columns; read_csv returns them in FILE order, so
+        # reindex by `columns` before reshaping or the coordinates would be silently scrambled.
+        data = pd.read_csv(csv_path, usecols=columns)[columns].values.reshape(
+            (-1, len(keypoints), len(coords)))
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
-                         f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json')
+                         f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, '
+                         f'pairs_csv')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints
@@ -522,6 +589,12 @@ def create_dataset(_cfg: DictConfig) -> None:
         # be one continuous recording.
         _cfg.input_files = expand_calms21_input_files(_cfg.input_files)
 
+    if _cfg.file_type == 'pairs_csv':
+        # One PAIR-R24M markerDataset.csv holds two rats side by side -- expand each configured
+        # csv path into one virtual per-animal path before the main per-file loop below, which
+        # otherwise expects one input file to be one continuous single-animal recording.
+        _cfg.input_files = expand_pairs_input_files(_cfg.input_files)
+
     # Initialize storage structures depending on format
     config_registry = {}
     if dataset_format == 'h5':
@@ -566,6 +639,15 @@ def create_dataset(_cfg: DictConfig) -> None:
             data, keypoints = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
         except Exception as e:
             logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
+            continue
+
+        if np.all(np.isnan(data)):
+            # An entirely unlabelled track carries no signal but would still be written out by
+            # the 'all'-nans modality below (which allows an unlimited number of NaNs per
+            # timestep), producing full-length arrays that are pure NaN. Drop it here, where the
+            # data is already in hand. This is how pairs_csv's 14 markerless animals get
+            # excluded -- see expand_pairs_input_files, which cannot afford the check itself.
+            logging.info(f"[SKIP] {f}: track is entirely NaN (no labelled keypoint), skipping.")
             continue
 
         begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0

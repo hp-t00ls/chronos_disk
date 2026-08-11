@@ -35,10 +35,11 @@ random_kp_seed: 42
 # so every recording (and, for calms21_json, every individual mouse) appears in all three
 # splits -- same session in train and test, which makes evaluation optimistic.
 # false assigns each whole file to one split (see compute_partition_groups, which keeps a
-# CalMS21 sequence's two mice together), so a given mouse-session lands in exactly one split.
+# CalMS21 sequence's two mice together, and both rats of a PAIRS recording together), so a
+# given mouse-session lands in exactly one split.
 sequential: false
-# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json
-file_type: P
+# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv
+file_type: pairs_csv
 #mat_dannce
 #mat_dannce
 
@@ -75,9 +76,43 @@ visual_skeleton:
 data_salad: false
 
 input_files:
-- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json
-- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json
-- /home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_train.json
-- /home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_test.json
-- /home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_test.json
-- /home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_train.json
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR11m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210223_Recording_SR9_SR10red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210222_Recording_SR10_SR11m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210219_Recording_SR9red_SR10_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR9_SR11m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210218_Recording_SR10_SR11m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR5_SR6m_wvid_social/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR4_SR6m_wvid_social_new/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR2_SR6m_wvid_social_new/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210205_Recording_SR1_SR6m_wvid_social_new/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR3_SR6m_wvid_social/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210204_Recording_SR2red_SR4_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR4_SR5red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR5red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR3_SR4red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR5_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR2red_SR3_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR5_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR4_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR3_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210203_Recording_SR1_SR2_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR5_SR6m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR4_SR6m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR5red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR3_SR4red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210202_Recording_SR2_SR5red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR4red_SR5_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR2_SR4red_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210201_Recording_SR1_SR5_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210129_Recording_SR1_SR4_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR2+SR3redH/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1_SR3_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210128_Recording_SR1+SR2_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210126_Recording_SR3_SR4m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210125_Recording_SR1_SR3_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR4m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210122_Recording_SR1_SR2_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR2_SR4m_social_wvid/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210121_Recording_SR1_SR2_social/markerDataset.csv
+- /home/hippolyte/projects/behavior_data/PAIRS/PAIR-R24M-Dataset/20210119_Recording_SR1_SR2_social_vidtwo/markerDataset.csv
