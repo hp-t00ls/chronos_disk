@@ -280,12 +280,15 @@ def my_app(_cfg: DictConfig) -> None:
     # n_cpus == 0, where DataLoader rejects persistent_workers outright.
     persistent = _cfg.training.n_cpus > 0
 
+    # pin_memory speeds up the host->GPU copy of each batch (pinned staging buffer + async DMA);
+    # only meaningful when actually training on a GPU.
+    pin = torch.cuda.is_available()
     train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size, shuffle=True,
                               num_workers=_cfg.training.n_cpus, collate_fn=collate,
-                              persistent_workers=persistent)
+                              persistent_workers=persistent, pin_memory=pin)
     val_loader = DataLoader(combined_val_ds, batch_size=_cfg.training.batch_size, shuffle=False,
                             num_workers=_cfg.training.n_cpus, collate_fn=collate,
-                            persistent_workers=persistent)
+                            persistent_workers=persistent, pin_memory=pin)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
     if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton:
@@ -613,7 +616,6 @@ def my_app(_cfg: DictConfig) -> None:
             batch_iterator = itertools.islice(train_loader, steps_per_epoch)
 
         for step, data_dict in enumerate(batch_iterator):
-            torch.cuda.empty_cache()
             optimizer.zero_grad()
             data_with_holes = data_dict['X'].to(device)
             if torch.any(torch.isnan(data_dict['x_supp'])):
@@ -665,11 +667,14 @@ def my_app(_cfg: DictConfig) -> None:
                 25, norm_type=2
             )
             optimizer.step()
-            if torch.stack([torch.isnan(p).any() for p in model.parameters()]).any():
-                raise ValueError('[ERROR][MAIN_FILLMISSING][main train loop] Nans in the model weights after optimizer '
-                                 'step')
-            
+            # Full parameter-tensor NaN scan is expensive (one kernel launch per tensor + a
+            # GPU sync to evaluate); only every 100 steps (matching the logging cadence below)
+            # instead of every step, since this is a safety net, not something that needs to
+            # catch a problem on the exact step it happens.
             if step % 100 == 0:
+                if torch.stack([torch.isnan(p).any() for p in model.parameters()]).any():
+                    raise ValueError('[ERROR][MAIN_FILLMISSING][main train loop] Nans in the model weights after optimizer '
+                                     'step')
                 logging.info(f"Epoch {ith_epoch} | Step {step}/{steps_per_epoch} | Batch Loss: {total_loss.item():.4f}")
 
         model_scheduler.step()

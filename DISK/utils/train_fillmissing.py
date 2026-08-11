@@ -52,29 +52,35 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
     sq_err = ((de_out - data) ** 2) * mask_holes_tensor          # (BK, T, D)
     sq_err_time = torch.sum(sq_err[:, 1:, :], dim=2)             # (BK, T-1) -- sum over D
 
-    n_groups = group_ids.max().item() + 1
-    rmse_per_group = []
-    for g in range(n_groups):
-        row_mask = (group_ids == g)
-        group_sq_err_sum = torch.sum(sq_err_time[row_mask])            
-        n_missing = torch.sum(mask_holes_tensor[row_mask][:, 1:, :])
-        if n_missing > 0:
-            rmse_per_group.append(torch.sqrt(group_sq_err_sum / n_missing))
+    # Per-row partial sums, reused for both the per-group RMSE and the per-keypoint dict below.
+    row_sq_err = torch.sum(sq_err_time, dim=1)                            # (BK,)
+    row_n_missing = torch.sum(mask_holes_tensor[:, 1:, :], dim=(1, 2))    # (BK,)
 
-    rmse = torch.stack(rmse_per_group) if rmse_per_group else torch.zeros(0, device=data.device)
-    
+    # Vectorized per-group aggregation via scatter_add: mathematically identical to looping
+    # `for g in range(n_groups)` and summing rows where group_ids == g, but as two kernels
+    # instead of ~4 per group, and with no per-group `if n_missing == 0` host sync.
+    n_groups = int(group_ids.max().item()) + 1
+    group_sq_err = torch.zeros(n_groups, device=data.device, dtype=row_sq_err.dtype).scatter_add_(
+        0, group_ids, row_sq_err)
+    group_n_missing = torch.zeros(n_groups, device=data.device, dtype=row_n_missing.dtype).scatter_add_(
+        0, group_ids, row_n_missing)
+    valid_groups = group_n_missing > 0
+    rmse = torch.sqrt(group_sq_err[valid_groups] / group_n_missing[valid_groups])
+
     # NEW: Dictionary aggregation for multi-skeleton
     rmse_per_kp_dict = None
     if batch_kp_names is not None:
-        row_sq_err = torch.sum(sq_err_time, dim=1) # (BK,)
-        row_n_missing = torch.sum(mask_holes_tensor[:, 1:, :], dim=(1, 2)) # (BK,)
-        
+        # Move both tensors to host ONCE (2 syncs total) rather than calling .item() per row --
+        # at 224 rows per batch that was ~450 GPU->CPU synchronizations every single step.
+        row_sq_err_host = row_sq_err.tolist()
+        row_n_missing_host = row_n_missing.tolist()
+
         sq_err_dict = {}
         n_missing_dict = {}
         # ZIP safely maps the names to the exact length of the batch rows
-        for kp_name, sq_err, n_miss in zip(batch_kp_names, row_sq_err, row_n_missing):
-            sq_err_dict[kp_name] = sq_err_dict.get(kp_name, 0.0) + sq_err.item()
-            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss.item()
+        for kp_name, sq_err_val, n_miss in zip(batch_kp_names, row_sq_err_host, row_n_missing_host):
+            sq_err_dict[kp_name] = sq_err_dict.get(kp_name, 0.0) + sq_err_val
+            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss
             
         rmse_per_kp_dict = {}
         for k in sq_err_dict:
@@ -166,39 +172,46 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
         valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
         mask_loss = mask_loss * valid_frames
 
-    n_groups = group_ids.max().item() + 1
-    per_group_losses = []
-    for g in range(n_groups):
-        row_mask = (group_ids == g)
-        # Normalize by every (row, timepoint, channel) entry the numerator sums over, NOT by
-        # channel 0 alone. mask_loss already has zero-padded channels zeroed out, so this sum is
-        # exactly n_missing_timepoints * n_real_channels for this group whatever its own DIVIDER
-        # -- no need to track the group's dimensionality separately. Dividing by channel 0 alone
-        # would leave group_loss proportional to that dimensionality, so a 3D skeleton would carry
-        # 1.5x the weight of a 2D one at identical per-coordinate error once a group mixes 2D and
-        # 3D datasets. This matches how _rmse_mixed_k already normalizes.
-        n_missing = torch.sum(mask_loss[row_mask])
-        if n_missing == 0:
-            raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
-        group_loss = torch.sum(loss[row_mask] * mask_loss[row_mask]) / n_missing
-        per_group_losses.append(torch.clamp(group_loss, -20, 20))
+    # Per-row partial sums, shared by the per-group loss and the per-keypoint dict below.
+    # Normalize by every (row, timepoint, channel) entry the numerator sums over, NOT by
+    # channel 0 alone. mask_loss already has zero-padded channels zeroed out, so this sum is
+    # exactly n_missing_timepoints * n_real_channels for each group whatever its own DIVIDER
+    # -- no need to track the group's dimensionality separately. Dividing by channel 0 alone
+    # would leave group_loss proportional to that dimensionality, so a 3D skeleton would carry
+    # 1.5x the weight of a 2D one at identical per-coordinate error once a group mixes 2D and
+    # 3D datasets. This matches how _rmse_mixed_k already normalizes.
+    row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2))   # (BK,)
+    row_n_missing = torch.sum(mask_loss, dim=(1, 2))         # (BK,)
 
-    loss_original = torch.mean(torch.stack(per_group_losses))
+    # Vectorized per-group aggregation via scatter_add: mathematically identical to looping
+    # `for g in range(n_groups)` and summing rows where group_ids == g, but as two kernels
+    # instead of ~5 per group, and with a single fused emptiness check instead of a host sync
+    # per group (`if n_missing == 0`). Autograd flows through scatter_add_ normally.
+    n_groups = int(group_ids.max().item()) + 1
+    group_loss_sum = torch.zeros(n_groups, device=loss.device, dtype=row_loss_sum.dtype).scatter_add_(
+        0, group_ids, row_loss_sum)
+    group_n_missing = torch.zeros(n_groups, device=loss.device, dtype=row_n_missing.dtype).scatter_add_(
+        0, group_ids, row_n_missing)
+    if torch.any(group_n_missing == 0):
+        raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
+    per_group_losses = torch.clamp(group_loss_sum / group_n_missing, -20, 20)
+
+    loss_original = torch.mean(per_group_losses)
 
     # NEW: Dictionary aggregation for multi-skeleton
     loss_per_kp_dict = None
     if batch_kp_names is not None:
-        row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2)) # (BK,)
-        # Same per-coordinate normalization as the per-group loss above: sum over both time and
-        # channel so a 2D keypoint's reported loss is directly comparable to a 3D one's.
-        row_n_missing = torch.sum(mask_loss, dim=(1, 2)) # (BK,)
-        
+        # Move both tensors to host ONCE (2 syncs total) rather than calling .item() per row --
+        # at 224 rows per batch that was ~450 GPU->CPU synchronizations every single step.
+        row_loss_sum_host = row_loss_sum.detach().tolist()
+        row_n_missing_host = row_n_missing.detach().tolist()
+
         loss_sum_dict = {}
         n_missing_dict = {}
         # ZIP safely maps the names to the exact length of the batch rows
-        for kp_name, loss_val, n_miss in zip(batch_kp_names, row_loss_sum, row_n_missing):
-            loss_sum_dict[kp_name] = loss_sum_dict.get(kp_name, 0.0) + loss_val.item()
-            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss.item()
+        for kp_name, loss_val, n_miss in zip(batch_kp_names, row_loss_sum_host, row_n_missing_host):
+            loss_sum_dict[kp_name] = loss_sum_dict.get(kp_name, 0.0) + loss_val
+            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss
             
         loss_per_kp_dict = {}
         for k in loss_sum_dict:
