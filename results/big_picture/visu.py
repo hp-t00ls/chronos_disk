@@ -895,25 +895,21 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
             ## Extract the session name to partition the data
             df['seq_name'] = [str(idx).split('/')[-2] for idx in df.index]
             
-            ## Map CRIM13 keypoints directly to CalMS21 equivalents for uniform aggregation
-            kp_map = {
-                'nose': 'nose',
-                'left_ear': 'left_ear',
-                'right_ear': 'right_ear',
-                'top_of_neck': 'neck',
-                'left_rear_knee': 'left_hip',
-                'right_rear_knee': 'right_hip',
-                'base_of_tail': 'tail_base'
-            }
-            
+            ## CRIM13 keeps its OWN keypoint names. This used to rewrite them onto CalMS21
+            ## equivalents (top_of_neck->neck, left_rear_knee->left_hip, base_of_tail->
+            ## tail_base, ...) "for uniform aggregation", which made a distinct skeleton report
+            ## itself as CalMS21's and hid real heterogeneity in the metadata TSVs. Keypoint
+            ## sets are never mapped onto one another: each dataset keeps what it ships, and
+            ## differing sets are meant to stay differing.
+
             ## Level 0 contains the annotator label (e.g., 'mt' for the median)
             annotator = df.columns.levels[0][0]
-            
+
             keypoints_black = [bp for bp in df.columns.levels[1] if bp.startswith('black_mouse')]
             keypoints_white = [bp for bp in df.columns.levels[1] if bp.startswith('white_mouse')]
-            
-            base_kps_black = [kp_map[k.replace('black_mouse_', '')] for k in keypoints_black]
-            base_kps_white = [kp_map[k.replace('white_mouse_', '')] for k in keypoints_white]
+
+            base_kps_black = [k.replace('black_mouse_', '') for k in keypoints_black]
+            base_kps_white = [k.replace('white_mouse_', '') for k in keypoints_white]
             
             for seq_name, seq_df in df.groupby('seq_name'):
                 ## Extract Resident/Intruder (Mouse 0 / Mouse 1)
@@ -936,6 +932,9 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
             with open(f, 'r') as file:
                 pose_data = json.load(file)
 
+            ## MARS's own keypoint names -- not borrowed from CalMS21. The two coincide because
+            ## they come from the same top-view rig, but they are kept independent: keypoint
+            ## sets are never mapped onto one another, and differing skeletons stay differing.
             mars_keypoints = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip',
                               'tail_base']
             raw_kpts = np.array(pose_data['keypoints'])

@@ -21,12 +21,16 @@ from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
 
 CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
-# MARS ships the same 7 top-view keypoints as CalMS21, in the SAME array order -- verified
-# geometrically rather than assumed: taking the heading vector (nose - neck) and the sign of the
-# cross product with each keypoint offset, index 1 lies on the animal's right in 100% of
-# well-tracked MARS frames and 99.7% of CalMS21 frames (indices 2/4/5 agree likewise). Aliasing
-# rather than copying keeps the two cohorts consistent by construction, which is what matters
-# when they are pooled (e.g. via data_salad).
+# MARS's own 7 top-view keypoints, in its own array order. Defined independently of
+# CALMS21_KEYPOINTS on purpose: keypoint sets are NEVER mapped onto one another here. Each
+# dataset keeps the skeleton it ships, and config_registry gives every distinct set its own
+# config_NN inside the same h5 -- heterogeneous skeletons are the design, not something to
+# normalise away, so nothing downstream needs these to agree. That the two happen to coincide
+# is a fact about the recordings (MARS and CalMS21 come from the same top-view rig), not a
+# coupling: change one and the other must not follow.
+# The order was verified rather than assumed -- taking the heading vector (nose - neck) and the
+# sign of the cross product with each keypoint offset, index 1 lies on the animal's right in
+# 100% of well-tracked MARS frames (and 99.7% of CalMS21 frames), with 2/4/5 agreeing likewise.
 # NOTE ON LEFT/RIGHT: these names follow the dataset's own published order. Under the usual
 # y-down image-coordinate reading, the geometric test above puts index 1 on the animal's RIGHT,
 # so either these labels are named in the image frame rather than the animal's, or the overhead
@@ -36,7 +40,7 @@ CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right
 # existing datasets. Settling it needs a keypoint overlay on one video frame. It matters only
 # for anything that treats a side as anatomical -- left/right-aware augmentation or mirroring,
 # or comparing a side to a 3D cohort like SDANNCE -- and not for imputation itself.
-MARS_KEYPOINTS = CALMS21_KEYPOINTS
+MARS_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
 # One CalMS21 json file holds several top-level GROUPS -- a single annotator for task1, five
 # annotation styles for task2, seven behaviour groups for task3 -- each holding many sequences
 # x 2 mice. Every (group, sequence, mouse) is expanded into its own virtual "file path" (see
