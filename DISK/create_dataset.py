@@ -230,7 +230,12 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
 
     :return data: numpy array of shape (timesteps, n_keypoints, 2D or 3D)
     :return keypoints: list of keypoint names as strings
+    :return quality_mask: 1D bool array (timesteps,) marking the frames the SOURCE dataset
+        itself vouches for, or None when the format ships no such annotation (every format
+        except pairs_csv). Used only to keep unreliable frames out of the
+        max_dist_bw_keypoints statistic -- it never filters the data itself.
     """
+    quality_mask = None
     if file_type == 'mat_dannce':
         mat = scipy.io.loadmat(f)
         # for Rat7M dataset
@@ -363,10 +368,17 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         keypoints = sorted({c[len(prefix):].rsplit('_', 1)[0] for c in marker_columns})
         coords = [c for c in ('_x', '_y', '_z') if f'{prefix}{keypoints[0]}{c}' in header]
         columns = [f'{prefix}{k}{c}' for k in keypoints for c in coords]
-        # usecols keeps this to 36 of the 157 columns; read_csv returns them in FILE order, so
+        # goodFrame_{animal} is PAIR-R24M's own per-frame quality flag: 1 when every marker's
+        # z-scored position in the egocentric frame is within 4 SD. Read it in the same pass --
+        # a second read of a 129 MB csv would cost as much as the first.
+        goodframe_column = f'goodFrame_{animal}'
+        wanted = columns + ([goodframe_column] if goodframe_column in header else [])
+        # usecols keeps this to 37 of the 157 columns; read_csv returns them in FILE order, so
         # reindex by `columns` before reshaping or the coordinates would be silently scrambled.
-        data = pd.read_csv(csv_path, usecols=columns)[columns].values.reshape(
-            (-1, len(keypoints), len(coords)))
+        df = pd.read_csv(csv_path, usecols=wanted)
+        data = df[columns].values.reshape((-1, len(keypoints), len(coords)))
+        if goodframe_column in header:
+            quality_mask = df[goodframe_column].values.astype(bool)
 
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
@@ -374,10 +386,42 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
                          f'pairs_csv')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
-    return data, keypoints
+    return data, keypoints, quality_mask
 
 
-def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None, c_time=None, c_file=None, is_full_length=False):
+def max_dist_over_frames(data, quality_mask=None, n_sample=5000, seed=0):
+    """
+    Max pairwise distance between keypoints within a frame, over a random subsample of frames.
+
+    This is the scale constant stored as the 'max_dist_bw_keypoints' h5 attr and used downstream
+    by the NormalizeCube transform, so an outlier frame sets it for the whole dataset. When the
+    source dataset tells us which frames it trusts, honour that: for PAIR-R24M, frames flagged
+    goodFrame=0 include marker-tracking failures that put two markers of one rat ~50 cm apart,
+    which is not anatomically possible. Measured on 30k frames of
+    20210203_Recording_SR1_SR2_social_wvid: max 538.7 mm over all frames vs 280.0 mm over
+    goodFrame=1 only, while the median is unchanged (164.4 vs 164.5 mm) -- so this drops the
+    artifacts without shrinking the real range. Every frame >400 mm was goodFrame=0.
+
+    Frames are subsampled (rather than all of them scanned) to keep this O(n_sample) per file,
+    matching what _append_to_h5_partition already did. Returns None if no frame has 2+
+    simultaneously-present keypoints, so the caller can fall back.
+    """
+    if quality_mask is not None:
+        data = data[quality_mask[:len(data)]]
+    if len(data) == 0:
+        return None
+    idx = np.random.RandomState(seed).choice(len(data), min(n_sample, len(data)), replace=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        dists = []
+        for frame in data[idx]:
+            valid_points = frame[~np.isnan(frame).any(axis=1)]
+            if len(valid_points) > 1:
+                dists.append(np.max(pdist(valid_points)))
+    return float(np.max(dists)) if dists else None
+
+
+def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None, c_time=None, c_file=None, is_full_length=False, max_dist_override=None):
     cfg_grp = grp.require_group(config_name)
     if 'keypoints' not in cfg_grp.attrs:
         cfg_grp.attrs['keypoints'] = json.dumps(keypoints_list)
@@ -433,16 +477,23 @@ def _append_to_h5_partition(grp, config_name, keypoints_list, c_data, c_len=None
         cfg_grp.attrs['max_dataset'] = np.maximum(old_max, new_max)
         cfg_grp.attrs['min_dataset'] = np.minimum(old_min, new_min)
         
-    # Calculate Max Pairwise Distance across valid keypoints
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        dists = []
-        for frame in subsample:
-            # Filter out missing keypoints before computing pdist
-            valid_points = frame[~np.isnan(frame).any(axis=1)]
-            if len(valid_points) > 1:
-                dists.append(np.max(pdist(valid_points)))
-        chunk_max_dist = np.max(dists) if len(dists) > 0 else 1.0
+    # Calculate Max Pairwise Distance across valid keypoints. max_dist_override is supplied by
+    # the caller for formats that ship a per-frame quality flag (see max_dist_over_frames): the
+    # statistic is then computed once per file, on trusted frames only, in the original time
+    # order -- which is why it cannot be recomputed here, where chopping has already reshuffled
+    # frames into windows and the frame->quality correspondence is gone.
+    if max_dist_override is not None:
+        chunk_max_dist = max_dist_override
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            dists = []
+            for frame in subsample:
+                # Filter out missing keypoints before computing pdist
+                valid_points = frame[~np.isnan(frame).any(axis=1)]
+                if len(valid_points) > 1:
+                    dists.append(np.max(pdist(valid_points)))
+            chunk_max_dist = np.max(dists) if len(dists) > 0 else 1.0
 
     # Store or update the absolute maximum distance in the group attributes
     if 'max_dist_bw_keypoints' not in cfg_grp.attrs:
@@ -636,7 +687,7 @@ def create_dataset(_cfg: DictConfig) -> None:
             partition = 'train'
 
         try:
-            data, keypoints = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
+            data, keypoints, quality_mask = open_and_extract_data(f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
         except Exception as e:
             logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
             continue
@@ -656,6 +707,8 @@ def create_dataset(_cfg: DictConfig) -> None:
         # for genuinely 2D data (last dim < 3) this slice is a no-op, so it never truncates real coordinates
         data = data[begin: end, :, :3]
         observed_divider = data.shape[-1]
+        if quality_mask is not None:
+            quality_mask = quality_mask[begin: end]
 
         if _cfg.drop_keypoints is not None:
             indices = [keypoints.index(k) for k in _cfg.drop_keypoints if k in keypoints]
@@ -704,6 +757,21 @@ def create_dataset(_cfg: DictConfig) -> None:
         if _cfg.subsampling_freq < _cfg.original_freq:
             factor = int(_cfg.original_freq / _cfg.subsampling_freq)
             data = np.nanmean(data[:(len(data) // factor) * factor].reshape(-1, factor, data.shape[1], data.shape[2]), axis=1)
+            if quality_mask is not None:
+                # a subsampled frame is an average of `factor` source frames, so trust it only
+                # if every frame that went into it was trusted
+                quality_mask = quality_mask[:(len(quality_mask) // factor) * factor].reshape(-1, factor).all(axis=1)
+
+        # Computed once per file, in original time order, on the frames the source dataset
+        # vouches for -- see max_dist_over_frames. Passed down to every _append_to_h5_partition
+        # call for this file so the scale constant is not set by tracking artifacts. None for
+        # formats without a quality flag, which keeps their existing behaviour exactly.
+        max_dist_override = None
+        if quality_mask is not None and _cfg.get('use_quality_frames', True):
+            max_dist_override = max_dist_over_frames(data, quality_mask)
+            if max_dist_override is None:
+                logging.warning(f'[CREATE_DATASET] {f}: no usable trusted frame for '
+                                f'max_dist_bw_keypoints, falling back to all frames.')
 
         time_vect = np.arange(data.shape[0])
         nb_nans_per_timestep = np.sum(np.isnan(data[..., 0]), axis=1)
@@ -728,20 +796,20 @@ def create_dataset(_cfg: DictConfig) -> None:
                         slice_data, slice_time = new_data[start_idx:end_idx], new_time_vect[start_idx:end_idx]
                         
                         fl_data, fl_time = slice_data.transpose(1, 0, 2), slice_time / _cfg.subsampling_freq
-                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True)
+                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
 
                         chopped_data, len_, _ = chop_coordinates_in_timeseries(slice_time, slice_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                         if len(chopped_data) > 0:
                             # Reshape flat back to (N, K, T, C)
                             chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
-                            _append_to_h5_partition(h5_files[nan_name][seq_partition], config_name, keypoints, chopped_3d, len_)
+                            _append_to_h5_partition(h5_files[nan_name][seq_partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
                 else:
                     chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                     if len(chopped_data) > 0:
                         chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
-                        _append_to_h5_partition(h5_files[nan_name][partition], config_name, keypoints, chopped_3d, len_)
-                    
-                    _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True)
+                        _append_to_h5_partition(h5_files[nan_name][partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
+
+                    _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
             else:
                 # Legacy NPZ RAM-Accumulation implementation
                 if _cfg.sequential:
