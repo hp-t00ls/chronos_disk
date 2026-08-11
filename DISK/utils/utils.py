@@ -343,6 +343,40 @@ def get_group_max_divider(basedir, dataset_group, get_data_paths):
         dividers.append(ds_constants.DIVIDER)
     return max(dividers)
 
+def find_checkpoint_file(load_dir):
+    """
+    Return the model_epoch* checkpoint inside load_dir (the file training resumes from), or
+    None if the directory holds none. Kept in one place so every caller that inspects a
+    checkpoint looks at the same file the weights are actually loaded from.
+    """
+    if not os.path.isdir(load_dir):
+        return None
+    for item in sorted(os.listdir(load_dir)):
+        if item.startswith('model_epoch') and not item.endswith('txt'):
+            return os.path.join(load_dir, item)
+    return None
+
+def get_checkpoint_model_divider(model_path, device='cpu'):
+    """
+    Return the coordinate-channel width a chronos_disk checkpoint was trained with, read
+    straight from its weights: out_proj maps d_model -> that width.
+
+    The weights are authoritative where the training config is not. A model fine-tuned from a
+    3D group onto a 2D dataset keeps the wider width its weights were built with, while its
+    own config.yaml lists only the 2D dataset -- so rebuilding it from the config's group max
+    DIVIDER would give the wrong width. Returns None when the checkpoint has no out_proj (not
+    a chronos_disk model) or cannot be read.
+    """
+    try:
+        data = torch.load(model_path, map_location=torch.device(device))
+    except Exception as e:
+        logging.warning(f'Could not read the channel width from checkpoint {model_path}: {e}')
+        return None
+    state_dict = data.get('model_state_dict', data) if isinstance(data, dict) else None
+    if not isinstance(state_dict, dict) or 'out_proj.weight' not in state_dict:
+        return None
+    return int(state_dict['out_proj.weight'].shape[0])
+
 def load_proba_from_h5(h5_path: str, config_name: str = 'config_00'):
     """
     Reads 'proba_missing' and 'proba_missing_length' from HDF5 metadata 

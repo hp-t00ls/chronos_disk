@@ -23,7 +23,8 @@ import itertools
 import h5py
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
-    save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5
+    save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
+    get_checkpoint_model_divider
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -285,6 +286,32 @@ def my_app(_cfg: DictConfig) -> None:
     # primary dataset's own DIVIDER unchanged.
     group_max_divider = max(group_dividers) if 'chronos_disk' in net_type else dataset_constants.DIVIDER
 
+    # A checkpoint loaded to continue or fine-tune training pins that width too: its in_proj /
+    # out_proj were sized for the width it was trained at, so building the model at this
+    # group's width instead makes load_state_dict fail on a size mismatch (fine-tuning a
+    # 3D-trained model on a 2D dataset being the usual case). Build at the checkpoint's width
+    # and let the collate zero-pad this group's coordinates up to it -- the channel_mask
+    # emitted alongside keeps the padded channels out of the loss and the RMSE.
+    checkpoint_to_load = find_checkpoint_file(os.path.join(basedir, _cfg.training.load)) if _cfg.training.load else None
+    if 'chronos_disk' in net_type and checkpoint_to_load is not None:
+        checkpoint_divider = get_checkpoint_model_divider(checkpoint_to_load, device='cpu')
+        if checkpoint_divider is not None and checkpoint_divider != group_max_divider:
+            if checkpoint_divider < group_max_divider:
+                logging.error(
+                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                    f"channels, but this dataset group needs {group_max_divider}. The narrower "
+                    f"checkpoint has no weights for the extra channel(s), so it cannot be loaded here. "
+                    f"Train from scratch on this group, or point training.load at a model trained with "
+                    f"at least {group_max_divider} channels."
+                )
+                sys.exit(1)
+            logging.info(
+                f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                f"channels and this dataset group has {group_max_divider}; building the model with "
+                f"{checkpoint_divider} channels and zero-padding the data up to it."
+            )
+            group_max_divider = checkpoint_divider
+
     # Failsafe in case nothing loaded at all
     if len(train_datasets) == 0:
         raise ValueError("Failed to load any training datasets. Check if dataset_w-0-nans files exist in your folders.")
@@ -533,17 +560,18 @@ def my_app(_cfg: DictConfig) -> None:
     # ── Step 1: load model weights only, before optimizer exists ─────────────
     w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
 
-    if _cfg.training.load:
-        for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
-            if item.startswith('model_epoch') and not item.endswith('txt'):
-                logging.info(f'Loading model weights from {item}')
-                start_epoch, loaded_print_every = load_checkpoint(
-                    model, None,
-                    os.path.join(basedir, _cfg.training.load, item),
-                    device, scheduler=None, cfg=_cfg
-                )
-                start_epoch += 1
-                break
+    loaded_print_every = 1
+
+    # checkpoint_to_load was resolved above (the same file the channel width was read from)
+    if checkpoint_to_load is not None:
+        logging.info(f'Loading model weights from {os.path.basename(checkpoint_to_load)}')
+        start_epoch, loaded_print_every = load_checkpoint(
+            model, None, checkpoint_to_load,
+            device, scheduler=None, cfg=_cfg
+        )
+        start_epoch += 1
+    elif _cfg.training.load:
+        logging.warning(f'training.load is set but no model_epoch* checkpoint was found in {_cfg.training.load}')
             
 
     # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────

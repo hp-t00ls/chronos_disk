@@ -14,7 +14,7 @@ import pickle
 import h5py
 
 from DISK.utils.dataset_utils import load_datasets
-from DISK.utils.utils import read_constant_file, load_checkpoint, get_group_max_divider
+from DISK.utils.utils import read_constant_file, load_checkpoint, get_group_max_divider, get_checkpoint_model_divider
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward
 from DISK.test_fillmissing import plot_save
@@ -315,14 +315,17 @@ def evaluate(_cfg: DictConfig) -> None:
     # load model
     model_name = ''
     if 'chronos_disk' in cfg_model.network.type.lower():
-        # This checkpoint's real channel width is its OWN training group's max DIVIDER, which
-        # may differ from this dataset's own DIVIDER (e.g. a model trained on a mixed 2D+3D
-        # group, applied to impute just the 2D dataset).
-        if hasattr(cfg_model.dataset, 'group') and cfg_model.dataset.group:
-            model_dataset_group = list(cfg_model.dataset.group)
-        else:
-            model_dataset_group = [cfg_model.dataset.name]
-        model_divider = get_group_max_divider(basedir, model_dataset_group, get_data_paths)
+        # This checkpoint's real channel width may differ from this dataset's own DIVIDER (e.g.
+        # a model trained on a mixed 2D+3D group, applied to impute just the 2D dataset). Its
+        # own weights say what that width is; fall back to its training group's max DIVIDER
+        # only if they cannot be read.
+        model_divider = get_checkpoint_model_divider(str(model_path), device='cpu')
+        if model_divider is None:
+            if hasattr(cfg_model.dataset, 'group') and cfg_model.dataset.group:
+                model_dataset_group = list(cfg_model.dataset.group)
+            else:
+                model_dataset_group = [cfg_model.dataset.name]
+            model_divider = get_group_max_divider(basedir, model_dataset_group, get_data_paths)
     else:
         model_divider = None
     model = construct_NN_model(cfg_model, dataset_constants, _cfg.dataset.skeleton_file, device, model_divider=model_divider)
