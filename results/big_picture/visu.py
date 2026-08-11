@@ -700,6 +700,39 @@ def _(glob, os):
             in ("train", "validation", "test_1", "test_2")]
     return (MARS,)
 
+
+@app.cell
+def _(glob, os, scipy):
+    # SDANNCE: one recording session per .mat, holding an 'sdannce' struct whose m1/m2 fields
+    # are the two rats' 3D trajectories. The DVN_* folders mix these with DANNCE *project*
+    # files that look similar but are not trajectories (sparse Label3D hand-annotations, COM
+    # files, camera parameters, network predictions), so select on the .mat variable directory
+    # via whosmat -- it reads the header only, never the arrays.
+    def _is_sdannce_session(path):
+        try:
+            return any(name == 'sdannce' for name, _, _ in scipy.io.whosmat(path))
+        except Exception:
+            return False
+
+    s_DANNCE = [f for f in sorted(glob.glob(
+        "/home/hippolyte/projects/behavior_data/s_DANNCE/DVN_*/*.mat"))
+        if _is_sdannce_session(f)]
+    return (s_DANNCE,)
+
+
+@app.cell
+def _(glob):
+    # MABe22 mouse triplets: a handful of large npy files, each packing thousands of
+    # independent 1-minute clips x 3 mice. The four keypoint-bearing files hold DISJOINT
+    # sequence ids (verified: zero overlap between any pair), so listing them all is safe.
+    MABE22_mouse = sorted(glob.glob(
+        "/home/hippolyte/projects/behavior_data/MABe22_mouse/mouse_triplet_train.npy")
+        + glob.glob("/home/hippolyte/projects/behavior_data/MABe22_mouse/mouse_user_train.npy")
+        + glob.glob("/home/hippolyte/projects/behavior_data/MABe22_mouse/mouse_triplet_test.npy")
+        + glob.glob(
+            "/home/hippolyte/projects/behavior_data/MABe22_mouse/mouse_submission_keypoints.npy"))
+    return (MABE22_mouse,)
+
 @app.cell()
 def _():
     crim13 = [
@@ -922,6 +955,45 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
                 white_data = seq_df[white_cols].values.reshape((len(seq_df), len(keypoints_white), 2))
                 data_dict[f"{seq_name}_white_mouse"] = white_data
                 kp_dict[f"{seq_name}_white_mouse"] = base_kps_white
+
+        elif file_type == 'sdannce_mat':
+            ## SDANNCE 3D rat social behaviour, 23 joints, 2 rats per session ('m1' / 'm2').
+            ## ~230 of the sessions are solo recordings (issoc=0) where m2 is an empty array;
+            ## those are skipped rather than reported as a zero-length animal.
+            sdannce_keypoints = ['Snout', 'EarL', 'EarR', 'SpineF', 'SpineM', 'SpineL',
+                                 'TailBase', 'ShoulderL', 'ElbowL', 'WristL', 'HandL',
+                                 'ShoulderR', 'ElbowR', 'WristR', 'HandR', 'HipL', 'KneeL',
+                                 'AnkleL', 'FootL', 'HipR', 'KneeR', 'AnkleR', 'FootR']
+            session = scipy.io.loadmat(f)['sdannce'][0, 0]
+            for animal_field in ('m1', 'm2'):
+                raw_animal = np.array(session[animal_field], dtype=float)
+                if raw_animal.size == 0:
+                    continue
+                # stored (T, 3, 23): coordinates before joints, so transpose the last two axes
+                data_dict[animal_field] = raw_animal.transpose(0, 2, 1)
+                kp_dict[animal_field] = sdannce_keypoints.copy()
+
+        elif file_type == 'mabe_npy':
+            ## MABe22 mouse triplets: one npy = thousands of 1-minute clips x 3 mice.
+            ## Every clip is structurally identical (1800 frames, 12 keypoints, 2D, no NaN), so
+            ## this samples the first MABE_MAX_CLIPS of each file rather than materialising all
+            ## of them -- the full test file alone would be ~4 GB of arrays held at once, for
+            ## thousands of rows that would all say exactly the same thing. Raise the cap if you
+            ## want a per-clip census rather than a survey.
+            MABE_MAX_CLIPS = 200
+            mabe_keypoints = ['nose', 'left_ear', 'right_ear', 'neck', 'left_forepaw',
+                              'right_forepaw', 'center_back', 'left_hindpaw', 'right_hindpaw',
+                              'tail_base', 'tail_middle', 'tail_tip']
+            sequences = np.load(f, allow_pickle=True).item()['sequences']
+            for seq_name in list(sequences.keys())[:MABE_MAX_CLIPS]:
+                raw_clip = np.asarray(sequences[seq_name]['keypoints'])
+                # NOTE (T, mouse, keypoint, xy) -- the last two axes are ALREADY in the order
+                # asserted below, unlike CalMS21/MARS/SDANNCE. Do not transpose.
+                for mouse_idx in range(raw_clip.shape[1]):
+                    mouse_clip = raw_clip[:, mouse_idx, :, :].astype(float)
+                    if not np.all(np.isnan(mouse_clip)):
+                        data_dict[f"{seq_name}_mouse{mouse_idx}"] = mouse_clip
+                        kp_dict[f"{seq_name}_mouse{mouse_idx}"] = mabe_keypoints.copy()
 
         elif file_type == 'mars_json':
             ## MARS top view, 2 mice (resident + intruder), 7 keypoints each.
@@ -1152,7 +1224,8 @@ def _(
     CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
     MoS1aD_TRM1, MoS1aD_TRM10, MoS1aD_TRM15, MoS1aD_TRM20,
     MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
-    PAIRS, MARS, rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
+    PAIRS, MARS, s_DANNCE, MABE22_mouse,
+    rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
     export_cohort_metadata_to_tsv, aggregate_cohort_configs,
     ):
     # Map all the cohorts to the correct 'file_type' string parameter
@@ -1191,15 +1264,22 @@ def _(
         # MARS -- 30 Hz read straight from the .seq video header (frame_rate = 30.0), whose
         # allocated_frames also matches the pose json length exactly.
         'MARS': (MARS, 'mars_json', 30),
-        # CRIM13
-        'CRIM13': (crim13, 'crim13_csv'),
-        # CalMS21
-        'CalMS21_task1': (CalMS21_task1, 'calms21_json'),
-        'CalMS21_task2': (CalMS21_task2, 'calms21_json'),
-        'CalMS21_task3': (CalMS21_task3, 'calms21_json'),
-
-
-
+        # SDANNCE -- 50 Hz, verified from frametimes.npy, whose second row holds real
+        # timestamps: median dt = 0.020015 s (49.96 Hz), giving 90000 frames = 1801 s = 30 min.
+        # This is the one cohort here that is NOT 30 Hz; do not copy a neighbour's value.
+        's_DANNCE': (s_DANNCE, 'sdannce_mat', 50),
+        # MABe22 mouse triplets -- 30 Hz, per the dataset documentation ("1 minute each at
+        # 30 Hz") and consistent with every clip being exactly 1800 frames.
+        'MABE22_mouse': (MABE22_mouse, 'mabe_npy', 30),
+        # CRIM13 -- verified: the distributed mp4s report 30.000 fps, and 9000 frames is exactly
+        # 300 s, matching the dataset's 5 min clips.
+        'CRIM13': (crim13, 'crim13_csv', 30),
+        # CalMS21 -- 30 Hz, the documented rate for the CalMS21 release; the tracking comes from
+        # the same top-view MARS recordings verified above. Matches original_freq: 30 in the
+        # existing CalMS21 dataset configs.
+        'CalMS21_task1': (CalMS21_task1, 'calms21_json', 30),
+        'CalMS21_task2': (CalMS21_task2, 'calms21_json', 30),
+        'CalMS21_task3': (CalMS21_task3, 'calms21_json', 30),
     }
 
     # 1. Generate the raw TSV files

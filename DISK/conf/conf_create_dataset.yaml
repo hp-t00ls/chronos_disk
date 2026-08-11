@@ -55,7 +55,9 @@ mars_score_threshold: 0.0
 # CalMS21 sequence's two mice together, and both rats of a PAIRS recording together), so a
 # given mouse-session lands in exactly one split.
 sequential: false
-# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv
+# type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv
+# NOTE the acquisition rate differs per cohort -- set original_freq to match:
+#   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
 file_type: pairs_csv
 #mat_dannce
 #mat_dannce

@@ -41,6 +41,21 @@ CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right
 # for anything that treats a side as anatomical -- left/right-aware augmentation or mirroring,
 # or comparing a side to a 3D cohort like SDANNCE -- and not for imputation itself.
 MARS_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
+# SDANNCE rat23 skeleton, in the file's own joint order -- read out of the Label3D
+# 'skeleton.joint_names' field shipped with the dataset rather than hardcoded from a paper.
+SDANNCE_KEYPOINTS = ['Snout', 'EarL', 'EarR', 'SpineF', 'SpineM', 'SpineL', 'TailBase',
+                     'ShoulderL', 'ElbowL', 'WristL', 'HandL', 'ShoulderR', 'ElbowR', 'WristR',
+                     'HandR', 'HipL', 'KneeL', 'AnkleL', 'FootL', 'HipR', 'KneeR', 'AnkleR',
+                     'FootR']
+# MABe22 mouse-triplet keypoints, defined independently of CALMS21_KEYPOINTS/MARS_KEYPOINTS for
+# the same reason (see the note above) even though the names coincide. The npy ships no names,
+# so this order was checked against the geometry instead of taken on trust: ears (1,2), forepaws
+# (4,5) and hindpaws (7,8) each come out on opposite sides of the nose->neck axis, and median
+# distance from the neck grows monotonically along the tail chain (tail_base 44.9 px ->
+# tail_middle 68.5 -> tail_tip 81.3). Same left/right convention as the NOTE above.
+MABE22_MOUSE_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_forepaw',
+                          'right_forepaw', 'center_back', 'left_hindpaw', 'right_hindpaw',
+                          'tail_base', 'tail_middle', 'tail_tip']
 # One CalMS21 json file holds several top-level GROUPS -- a single annotator for task1, five
 # annotation styles for task2, seven behaviour groups for task3 -- each holding many sequences
 # x 2 mice. Every (group, sequence, mouse) is expanded into its own virtual "file path" (see
@@ -159,6 +174,84 @@ def expand_pairs_input_files(input_files):
         expanded.extend(f'{f}#{animal}' for animal in animals)
     return expanded
 
+# One SDANNCE session .mat is ~50-100 MB (90000 frames x 23 joints x 3 for each animal) and the
+# full release is ~1400 of them, so never hold more than the one being read; m1 and m2 are read
+# back to back, so a single slot still halves the I/O.
+_sdannce_mat_cache = {}
+
+def _load_sdannce_session(mat_path):
+    """Return the 'sdannce' struct of one SDANNCE session mat."""
+    if mat_path not in _sdannce_mat_cache:
+        _sdannce_mat_cache.clear()
+        _sdannce_mat_cache[mat_path] = scipy.io.loadmat(mat_path)['sdannce'][0, 0]
+    return _sdannce_mat_cache[mat_path]
+
+def expand_sdannce_input_files(input_files):
+    """
+    SDANNCE stores one recording session per .mat, holding a struct whose 'm1' and 'm2' fields
+    are the two rats' 3D trajectories (T, 3, 23). Expand each session into one virtual path per
+    animal -- "{mat_path}#m1" / "{mat_path}#m2".
+
+    Accepts directories (the DVN_* folders) as well as file paths. Session mats sit alongside
+    DANNCE project files that look similar but are not trajectories -- sparse Label3D
+    hand-annotations (a few dozen labelled frames), COM files, per-camera parameters, network
+    predictions -- so membership is decided by scipy.io.whosmat, which reads only the .mat
+    variable directory and never the arrays: a file counts only if it actually contains an
+    'sdannce' variable.
+
+    'm2' is emitted unconditionally even though ~230 sessions are solo recordings (issoc=0)
+    where it is empty: checking would mean loading ~100 GB of mats twice. Those come back as
+    zero-length arrays and are dropped by the main loop's empty/all-NaN skip.
+    """
+    expanded = []
+    for f in input_files:
+        candidates = sorted(glob.glob(os.path.join(f, '**', '*.mat'), recursive=True)) \
+            if os.path.isdir(f) else [f]
+        n_before = len(expanded)
+        for mat_path in candidates:
+            try:
+                variables = [name for name, _, _ in scipy.io.whosmat(mat_path)]
+            except Exception as e:
+                logging.debug(f'[CREATE_DATASET] Skipping unreadable mat {mat_path}: {e}')
+                continue
+            if 'sdannce' not in variables:
+                continue
+            expanded.extend(f'{mat_path}#{field}' for field in ('m1', 'm2'))
+        if os.path.isdir(f) and len(expanded) == n_before:
+            logging.error(f'[ERROR][CREATE_DATASET] No sdannce session mat found under {f}, skipping.')
+    return expanded
+
+# MABe22 packs thousands of 1-minute clips into a handful of large .npy files (the train file
+# alone is ~850 MB), so cache the parse; expansion and the main loop each walk it in order.
+_mabe_npy_cache = {}
+
+def _load_mabe_sequences(npy_path):
+    """Return the {sequence_id: {'keypoints': ...}} mapping of one MABe22 npy."""
+    if npy_path not in _mabe_npy_cache:
+        _mabe_npy_cache.clear()
+        _mabe_npy_cache[npy_path] = np.load(npy_path, allow_pickle=True).item()['sequences']
+    return _mabe_npy_cache[npy_path]
+
+def expand_mabe_input_files(input_files):
+    """
+    One MABe22 mouse .npy holds thousands of independent 1-minute clips, each with THREE mice,
+    rather than one continuous recording. Expand into one virtual path per animal --
+    "{npy_path}#{sequence_id}#{mouse_idx}".
+
+    The distributed files (mouse_triplet_train, mouse_user_train, mouse_triplet_test,
+    mouse_submission_keypoints) hold disjoint sequence ids -- verified, zero overlap between any
+    pair -- so listing several of them cannot duplicate a clip into more than one partition.
+    Clips are already 1800 frames each and are NOT continuous with one another, which is exactly
+    why every clip becomes its own input file here.
+    """
+    expanded = []
+    for f in input_files:
+        sequences = _load_mabe_sequences(f)
+        for seq_name, seq_data in sequences.items():
+            n_animals = np.asarray(seq_data['keypoints']).shape[1]
+            expanded.extend(f'{f}#{seq_name}#{mouse_idx}' for mouse_idx in range(n_animals))
+    return expanded
+
 def _provenance_label(f, file_type):
     """
     Short but unambiguous source name, stored as the h5 'file_N' attr. For calms21_json, f is a
@@ -181,6 +274,11 @@ def _provenance_label(f, file_type):
         # the json basename already carries mouse id + date + time, so it is unique on its own
         json_path, mouse_idx = f.rsplit('#', 1)
         return f'{os.path.basename(json_path)}#{mouse_idx}'
+    if file_type in ('sdannce_mat', 'mabe_npy') and '#' in f:
+        # sdannce_mat: "{session}.mat#m1"; mabe_npy: "{file}.npy#{sequence_id}#{mouse_idx}".
+        # Both basenames are unique across the release, so only the directory is dropped.
+        source_path, rest = f.split('#', 1)
+        return f'{os.path.basename(source_path)}#{rest}'
     return os.path.basename(f)
 
 def compute_partition_groups(input_files, file_type):
@@ -204,7 +302,8 @@ def compute_partition_groups(input_files, file_type):
     group_key_to_index = {}
     groups = []
     for f in input_files:
-        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv', 'mars_json') else f
+        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv', 'mars_json',
+                                                   'sdannce_mat', 'mabe_npy') else f
         if key not in group_key_to_index:
             group_key_to_index[key] = len(group_key_to_index)
         groups.append(group_key_to_index[key])
@@ -295,6 +394,10 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
          by expand_mars_input_files, not a raw .json path
        - rodent3d_csv: Rodent3D (3D, single animal per file); f is a raw .csv path, semicolon
          delimited, one column per keypoint holding a stringified "[x, y, z]" per frame
+       - sdannce_mat: SDANNCE (3D, 23 joints per rat); f must be a virtual path produced by
+         expand_sdannce_input_files, not a raw .mat path
+       - mabe_npy: MABe22 mouse triplets (2D, 12 keypoints per mouse); f must be a virtual path
+         produced by expand_mabe_input_files, not a raw .npy path
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -491,10 +594,39 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
                 parsed_coords = raw_col[valid_mask].str.strip('[]').str.split(',', expand=True).astype(float).values
                 data[valid_mask, i, :parsed_coords.shape[1]] = parsed_coords
 
+    elif file_type == 'sdannce_mat':
+        ## for SDANNCE (3D rat social behaviour, 23 joints); f is a virtual path produced by
+        ## expand_sdannce_input_files: "{mat_path}#m1" or "#m2"
+        mat_path, field = f.rsplit('#', 1)
+        session = _load_sdannce_session(mat_path)
+        raw = np.array(session[field], dtype=float)
+        keypoints = SDANNCE_KEYPOINTS.copy()
+        if raw.size == 0:
+            # solo session (issoc=0): m2 exists but is empty. Return a well-shaped empty array
+            # so the main loop's skip drops it quietly instead of this raising per session.
+            data = np.empty((0, len(keypoints), 3))
+        else:
+            # stored (T, 3, 23) -- coordinates before joints, like CalMS21/MARS -- so transpose
+            # the last two axes to reach the (timesteps, n_keypoints, dims) convention.
+            data = raw.transpose(0, 2, 1)
+
+    elif file_type == 'mabe_npy':
+        ## for MABe22 mouse triplets (2D top view, 12 keypoints x 3 mice); f is a virtual path
+        ## produced by expand_mabe_input_files: "{npy_path}#{sequence_id}#{mouse_idx}"
+        npy_path, seq_name, mouse_idx = f.rsplit('#', 2)
+        sequences = _load_mabe_sequences(npy_path)
+        raw_kpts = np.asarray(sequences[seq_name]['keypoints'])
+        # NOTE raw_kpts is (T, mouse, keypoint, xy) -- the last two axes are ALREADY in the
+        # order this function returns, unlike CalMS21/MARS/SDANNCE which put coordinates first.
+        # Do not add a transpose here; it would silently swap keypoints and dimensions.
+        # Stored as int32 pixel coordinates, so cast for the NaN-based machinery downstream.
+        data = raw_kpts[:, int(mouse_idx), :, :].astype(float)
+        keypoints = MABE22_MOUSE_KEYPOINTS.copy()
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
                          f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, '
-                         f'pairs_csv, mars_json, rodent3d_csv')
+                         f'pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints, quality_mask
@@ -763,6 +895,16 @@ def create_dataset(_cfg: DictConfig) -> None:
         # per-mouse path before the main per-file loop.
         _cfg.input_files = expand_mars_input_files(_cfg.input_files)
 
+    if _cfg.file_type == 'sdannce_mat':
+        # One SDANNCE session mat holds both rats as separate struct fields -- expand each
+        # session (or each configured DVN_* directory) into one virtual per-animal path.
+        _cfg.input_files = expand_sdannce_input_files(_cfg.input_files)
+
+    if _cfg.file_type == 'mabe_npy':
+        # One MABe22 npy holds thousands of independent 1-minute clips x 3 mice -- expand into
+        # one virtual path per (clip, mouse), since the clips are not continuous with each other.
+        _cfg.input_files = expand_mabe_input_files(_cfg.input_files)
+
     # Initialize storage structures depending on format
     config_registry = {}
     if dataset_format == 'h5':
@@ -811,13 +953,15 @@ def create_dataset(_cfg: DictConfig) -> None:
             logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
             continue
 
-        if np.all(np.isnan(data)):
-            # An entirely unlabelled track carries no signal but would still be written out by
-            # the 'all'-nans modality below (which allows an unlimited number of NaNs per
+        if data.shape[0] == 0 or np.all(np.isnan(data)):
+            # An empty or entirely unlabelled track carries no signal but would still be written
+            # out by the 'all'-nans modality below (which allows an unlimited number of NaNs per
             # timestep), producing full-length arrays that are pure NaN. Drop it here, where the
-            # data is already in hand. This is how pairs_csv's 14 markerless animals get
-            # excluded -- see expand_pairs_input_files, which cannot afford the check itself.
-            logging.info(f"[SKIP] {f}: track is entirely NaN (no labelled keypoint), skipping.")
+            # data is already in hand. This is how pairs_csv's 14 markerless animals and
+            # sdannce_mat's ~230 solo sessions (empty 'm2') get excluded -- see the expansion
+            # helpers, which cannot afford the check themselves.
+            reason = 'empty' if data.shape[0] == 0 else 'entirely NaN (no labelled keypoint)'
+            logging.info(f"[SKIP] {f}: track is {reason}, skipping.")
             continue
 
         begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0
