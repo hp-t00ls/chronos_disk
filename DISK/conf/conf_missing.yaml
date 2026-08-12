@@ -60,11 +60,11 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: CalMS21_task1
+  alias: Bogna_to_CalMS21_task_1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
-    - CalMS21_task1_stride30_length60_30Hz_to_30Hz
+    - CalMS21_task_1_stride30_length60_30Hz_to_30Hz
     #- big_bogna_60_stride30_300Hz_to_60Hz
     #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
     #- CLB_drop_ankles_60_stride30_300Hz_to_60Hz
@@ -93,7 +93,7 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+  load: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
   # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs

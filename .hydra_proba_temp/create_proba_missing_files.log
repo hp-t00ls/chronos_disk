@@ -16909,3 +16909,221 @@
 [2026-08-10 18:10:40,002][root][INFO] - ================================================================================
 [2026-08-10 18:10:40,002][root][INFO] - Test dataset analysis completed
 [2026-08-10 18:10:40,002][root][INFO] - ================================================================================
+[2026-08-10 18:39:20,085][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-08-10 18:39:20,085][root][INFO] - {'dataset_name': 'CalMS21', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-08-10 18:39:20,086][root][INFO] - ================================================================================
+[2026-08-10 18:39:20,086][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-08-10 18:39:20,086][root][INFO] - ================================================================================
+[2026-08-10 18:39:20,091][root][INFO] - Datasets loaded successfully
+[2026-08-10 18:39:20,092][root][INFO] -   - Train dataset size: 168016
+[2026-08-10 18:39:20,092][root][INFO] -   - Val dataset size: 24818
+[2026-08-10 18:39:20,092][root][INFO] -   - Test dataset size: 22536
+[2026-08-10 18:39:20,092][root][INFO] -   - Initial iteration: True
+[2026-08-10 18:39:20,092][root][INFO] -   - Transform applied: False
+[2026-08-10 18:39:20,092][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-10 18:40:04,946][root][INFO] - Done with the loop(s)
+[2026-08-10 18:40:04,947][root][INFO] - [ITERATION 1] Collected 0 original missing entries
+[2026-08-10 18:40:04,948][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: nan
+[2026-08-10 18:40:04,948][root][INFO] - No Missing keypoints in the original files. Create uniform missing proba.
+[2026-08-10 18:40:04,956][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21/dataset_w-0-nans.h5
+[2026-08-10 18:40:04,963][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21/dataset_w-1-nans.h5
+[2026-08-10 18:40:04,969][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21/dataset_w-all-nans.h5
+[2026-08-10 18:40:05,330][root][INFO] - Done with initial = True
+[2026-08-10 18:40:05,330][root][INFO] - ================================================================================
+[2026-08-10 18:40:05,330][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-08-10 18:40:05,330][root][INFO] - ================================================================================
+[2026-08-10 18:40:05,332][root][INFO] - Loaded proba from h5 metadata (config: config_00)
+[2026-08-10 18:40:05,332][root][INFO] - Proba files are loaded,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-08-10 18:40:05,337][root][INFO] - Datasets loaded successfully
+[2026-08-10 18:40:05,337][root][INFO] -   - Train dataset size: 168016
+[2026-08-10 18:40:05,337][root][INFO] -   - Val dataset size: 24818
+[2026-08-10 18:40:05,337][root][INFO] -   - Test dataset size: 22536
+[2026-08-10 18:40:05,337][root][INFO] -   - Initial iteration: False
+[2026-08-10 18:40:05,337][root][INFO] -   - Transform applied: True
+[2026-08-10 18:40:05,337][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-10 18:59:30,360][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-08-10 18:59:30,360][root][INFO] - {'dataset_name': 'CalMS21_task_1_stride30_length60_30Hz_to_30Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-08-10 18:59:30,361][root][INFO] - ================================================================================
+[2026-08-10 18:59:30,361][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-08-10 18:59:30,361][root][INFO] - ================================================================================
+[2026-08-10 18:59:30,364][root][INFO] - Datasets loaded successfully
+[2026-08-10 18:59:30,364][root][INFO] -   - Train dataset size: 40774
+[2026-08-10 18:59:30,364][root][INFO] -   - Val dataset size: 5088
+[2026-08-10 18:59:30,364][root][INFO] -   - Test dataset size: 5192
+[2026-08-10 18:59:30,364][root][INFO] -   - Initial iteration: True
+[2026-08-10 18:59:30,364][root][INFO] -   - Transform applied: False
+[2026-08-10 18:59:30,365][root][INFO] - Starting to process train data with 40774 samples...
+[2026-08-10 18:59:41,338][root][INFO] - Done with the loop(s)
+[2026-08-10 18:59:41,339][root][INFO] - [ITERATION 1] Collected 0 original missing entries
+[2026-08-10 18:59:41,339][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: nan
+[2026-08-10 18:59:41,339][root][INFO] - No Missing keypoints in the original files. Create uniform missing proba.
+[2026-08-10 18:59:41,349][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_task_1_stride30_length60_30Hz_to_30Hz/dataset_w-0-nans.h5
+[2026-08-10 18:59:41,355][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_task_1_stride30_length60_30Hz_to_30Hz/dataset_w-1-nans.h5
+[2026-08-10 18:59:41,362][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_task_1_stride30_length60_30Hz_to_30Hz/dataset_w-all-nans.h5
+[2026-08-10 18:59:41,808][root][INFO] - Done with initial = True
+[2026-08-10 18:59:41,808][root][INFO] - ================================================================================
+[2026-08-10 18:59:41,808][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-08-10 18:59:41,808][root][INFO] - ================================================================================
+[2026-08-10 18:59:41,810][root][INFO] - Loaded proba from h5 metadata (config: config_00)
+[2026-08-10 18:59:41,810][root][INFO] - Proba files are loaded,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-08-10 18:59:41,814][root][INFO] - Datasets loaded successfully
+[2026-08-10 18:59:41,814][root][INFO] -   - Train dataset size: 40774
+[2026-08-10 18:59:41,814][root][INFO] -   - Val dataset size: 5088
+[2026-08-10 18:59:41,814][root][INFO] -   - Test dataset size: 5192
+[2026-08-10 18:59:41,814][root][INFO] -   - Initial iteration: False
+[2026-08-10 18:59:41,814][root][INFO] -   - Transform applied: True
+[2026-08-10 18:59:41,814][root][INFO] - Starting to process train data with 40774 samples...
+[2026-08-10 19:00:53,884][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-08-10 19:00:53,884][root][INFO] - {'dataset_name': 'CalMS21_stride30_length60_30Hz_to_30Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-08-10 19:00:53,885][root][INFO] - ================================================================================
+[2026-08-10 19:00:53,885][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-08-10 19:00:53,885][root][INFO] - ================================================================================
+[2026-08-10 19:00:53,892][root][INFO] - Datasets loaded successfully
+[2026-08-10 19:00:53,892][root][INFO] -   - Train dataset size: 168016
+[2026-08-10 19:00:53,892][root][INFO] -   - Val dataset size: 24818
+[2026-08-10 19:00:53,892][root][INFO] -   - Test dataset size: 22536
+[2026-08-10 19:00:53,892][root][INFO] -   - Initial iteration: True
+[2026-08-10 19:00:53,892][root][INFO] -   - Transform applied: False
+[2026-08-10 19:00:53,892][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-10 19:01:40,041][root][INFO] - Done with the loop(s)
+[2026-08-10 19:01:40,041][root][INFO] - [ITERATION 1] Collected 0 original missing entries
+[2026-08-10 19:01:40,042][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: nan
+[2026-08-10 19:01:40,042][root][INFO] - No Missing keypoints in the original files. Create uniform missing proba.
+[2026-08-10 19:01:40,052][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-0-nans.h5
+[2026-08-10 19:01:40,059][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-1-nans.h5
+[2026-08-10 19:01:40,065][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-all-nans.h5
+[2026-08-10 19:01:40,518][root][INFO] - Done with initial = True
+[2026-08-10 19:01:40,518][root][INFO] - ================================================================================
+[2026-08-10 19:01:40,518][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-08-10 19:01:40,518][root][INFO] - ================================================================================
+[2026-08-10 19:01:40,520][root][INFO] - Loaded proba from h5 metadata (config: config_00)
+[2026-08-10 19:01:40,520][root][INFO] - Proba files are loaded,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-08-10 19:01:40,525][root][INFO] - Datasets loaded successfully
+[2026-08-10 19:01:40,525][root][INFO] -   - Train dataset size: 168016
+[2026-08-10 19:01:40,525][root][INFO] -   - Val dataset size: 24818
+[2026-08-10 19:01:40,525][root][INFO] -   - Test dataset size: 22536
+[2026-08-10 19:01:40,525][root][INFO] -   - Initial iteration: False
+[2026-08-10 19:01:40,525][root][INFO] -   - Transform applied: True
+[2026-08-10 19:01:40,525][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-10 19:03:41,126][root][INFO] - Done with the loop(s)
+[2026-08-10 19:03:41,140][root][INFO] - [ITERATION 2] Collected 108739 artificially added missing entries
+[2026-08-10 19:03:41,147][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 4
+[2026-08-10 19:03:42,666][root][INFO] - Done with initial = False
+[2026-08-10 19:03:42,666][root][INFO] - ================================================================================
+[2026-08-10 19:03:42,666][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-08-10 19:03:42,666][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-08-10 19:03:42,666][root][INFO] - ================================================================================
+[2026-08-10 19:03:42,668][root][INFO] - Loaded test proba from h5 metadata (config: config_00)
+[2026-08-10 19:03:42,671][root][INFO] - Starting to process test data with 5192 samples...
+[2026-08-10 19:03:54,986][root][INFO] - Done with test dataset processing
+[2026-08-10 19:03:54,986][root][INFO] - [TEST] Collected 0 original missing entries
+[2026-08-10 19:03:54,986][root][INFO] - [TEST] Collected 13805 artificially added missing entries
+[2026-08-10 19:03:56,285][root][INFO] - ================================================================================
+[2026-08-10 19:03:56,285][root][INFO] - Test dataset analysis completed
+[2026-08-10 19:03:56,285][root][INFO] - ================================================================================
+[2026-08-10 19:44:10,570][root][INFO] - Done with the loop(s)
+[2026-08-10 19:44:10,635][root][INFO] - [ITERATION 2] Collected 448536 artificially added missing entries
+[2026-08-10 19:44:10,667][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 5
+[2026-08-10 19:44:12,537][root][INFO] - Done with initial = False
+[2026-08-10 19:44:12,537][root][INFO] - ================================================================================
+[2026-08-10 19:44:12,537][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-08-10 19:44:12,537][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-08-10 19:44:12,537][root][INFO] - ================================================================================
+[2026-08-10 19:44:12,538][root][INFO] - Loaded test proba from h5 metadata (config: config_00)
+[2026-08-10 19:44:12,544][root][INFO] - Starting to process test data with 22536 samples...
+[2026-08-10 19:45:30,113][root][INFO] - Done with test dataset processing
+[2026-08-10 19:45:30,114][root][INFO] - [TEST] Collected 0 original missing entries
+[2026-08-10 19:45:30,114][root][INFO] - [TEST] Collected 60317 artificially added missing entries
+[2026-08-10 19:45:31,417][root][INFO] - ================================================================================
+[2026-08-10 19:45:31,417][root][INFO] - Test dataset analysis completed
+[2026-08-10 19:45:31,417][root][INFO] - ================================================================================
+[2026-08-11 00:15:19,214][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-08-11 00:15:19,214][root][INFO] - {'dataset_name': 'CalMS21_stride30_length60_30Hz_to_30Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-08-11 00:15:19,215][root][INFO] - ================================================================================
+[2026-08-11 00:15:19,215][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-08-11 00:15:19,215][root][INFO] - ================================================================================
+[2026-08-11 00:15:19,221][root][INFO] - Datasets loaded successfully
+[2026-08-11 00:15:19,221][root][INFO] -   - Train dataset size: 168016
+[2026-08-11 00:15:19,221][root][INFO] -   - Val dataset size: 24818
+[2026-08-11 00:15:19,221][root][INFO] -   - Test dataset size: 22536
+[2026-08-11 00:15:19,221][root][INFO] -   - Initial iteration: True
+[2026-08-11 00:15:19,221][root][INFO] -   - Transform applied: False
+[2026-08-11 00:15:19,221][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-11 00:16:03,429][root][INFO] - Done with the loop(s)
+[2026-08-11 00:16:03,430][root][INFO] - [ITERATION 1] Collected 0 original missing entries
+[2026-08-11 00:16:03,430][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: nan
+[2026-08-11 00:16:03,430][root][INFO] - No Missing keypoints in the original files. Create uniform missing proba.
+[2026-08-11 00:16:03,439][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-0-nans.h5
+[2026-08-11 00:16:03,446][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-1-nans.h5
+[2026-08-11 00:16:03,452][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-all-nans.h5
+[2026-08-11 00:16:03,865][root][INFO] - Done with initial = True
+[2026-08-11 00:16:03,865][root][INFO] - ================================================================================
+[2026-08-11 00:16:03,865][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-08-11 00:16:03,865][root][INFO] - ================================================================================
+[2026-08-11 00:16:03,867][root][INFO] - Loaded proba from h5 metadata (config: config_00)
+[2026-08-11 00:16:03,867][root][INFO] - Proba files are loaded,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-08-11 00:16:03,872][root][INFO] - Datasets loaded successfully
+[2026-08-11 00:16:03,872][root][INFO] -   - Train dataset size: 168016
+[2026-08-11 00:16:03,872][root][INFO] -   - Val dataset size: 24818
+[2026-08-11 00:16:03,872][root][INFO] -   - Test dataset size: 22536
+[2026-08-11 00:16:03,872][root][INFO] -   - Initial iteration: False
+[2026-08-11 00:16:03,872][root][INFO] -   - Transform applied: True
+[2026-08-11 00:16:03,872][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-11 00:27:03,067][root][INFO] - [BASEDIR] /home/hippolyte/projects/my_DISK
+[2026-08-11 00:27:03,067][root][INFO] - {'dataset_name': 'CalMS21_stride30_length60_30Hz_to_30Hz', 'skeleton_file': None, 'indep_keypoints': True, 'merge_keypoints': False, 'add_missing': {'n_distinct_missing': None}}
+[2026-08-11 00:27:03,068][root][INFO] - ================================================================================
+[2026-08-11 00:27:03,068][root][INFO] - ITERATION 1 (initial=True): Collecting ORIGINAL missing data only
+[2026-08-11 00:27:03,068][root][INFO] - ================================================================================
+[2026-08-11 00:27:03,074][root][INFO] - Datasets loaded successfully
+[2026-08-11 00:27:03,074][root][INFO] -   - Train dataset size: 168016
+[2026-08-11 00:27:03,074][root][INFO] -   - Val dataset size: 24818
+[2026-08-11 00:27:03,074][root][INFO] -   - Test dataset size: 22536
+[2026-08-11 00:27:03,074][root][INFO] -   - Initial iteration: True
+[2026-08-11 00:27:03,074][root][INFO] -   - Transform applied: False
+[2026-08-11 00:27:03,074][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-11 00:27:49,849][root][INFO] - Done with the loop(s)
+[2026-08-11 00:27:49,851][root][INFO] - [ITERATION 1] Collected 0 original missing entries
+[2026-08-11 00:27:49,851][root][INFO] - [ITERATION 1] Max missing keypoints in single sequence: nan
+[2026-08-11 00:27:49,851][root][INFO] - No Missing keypoints in the original files. Create uniform missing proba.
+[2026-08-11 00:27:49,860][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-0-nans.h5
+[2026-08-11 00:27:49,867][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-1-nans.h5
+[2026-08-11 00:27:49,874][root][INFO] - Stored proba metadata for config_00 in /home/hippolyte/projects/my_DISK/datasets/CalMS21_stride30_length60_30Hz_to_30Hz/dataset_w-all-nans.h5
+[2026-08-11 00:27:50,275][root][INFO] - Done with initial = True
+[2026-08-11 00:27:50,275][root][INFO] - ================================================================================
+[2026-08-11 00:27:50,275][root][INFO] - ITERATION 2 (initial=False): Applying AddMissing transform with learned probabilities
+[2026-08-11 00:27:50,275][root][INFO] - ================================================================================
+[2026-08-11 00:27:50,277][root][INFO] - Loaded proba from h5 metadata (config: config_00)
+[2026-08-11 00:27:50,277][root][INFO] - Proba files are loaded,
+- proba_missing_length{suffix}.csv - probability distribution of missing segment lengths per keypoint
+- proba_missing{suffix}.csv - initial probability of each keypoint being missing
+[2026-08-11 00:27:50,283][root][INFO] - Datasets loaded successfully
+[2026-08-11 00:27:50,283][root][INFO] -   - Train dataset size: 168016
+[2026-08-11 00:27:50,283][root][INFO] -   - Val dataset size: 24818
+[2026-08-11 00:27:50,283][root][INFO] -   - Test dataset size: 22536
+[2026-08-11 00:27:50,283][root][INFO] -   - Initial iteration: False
+[2026-08-11 00:27:50,283][root][INFO] -   - Transform applied: True
+[2026-08-11 00:27:50,283][root][INFO] - Starting to process train data with 168016 samples...
+[2026-08-11 00:32:35,943][root][INFO] - Done with the loop(s)
+[2026-08-11 00:32:36,062][root][INFO] - [ITERATION 2] Collected 448309 artificially added missing entries
+[2026-08-11 00:32:36,099][root][INFO] - [ITERATION 2] Max missing keypoints in single sequence: 4
+[2026-08-11 00:32:38,181][root][INFO] - Done with initial = False
+[2026-08-11 00:32:38,181][root][INFO] - ================================================================================
+[2026-08-11 00:32:38,181][root][INFO] - BONUS: Processing TEST dataset with AddMissing transform
+[2026-08-11 00:32:38,181][root][INFO] -   Preview of what test missing distribution will look like when testing
+[2026-08-11 00:32:38,181][root][INFO] - ================================================================================
+[2026-08-11 00:32:38,183][root][INFO] - Loaded test proba from h5 metadata (config: config_00)
+[2026-08-11 00:32:38,189][root][INFO] - Starting to process test data with 22536 samples...
+[2026-08-11 00:34:02,254][root][INFO] - Done with test dataset processing
+[2026-08-11 00:34:02,254][root][INFO] - [TEST] Collected 0 original missing entries
+[2026-08-11 00:34:02,255][root][INFO] - [TEST] Collected 60092 artificially added missing entries
+[2026-08-11 00:34:03,493][root][INFO] - ================================================================================
+[2026-08-11 00:34:03,493][root][INFO] - Test dataset analysis completed
+[2026-08-11 00:34:03,493][root][INFO] - ================================================================================
