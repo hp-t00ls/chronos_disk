@@ -21,7 +21,7 @@ import glob
 from tqdm import tqdm
 import itertools
 import h5py
-from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses
@@ -338,9 +338,17 @@ def my_app(_cfg: DictConfig) -> None:
     # pin_memory speeds up the host->GPU copy of each batch (pinned staging buffer + async DMA);
     # only meaningful when actually training on a GPU.
     pin = torch.cuda.is_available()
+    # Without an explicit generator, DataLoader draws the per-epoch shuffle order from the
+    # global torch RNG, which keeps advancing across epochs -- so which sample lands in which
+    # batch depends on everything that has already consumed that RNG (data loading order, model
+    # init, etc). A dedicated generator seeded here means the shuffle order depends only on
+    # training.seed and how many epochs *this* loader has iterated, which is what lets a
+    # from-scratch run and a run resumed from a checkpoint see matching batches at matching
+    # phase-epochs (both start their DataLoader fresh, so both start this generator at draw 0).
+    shuffle_generator = torch.Generator().manual_seed(_cfg.training.seed) if _cfg.training.seed else None
     train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size, shuffle=True,
                               num_workers=_cfg.training.n_cpus, collate_fn=collate,
-                              persistent_workers=persistent, pin_memory=pin)
+                              persistent_workers=persistent, pin_memory=pin, generator=shuffle_generator)
     val_loader = DataLoader(combined_val_ds, batch_size=_cfg.training.batch_size, shuffle=False,
                             num_workers=_cfg.training.n_cpus, collate_fn=collate,
                             persistent_workers=persistent, pin_memory=pin)
@@ -663,7 +671,15 @@ def my_app(_cfg: DictConfig) -> None:
     file_output = open(f'training_losses.txt', 'w')
 
     for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
-        ave_loss_per_kp_train = None 
+        # Phase-epoch: 0 at the first epoch of *this* run, whether that's epoch 1 of a
+        # from-scratch run or the first epoch after a checkpoint load. Seeded transforms key on
+        # this instead of ith_epoch so a fine-tune resumed at, say, epoch 827 draws the same
+        # holes/order at its phase-epoch 0 as a from-scratch run draws at its own epoch 1 --
+        # the two are only comparable if compared this way, not at matching absolute epochs.
+        set_dataset_epoch(combined_train_ds, ith_epoch - start_epoch)
+        set_dataset_epoch(combined_val_ds, ith_epoch - start_epoch)
+
+        ave_loss_per_kp_train = None
         ave_rmse_per_kp_train = None
         ave_loss_train = 0
         ave_rmse_train = 0

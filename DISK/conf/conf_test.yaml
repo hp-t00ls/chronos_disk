@@ -54,6 +54,12 @@ feed_data:
         # - ${dataset.name}/proba_missing_length_set_keypoints.csv
         - ${dataset.name}/proba_missing.csv
         - ${dataset.name}/proba_missing_length.csv
+      # null (default): holes are drawn from the uncontrolled global RNG -- two invocations of
+      # this script, or the same invocation at different evaluate.n_cpus/batch_size, score on
+      # different holes. Set to an int to pin the draw to (this seed, sample index), independent
+      # of process topology. Scoring several checkpoints in one evaluate.checkpoints=[...] call
+      # already guarantees identical holes across those models without needing this.
+      seed: null
     viewinvariant: true
     normalize: false
     normalizecube: true

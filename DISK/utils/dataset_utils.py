@@ -1,5 +1,6 @@
 import time
 import json
+import multiprocessing as mp
 
 import torch
 from torch.utils import data
@@ -157,6 +158,21 @@ def close_h5_handles(dataset):
     for ds in ds_list:
         if hasattr(ds, 'close'):
             ds.close()
+
+def set_dataset_epoch(dataset, epoch):
+    """
+    Tell every ParentDataset backing `dataset` (which may be a single dataset or a
+    ConcatDataset of several, e.g. one per entry in dataset.group) which epoch of *this*
+    training run is starting, so seeded transforms draw the epoch-specific-but-reproducible
+    holes described in ParentDataset.set_epoch. No-op for datasets that don't support it
+    (nothing seeded, or a dataset_type without ParentDataset underneath).
+    """
+    if dataset is None:
+        return
+    ds_list = dataset.datasets if hasattr(dataset, 'datasets') else [dataset]
+    for ds in ds_list:
+        if hasattr(ds, 'set_epoch'):
+            ds.set_epoch(epoch)
 
 def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised',
                    root_path='', file_format=None, return_per_config=False, **kwargs):
@@ -382,6 +398,19 @@ class ParentDataset(data.Dataset):
         self.label_type = label_type
         self.verbose = verbose
 
+        # Current epoch, relative to the start of *this* run (0 at epoch 1 of a from-scratch run,
+        # also 0 at the first epoch after a checkpoint load, resetting on every resume). Exposed
+        # to seeded transforms (e.g. AddMissing_LengthProba) via __getitem__ below, so two runs
+        # that set the same seed draw identical holes at the same point in their own training,
+        # regardless of where a resumed run's absolute epoch counter starts.
+        # mp.Value lives in shared memory: DataLoader workers fork from this process, so a
+        # set_epoch() call in the main process before each epoch is visible to every worker
+        # without needing to rebuild the loader or its workers.
+        self.epoch = mp.Value('i', 0)
+
+    def set_epoch(self, epoch):
+        self.epoch.value = int(epoch)
+
     def _get_sample(self, index: int):
         raise NotImplementedError
 
@@ -405,6 +434,7 @@ class ParentDataset(data.Dataset):
         self.kwargs.update({'min_sample': self.min_per_sample[index],
                             'max_sample': self.max_per_sample[index],
                             'index': index,
+                            'epoch': self.epoch.value,
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})

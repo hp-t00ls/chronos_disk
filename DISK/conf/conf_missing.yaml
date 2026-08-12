@@ -155,6 +155,12 @@ feed_data:
        # - ${dataset.name}/proba_missing_set_keypoints.csv
        # - ${dataset.name}/proba_missing_length_set_keypoints.csv
       n_distinct_missing: null  # if int, n_distinct keypoints being missing in the sample, if None, will be inferred from the files above
+      # null (default): holes are drawn from the uncontrolled global RNG, as before this option
+      # existed. Set to an int to make the holes (and, if training.seed is also set, the batch
+      # order) a function of (this seed, epoch-within-this-run, sample index) instead of
+      # n_cpus/batch_size/what-ran-before -- e.g. to compare a from-scratch run against a
+      # fine-tune resumed from a checkpoint on the same dataset epoch-for-epoch.
+      seed: null
     viewinvariant: true
     normalize: false
     normalizecube: true

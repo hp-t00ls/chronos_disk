@@ -70,6 +70,10 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         else:
             n_distinct_missing = None
 
+        # None (default) reproduces today's behaviour: an uncontrolled draw every call. Set to
+        # make holes a function of (seed, epoch, sample index) -- see AddMissing_LengthProba.
+        add_missing_seed = _cfg.feed_data.transforms.add_missing.get('seed', None)
+
         if add_missing:
             addmissing_transform = AddMissing_LengthProba(
                 length_proba_df, keypoints, init_proba_df, divider=divider,
@@ -77,6 +81,7 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                 n_distinct_missing=n_distinct_missing,
                 indep_keypoints=indep_keypoints,
                 pad=_cfg.feed_data.transforms.add_missing.pad,
+                seed=add_missing_seed,
                 verbose=0, proba=1, outputdir=outputdir
             )
             transforms.append(addmissing_transform)
@@ -86,7 +91,9 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     if _cfg.feed_data.transforms.normalizecube:
         transforms.append(NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     if 'swap' in _cfg.feed_data.transforms.keys() and _cfg.feed_data.transforms.swap > 0:
-        transforms.append(Swap2Kp(proba=_cfg.feed_data.transforms.swap, divider=divider, verbose=0, outputdir=outputdir))
+        swap_seed = _cfg.feed_data.transforms.add_missing.get('seed', None)
+        transforms.append(Swap2Kp(proba=_cfg.feed_data.transforms.swap, divider=divider, verbose=0,
+                                  outputdir=outputdir, seed=swap_seed))
 
     return transforms, proba_n_missing
 
@@ -531,7 +538,9 @@ class Swap2Kp(Transform):
     The idea is to swap 2 keypoints randomly for a random time, to train/test DISK to be robust to swaps.
     For now all the probability distributions are uniform over keypoint pairs, and start + length
     """
-    def __init__(self, **kwargs):
+    def __init__(self, seed=None, **kwargs):
+        # See AddMissing_LengthProba.__init__ for what seed=None vs seed=<int> means.
+        self.seed = seed
         super().__init__(**kwargs)
 
     def __str__(self):
@@ -543,7 +552,14 @@ class Swap2Kp(Transform):
         :kwargs x_supp: the corresponding ground truth that could also be changed. Here it will not be changed,
                         as swapping is corrupting the data
         """
-        if np.random.rand() >= self.proba:
+        epoch = kwargs.get('epoch', 0)
+        index = kwargs.get('index', 0)
+        # Salted (trailing 1) so this draw doesn't reuse the exact sequence AddMissing_LengthProba
+        # drew for the same (epoch, index) when both seeds happen to match.
+        rng = np.random.default_rng([int(self.seed), int(epoch), int(index), 1]) if self.seed is not None \
+            else np.random.default_rng()
+
+        if rng.random() >= self.proba:
             kwargs.pop('swap_kp', None)
             kwargs.pop('swap_length', None)
             kwargs.pop('swap_start_index', None)
@@ -551,13 +567,13 @@ class Swap2Kp(Transform):
             return x, x_supp, kwargs
 
         # x of shape (time points, keypoints,  3)
-        rd_kps = np.random.choice(a=x.shape[1],
+        rd_kps = rng.choice(a=x.shape[1],
                                  size=2,
                                  replace=False)  # returns a 1D-array
-        length = np.random.choice(a=np.arange(1, x.shape[0]),
+        length = rng.choice(a=np.arange(1, x.shape[0]),
                                  size=1,
                                  replace=False)[0]  # returns an int
-        start_index = np.random.choice(a=x.shape[0] - length,
+        start_index = rng.choice(a=x.shape[0] - length,
                                  size=1,
                                  replace=False)[0]  # returns an int
         kwargs['swap_kp'] = rd_kps
@@ -606,9 +622,15 @@ class AddMissing_LengthProba(Transform):
     ### - it needs to be applied first before other normlization to  not leak data through the normalization
     ### - it needs to be applied differently for each sample at each epoch
 
-    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True, 
-                 proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), **kwargs):
-        
+    def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True,
+                 proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), seed=None, **kwargs):
+        # seed=None (default): draw from the process-global RNG, same as before this option
+        # existed -- every epoch/worker/n_cpus combination gets a different, uncontrolled draw.
+        # seed=<int>: holes become a pure function of (seed, epoch, sample index), so they no
+        # longer depend on worker count, batch size, or how many DataLoader iterators were
+        # created before this one. See __call__ for how epoch/index reach here.
+        self.seed = seed
+
         # --- Clean & Standardize DataFrames loaded from H5 or CSV ---
         self.length_proba_df = length_proba_df.copy()
         self.length_proba_df['length'] = self.length_proba_df['length'].astype('int')
@@ -634,9 +656,22 @@ class AddMissing_LengthProba(Transform):
         # x of shape (time points, keypoints, 3 or 4)
         verbose_sample = kwargs.get('verbose_sample', False)
         x_with_holes = np.array(x, dtype=np.float32)
-        
+
         # Get actual number of keypoints in current sequence
         actual_num_kps = x_with_holes.shape[1]
+
+        # A local Generator instead of the global np.random state. When self.seed is set, the
+        # key is (seed, epoch, sample index): 'epoch' is the phase-relative epoch a caller sets
+        # on the dataset (0 at the start of *this* training run, whether that's from scratch or
+        # right after a checkpoint load -- see ParentDataset.set_epoch), and 'index' arrives via
+        # kwargs (ParentDataset.__getitem__). That makes the draw depend only on what sample is
+        # being asked for and how far into this run's training it is, not on n_cpus, batch_size,
+        # or how many other DataLoader iterators happened to run first. seed=None keeps today's
+        # behaviour: a fresh, uncontrolled draw every call.
+        epoch = kwargs.get('epoch', 0)
+        index = kwargs.get('index', 0)
+        rng = np.random.default_rng([int(self.seed), int(epoch), int(index)]) if self.seed is not None \
+            else np.random.default_rng()
 
         if np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
             if self.verbose == 2 or verbose_sample:
@@ -646,25 +681,25 @@ class AddMissing_LengthProba(Transform):
             if self.proba_n_missing is None:
                 n_missing = 1
             else:
-                n_missing = np.where(np.random.rand() <= self.cumsum_proba_n_missing)[0][0] + 1
+                n_missing = np.where(rng.random() <= self.cumsum_proba_n_missing)[0][0] + 1
 
             if not self.indep_keypoints:
                 buffer = int(self.pad_before)
                 while buffer < x.shape[0] - self.pad_after:
-                    rd_kp = np.random.choice(a=self.init_proba_df['keypoint'],
-                                             size=1,
-                                             p=self.init_proba_df['proba'].values,
-                                             replace=False)[0]
+                    rd_kp = rng.choice(a=self.init_proba_df['keypoint'],
+                                       size=1,
+                                       p=self.init_proba_df['proba'].values,
+                                       replace=False)[0]
 
                     length_df = self.length_proba_df.loc[self.length_proba_df['keypoint'] == rd_kp, :]
                     if len(length_df) == 0:
                         break
-                    length_input = length_df.sample(n=1, weights='proba')['length'].values[0]
+                    length_input = length_df.sample(n=1, weights='proba', random_state=rng)['length'].values[0]
                     length_input = min(length_input, x.shape[0] - buffer - self.pad_after)
 
                     non_missing_df = self.length_proba_df.loc[self.length_proba_df['keypoint'] == 'non_missing', :]
-                    inter_lengths_sample = non_missing_df.sample(n=1, weights='proba')['length'].values[0] if len(non_missing_df) > 0 else 0
-                    
+                    inter_lengths_sample = non_missing_df.sample(n=1, weights='proba', random_state=rng)['length'].values[0] if len(non_missing_df) > 0 else 0
+
                     inter_lengths = np.fmin(inter_lengths_sample, x.shape[0] - self.pad_after - length_input - buffer)
 
                     start_missing = buffer + inter_lengths
@@ -676,7 +711,7 @@ class AddMissing_LengthProba(Transform):
                             idx = self.list_keypoints.index(missing_kp_index)
                             # Safe clamp to current bounds
                             if idx >= actual_num_kps:
-                                idx = np.random.randint(0, actual_num_kps)
+                                idx = int(rng.integers(0, actual_num_kps))
                             x_with_holes[start_missing: end_missing, idx, :] = missing_values_placeholder
 
             else:
@@ -684,49 +719,49 @@ class AddMissing_LengthProba(Transform):
                     # original behavior
                     buffer = self.pad_before
                     while buffer < x.shape[0] - self.pad_after:
-                        rd_kp = np.random.choice(a=self.init_proba_df['keypoint'],
-                                                size=n_missing,
-                                                p=self.init_proba_df['proba'].values,
-                                                replace=False)
-                        
-                        length_df = self.length_proba_df.groupby('keypoint').sample(n=1, weights='proba')
+                        rd_kp = rng.choice(a=self.init_proba_df['keypoint'],
+                                           size=n_missing,
+                                           p=self.init_proba_df['proba'].values,
+                                           replace=False)
+
+                        length_df = self.length_proba_df.groupby('keypoint').sample(n=1, weights='proba', random_state=rng)
                         valid_lengths = length_df.loc[length_df['keypoint'].isin(rd_kp), 'length'].values
                         if len(valid_lengths) == 0:
                             break
-                        length_input = np.random.choice(valid_lengths, 1)[0]
+                        length_input = rng.choice(valid_lengths, 1)[0]
                         lengths = np.fmin(length_input, x.shape[0] - buffer - self.pad_after)
-                        
+
                         non_missing_df = length_df.loc[length_df['keypoint'] == 'non_missing', 'length'].values
                         inter_lengths_sample = non_missing_df[0] if len(non_missing_df) > 0 else 0
-                        
+
                         inter_lengths = np.fmin(inter_lengths_sample, x.shape[0] - self.pad_after - buffer - lengths)
-                        
+
                         start_missing = buffer + inter_lengths
                         end_missing = start_missing + lengths
                         buffer = int(end_missing)
-                        
+
                         if isinstance(rd_kp, (np.ndarray, list)):
                             rd_kp = str(rd_kp[0])
                         else:
                             rd_kp = str(rd_kp)
-                            
+
                         if rd_kp in self.list_keypoints:
                             index_rd_kp = self.list_keypoints.index(rd_kp)
                         else:
-                            index_rd_kp = np.random.randint(0, actual_num_kps)
-                            
+                            index_rd_kp = int(rng.integers(0, actual_num_kps))
+
                         # Safe clamp to current bounds
                         if index_rd_kp >= actual_num_kps:
-                            index_rd_kp = np.random.randint(0, actual_num_kps)
-                            
+                            index_rd_kp = int(rng.integers(0, actual_num_kps))
+
                         x_with_holes[start_missing:end_missing, index_rd_kp, :] = missing_values_placeholder
                 else:
                     # new behavior - pre-select n_distinct_missing keypoints
                     n_distinct = len(self.list_keypoints) if self.n_distinct_missing == 'all' else int(self.n_distinct_missing)
                     init_proba_kp = self.init_proba_df.loc[self.init_proba_df['keypoint'] != 'non_missing']
-                    
+
                     if len(init_proba_kp) > 0:
-                        selected_kps = np.random.choice(
+                        selected_kps = rng.choice(
                             a=init_proba_kp['keypoint'].values,
                             size=min(n_distinct, len(init_proba_kp)),
                             p=init_proba_kp['proba'].values / init_proba_kp['proba'].values.sum(),
@@ -738,27 +773,27 @@ class AddMissing_LengthProba(Transform):
                                 length_df = self.length_proba_df.loc[self.length_proba_df['keypoint'] == kp]
                                 if len(length_df) == 0:
                                     break
-                                length_input = length_df.sample(n=1, weights='proba')['length'].values[0]
+                                length_input = length_df.sample(n=1, weights='proba', random_state=rng)['length'].values[0]
                                 lengths = np.fmin(length_input, x.shape[0] - buffer - self.pad_after)
-                                
+
                                 non_missing_df = self.length_proba_df.loc[self.length_proba_df['keypoint'] == 'non_missing']
-                                inter_lengths_sample = non_missing_df.sample(n=1, weights='proba')['length'].values[0] if len(non_missing_df) > 0 else 0
-                                    
+                                inter_lengths_sample = non_missing_df.sample(n=1, weights='proba', random_state=rng)['length'].values[0] if len(non_missing_df) > 0 else 0
+
                                 inter_lengths = np.fmin(inter_lengths_sample, x.shape[0] - self.pad_after - buffer - lengths)
-                                
+
                                 start_missing = buffer + inter_lengths
                                 end_missing = start_missing + lengths
                                 buffer = int(end_missing)
-                                
+
                                 if kp in self.list_keypoints:
                                     idx = self.list_keypoints.index(kp)
                                 else:
-                                    idx = np.random.randint(0, actual_num_kps)
-                                    
+                                    idx = int(rng.integers(0, actual_num_kps))
+
                                 # Safe clamp to current bounds
                                 if idx >= actual_num_kps:
-                                    idx = np.random.randint(0, actual_num_kps)
-                                    
+                                    idx = int(rng.integers(0, actual_num_kps))
+
                                 x_with_holes[start_missing:end_missing, idx, :] = missing_values_placeholder
 
             if self.verbose == 2 or verbose_sample:
