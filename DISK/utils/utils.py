@@ -113,6 +113,23 @@ def add_lr_background(ax, x, lr_vals, color='lightgray', linewidth=1.5, alpha=0.
     return ax_r
 
 
+def read_training_losses(path):
+    """
+    Read a training_losses.txt (space separated, no header) into a DataFrame.
+
+    The file can hold rows of different widths: the per-keypoint columns follow the skeleton, so
+    a file written across a resume from a model trained on another dataset carries both widths.
+    Pandas infers the width from the first rows and raises on the wider ones, which used to kill
+    the run at the plotting step after training had finished, so the width is measured here and
+    the short rows are padded with NaN instead.
+    """
+    with open(path, 'r') as f:
+        n_columns = max((len(line.rstrip('\n').split(' ')) for line in f), default=0)
+    if n_columns == 0:
+        return pd.DataFrame()
+    return pd.read_csv(path, sep=' ', header=None, skipinitialspace=True, names=range(n_columns))
+
+
 def plot_training(df, offset=10, print_every=1, plot_per_keypoint=False, keypoints=None):
     x = np.arange(df.shape[0]) * print_every
     
@@ -630,7 +647,7 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
         if os.path.exists(training_file) and os.path.getsize(training_file) > 0:
             try:
                 # File is space-separated with no headers
-                df = pd.read_csv(training_file, sep=' ', header=None, skipinitialspace=True)
+                df = read_training_losses(training_file)
                 all_data[model_names[i]] = df
                 logging.info(f"Loaded training data for {model_names[i]}: {df.shape}")
             except Exception as e:

@@ -24,7 +24,7 @@ import h5py
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
-    get_checkpoint_model_divider
+    get_checkpoint_model_divider, read_training_losses
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -650,17 +650,17 @@ def my_app(_cfg: DictConfig) -> None:
                 break
 
     # ── Training loss file ────────────────────────────────────────────────────
+    # The curve of the run being resumed is read before the output file is opened, because a run
+    # resumed into its own directory has the same file on both ends. It is only written out once
+    # the first new row exists, which is when its width can be compared (see below).
+    pending_history = []
     if _cfg.training.load and not w0_only_transfer:
-        file_output = open(f'training_losses.txt', 'a')
-        for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
+        for item in sorted(os.listdir(os.path.join(basedir, _cfg.training.load))):
             if item.startswith('training_losses'):
-                previous_content = open(
-                    os.path.join(basedir, _cfg.training.load, item), 'r'
-                ).readlines()
-                file_output.writelines(previous_content[:(start_epoch - 1) // loaded_print_every])
+                with open(os.path.join(basedir, _cfg.training.load, item), 'r') as f:
+                    pending_history = f.readlines()[:(start_epoch - 1) // loaded_print_every]
                 break
-    else:
-        file_output = open(f'training_losses.txt', 'w')
+    file_output = open(f'training_losses.txt', 'w')
 
     for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
         ave_loss_per_kp_train = None 
@@ -780,12 +780,26 @@ def my_app(_cfg: DictConfig) -> None:
                     loss_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp_train.cpu().numpy()]) if ave_loss_per_kp_train is not None else ''
                     rmse_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp_train.cpu().numpy()]) if ave_rmse_per_kp_train is not None else ''
 
-                file_output.writelines('%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
+                new_row = '%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
                     ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
                     model_scheduler.get_last_lr()[0],
-                    loss_per_kp_train_str, rmse_per_kp_train_str, 
-                    loss_per_kp_eval_str,  rmse_per_kp_eval_str    
-                ))
+                    loss_per_kp_train_str, rmse_per_kp_train_str,
+                    loss_per_kp_eval_str,  rmse_per_kp_eval_str
+                )
+                if pending_history:
+                    # The per-keypoint columns follow the skeleton, so a checkpoint trained on
+                    # another dataset left rows of a different width. Fusing the two curves gives
+                    # a ragged file, and the plotting step below reads it back for every run.
+                    if len(pending_history[-1].split()) == len(new_row.split()):
+                        file_output.writelines(pending_history)
+                    else:
+                        logging.warning(
+                            f'The run being resumed logged {len(pending_history[-1].split())} values per epoch and this '
+                            f'one logs {len(new_row.split())} (the per-keypoint columns differ between the two '
+                            f'datasets), so training_losses.txt starts at epoch {ith_epoch} instead of carrying the '
+                            f'previous curve over. The full history is still in the loaded run\'s own directory.')
+                    pending_history = []
+                file_output.writelines(new_row)
 
                 # Log to TensorBoard
                 writer.add_scalar('Loss/train', ave_loss_train, global_step=ith_epoch)
@@ -850,7 +864,7 @@ def my_app(_cfg: DictConfig) -> None:
     file_output.close()
 
     """Plot training curves"""
-    df = pd.read_csv(f'training_losses.txt', sep=' ', header=None)
+    df = read_training_losses(f'training_losses.txt')
     if df.shape[0] < 100:
         offset = 0
     else:
