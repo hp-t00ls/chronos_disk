@@ -293,6 +293,8 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
          expand_pairs_input_files, not a raw .csv path
        - mars_json: MARS (2D top view, 7 keypoints per mouse); f must be a virtual path produced
          by expand_mars_input_files, not a raw .json path
+       - rodent3d_csv: Rodent3D (3D, single animal per file); f is a raw .csv path, semicolon
+         delimited, one column per keypoint holding a stringified "[x, y, z]" per frame
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -473,10 +475,26 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
             scores = np.array(pose['scores'])[:, mouse_idx, :]
             data[scores < mars_score_threshold] = np.nan
 
+    elif file_type == 'rodent3d_csv':
+        ## for Rodent3D (3D, single animal per file); every keypoint column holds a
+        ## stringified list "[x, y, z]", or a non-bracketed value (e.g. blank/NaN) for a
+        ## missing frame -- rows without a leading '[' are left as NaN rather than parsed.
+        df = pd.read_csv(f, sep=';')
+        keypoints = [c for c in df.columns if c and 'Unnamed' not in c and c.lower() != 'behaviour']
+
+        n_frames = len(df)
+        data = np.full((n_frames, len(keypoints), 3), np.nan)
+        for i, kp in enumerate(keypoints):
+            raw_col = df[kp].astype(str)
+            valid_mask = raw_col.str.startswith('[')
+            if valid_mask.any():
+                parsed_coords = raw_col[valid_mask].str.strip('[]').str.split(',', expand=True).astype(float).values
+                data[valid_mask, i, :parsed_coords.shape[1]] = parsed_coords
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
                          f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, '
-                         f'pairs_csv, mars_json')
+                         f'pairs_csv, mars_json, rodent3d_csv')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints, quality_mask
