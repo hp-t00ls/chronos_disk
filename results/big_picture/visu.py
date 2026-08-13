@@ -1301,6 +1301,13 @@ def _(
 @app.cell
 def _(combined_metadata_df, np):
     import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    # Matches the sns.set_theme(style="whitegrid") convention already used in
+    # DISK/test_fillmissing.py's plotting section, for a consistent look across the project's
+    # matplotlib/seaborn figures. Seaborn has no native stacked-bar primitive, so the bars below
+    # are still plain ax.barh calls -- only the theme (grid, spines, background) is seaborn's.
+    sns.set_theme(style="whitegrid")
 
     def _format_count(n):
         if n >= 1e6:
@@ -1400,12 +1407,11 @@ def _(combined_metadata_df, np):
     ax.set_yticks(y_pos)
     ax.set_yticklabels(cohorts_sorted, fontsize=8)
     ax.invert_yaxis()  # largest cohort at top
-    ax.set_xlabel('Total frames')
-    ax.set_title('Total frames per dataset, stacked by keypoint-set config')
-    ax.spines['top'].set_visible(False)
-    ax.spines['right'].set_visible(False)
-    ax.grid(axis='x', color='#e5e4df', linewidth=0.6, zorder=0)
-    ax.set_axisbelow(True)
+    ax.set_xlabel('Total frames', fontsize=11)
+    ax.set_title('Total frames per dataset, stacked by keypoint-set config', fontsize=13,
+                 fontweight='bold')
+    ax.grid(axis='y', visible=False)  # whitegrid's default is both axes; bars don't need y-grid
+    sns.despine(ax=ax)
     ax.legend(loc='lower right', fontsize=7, framealpha=0.9, title='Config (top 8 by total frames)')
 
     fig.tight_layout()
