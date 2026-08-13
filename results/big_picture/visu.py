@@ -1059,6 +1059,17 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
 
 @app.cell
 def _(logging, np, open_and_extract_data, os, pd, tqdm):
+    # Per-file_type uncertainty signal, if any, that the loader actually reads and acts on --
+    # not just what the source format could in principle carry (e.g. sleap_h5 CAN ship
+    # per-point confidence, but this loader's sleap_h5 branch doesn't extract it, so it's
+    # correctly '' here). Keep in sync with open_and_extract_data's branches above.
+    UNCERTAINTY_BY_FILE_TYPE = {
+        'dlc_csv': 'DLC likelihood',
+        'dlc_h5': 'DLC likelihood',
+        'pairs_csv': 'goodFrame quality flag',
+        'mars_json': 'confidence score',
+    }
+
     def summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate):
         data = np.asarray(data)
         n_frames, n_keypoints, n_dimensions = data.shape
@@ -1072,7 +1083,8 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             base_filename = f"{parent_folder}_{base_filename}"
             
         display_file = f"{base_filename}_{animal_id}" if animal_id else base_filename
-        
+        uncertainty_type = UNCERTAINTY_BY_FILE_TYPE.get(file_type, '')
+
         return {
             "File": display_file,
             "Source_Path": os.path.abspath(filepath),
@@ -1086,6 +1098,8 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             "Sampling_Rate_Hz": sampling_rate,
             "Missing_Data_Pct": round(missing_pct, 2),
             "Has_NaN": bool(missing_values),
+            "Has_Uncertainty": bool(uncertainty_type),
+            "Uncertainty_Type": uncertainty_type,
         }
 
     def export_cohort_metadata_to_tsv(cohorts_dict, output_dir, dlc_likelihood_threshold=0.9):
