@@ -252,6 +252,37 @@ def expand_mabe_input_files(input_files):
             expanded.extend(f'{f}#{seq_name}#{mouse_idx}' for mouse_idx in range(n_animals))
     return expanded
 
+# CRIM13's labels csv is small (a curated set of individually labelled frames, not continuous
+# per-frame tracking -- a few thousand rows total), so cache the whole file grouped by sequence
+# rather than the raw dataframe: the main loop and expansion pass both walk every (seq, mouse)
+# pair in order, and re-grouping per lookup would repeat the same groupby for every mouse.
+_crim13_csv_cache = {}
+
+def _load_crim13_sequences(csv_path):
+    """Return {seq_name: seq_df} for one CRIM13 labels csv, grouped by labelled-clip directory."""
+    if csv_path not in _crim13_csv_cache:
+        _crim13_csv_cache.clear()
+        df = pd.read_csv(csv_path, header=[0, 1, 2], index_col=0)
+        # the left-most column holds paths like
+        # "labeled-data_InD/012609_A29_Block12_BCma1_t/img00010035.png" -- the parent directory
+        # names the clip that groups these individually labelled frames together.
+        df['seq_name'] = [str(idx).split('/')[-2] for idx in df.index]
+        _crim13_csv_cache[csv_path] = dict(list(df.groupby('seq_name')))
+    return _crim13_csv_cache[csv_path]
+
+def expand_crim13_input_files(input_files):
+    """
+    One CRIM13 labels csv (labels_InD.csv / labels_OOD.csv) pools together labelled frames from
+    MANY clips, each holding TWO mice (resident/black, intruder/white). Expand each csv into one
+    virtual path per (clip, mouse): "{csv_path}#{seq_name}#{mouse}", mouse in ('black', 'white').
+    """
+    expanded = []
+    for f in input_files:
+        sequences = _load_crim13_sequences(f)
+        for seq_name in sequences:
+            expanded.extend(f'{f}#{seq_name}#{mouse}' for mouse in ('black', 'white'))
+    return expanded
+
 def _provenance_label(f, file_type):
     """
     Short but unambiguous source name, stored as the h5 'file_N' attr. For calms21_json, f is a
@@ -279,6 +310,11 @@ def _provenance_label(f, file_type):
         # Both basenames are unique across the release, so only the directory is dropped.
         source_path, rest = f.split('#', 1)
         return f'{os.path.basename(source_path)}#{rest}'
+    if file_type == 'crim13_csv' and '#' in f:
+        # "{csv_path}#{seq_name}#{mouse}" -- both csvs (InD/OOD) are called labels_*.csv, so
+        # keep the basename too, not just seq_name#mouse.
+        csv_path, rest = f.split('#', 1)
+        return f'{os.path.basename(csv_path)}#{rest}'
     return os.path.basename(f)
 
 def compute_partition_groups(input_files, file_type):
@@ -303,7 +339,7 @@ def compute_partition_groups(input_files, file_type):
     groups = []
     for f in input_files:
         key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv', 'mars_json',
-                                                   'sdannce_mat', 'mabe_npy') else f
+                                                   'sdannce_mat', 'mabe_npy', 'crim13_csv') else f
         if key not in group_key_to_index:
             group_key_to_index[key] = len(group_key_to_index)
         groups.append(group_key_to_index[key])
@@ -398,6 +434,8 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
          expand_sdannce_input_files, not a raw .mat path
        - mabe_npy: MABe22 mouse triplets (2D, 12 keypoints per mouse); f must be a virtual path
          produced by expand_mabe_input_files, not a raw .npy path
+       - crim13_csv: CRIM13 (2D, 7 keypoints per mouse, resident-intruder pairs); f must be a
+         virtual path produced by expand_crim13_input_files, not a raw .csv path
 
     If keypoints not found in file, then they will be named '0', '1', '2', ...
 
@@ -623,10 +661,24 @@ def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_thr
         data = raw_kpts[:, int(mouse_idx), :, :].astype(float)
         keypoints = MABE22_MOUSE_KEYPOINTS.copy()
 
+    elif file_type == 'crim13_csv':
+        ## for CRIM13 (2D top-view resident-intruder mouse pairs, 7 keypoints per mouse); f is a
+        ## virtual path produced by expand_crim13_input_files: "{csv_path}#{seq_name}#{mouse}"
+        csv_path, seq_name, mouse = f.rsplit('#', 2)
+        seq_df = _load_crim13_sequences(csv_path)[seq_name]
+        annotator = seq_df.columns.levels[0][0]
+        # CRIM13 keeps its OWN keypoint names (nose, right_ear, left_ear, top_of_neck,
+        # right_rear_knee, left_rear_knee, base_of_tail) -- never rewritten onto CalMS21
+        # equivalents, per the same "never map keypoint sets" rule as MARS_KEYPOINTS above.
+        kp_cols = [bp for bp in seq_df.columns.levels[1] if bp.startswith(f'{mouse}_mouse')]
+        keypoints = [k.replace(f'{mouse}_mouse_', '') for k in kp_cols]
+        cols = [(annotator, k, c) for k in kp_cols for c in ('x', 'y')]
+        data = seq_df[cols].values.reshape((len(seq_df), len(keypoints), 2)).astype(float)
+
     else:
         raise ValueError(f'File format not understood {f}, should be one of the following: mat_dannce, '
                          f'mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, '
-                         f'pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy')
+                         f'pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv')
 
     keypoints = [k.replace(' ', '_') for k in keypoints]
     return data, keypoints, quality_mask
@@ -904,6 +956,11 @@ def create_dataset(_cfg: DictConfig) -> None:
         # One MABe22 npy holds thousands of independent 1-minute clips x 3 mice -- expand into
         # one virtual path per (clip, mouse), since the clips are not continuous with each other.
         _cfg.input_files = expand_mabe_input_files(_cfg.input_files)
+
+    if _cfg.file_type == 'crim13_csv':
+        # One CRIM13 labels csv pools together labelled frames from many clips, each with a
+        # resident and an intruder mouse -- expand into one virtual path per (clip, mouse).
+        _cfg.input_files = expand_crim13_input_files(_cfg.input_files)
 
     # Initialize storage structures depending on format
     config_registry = {}
