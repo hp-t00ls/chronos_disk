@@ -105,12 +105,19 @@ def create_dataset_summary(dataset_path, file_format='npz'):
  
     df.sort_values(by=['Split', 'Variant', 'Config'], inplace=True)
     cols_to_use = ['Split', 'Variant', 'Config', 'Num_Samples', 'Mean_Length', 'Missing_Proportion']
- 
+
+    # Config is only informative when the dataset actually mixes keypoint sets (e.g. data_salad).
+    # For a single-config dataset it's the same value on every row, so drop it from what's
+    # printed/written -- note this is display-only: the underlying h5 group is still named
+    # 'config_00' (load_proba_from_h5 and friends default to that name), this doesn't rename it.
+    single_config = df['Config'].nunique() <= 1
+    display_cols = [c for c in cols_to_use if not (single_config and c == 'Config')]
+
     # Log and print summary
     summary_header = f"Dataset: {dataset_name}"
     summary_divider = "=" * len(summary_header)
-    summary_table = df[cols_to_use].to_string(index=False)
-    
+    summary_table = df[display_cols].to_string(index=False)
+
     logging.info(summary_header)
     logging.info(summary_divider)
     for line in summary_table.split('\n'):
@@ -122,10 +129,11 @@ def create_dataset_summary(dataset_path, file_format='npz'):
     # from each other when a dataset was built from heterogeneous skeletons (e.g. data_salad).
     legend_lines = []
     if config_keypoints:
-        legend_lines.append("Config keypoints:")
+        legend_lines.append("Config keypoints:" if not single_config else "Keypoints:")
         for config_name in sorted(config_keypoints):
             kps = config_keypoints[config_name]
-            legend_lines.append(f"  [{config_name}] {len(kps)} keypoints: {', '.join(str(k) for k in kps)}")
+            prefix = '' if single_config else f'[{config_name}] '
+            legend_lines.append(f"  {prefix}{len(kps)} keypoints: {', '.join(str(k) for k in kps)}")
         for line in legend_lines:
             logging.info(line)
         logging.info("")
@@ -134,7 +142,7 @@ def create_dataset_summary(dataset_path, file_format='npz'):
     output_path = dataset_path / f'{dataset_name}_SUMMARY.tsv'
     with open(output_path, 'w') as f:
         f.write(f"Dataset: {dataset_name}\n")
-        df[cols_to_use].to_csv(f, sep='\t', index=False)
+        df[display_cols].to_csv(f, sep='\t', index=False)
         if legend_lines:
             f.write("\n" + "\n".join(legend_lines) + "\n")
  
