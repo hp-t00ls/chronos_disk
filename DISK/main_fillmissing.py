@@ -831,16 +831,28 @@ def my_app(_cfg: DictConfig) -> None:
 
                 # Format per-keypoint loss and RMSE as space-separated values
                 if isinstance(ave_loss_per_kp, dict):
-                    # Multi-skeleton: keys are (dataset_origin, keypoint_name) tuples (see
-                    # _loss_mixed_k/_rmse_mixed_k). Write one row to one file PER dataset, each
-                    # keeping its own keypoint columns, instead of only ever persisting the
-                    # first dataset in dataset.group and discarding the rest (TensorBoard still
-                    # gets every dataset's numbers too, via the per-kp scalars logged below).
+                    # Keys are (dataset_origin, keypoint_name) tuples (see _loss_mixed_k/
+                    # _rmse_mixed_k) -- this branch fires for every chronos_disk run, not just
+                    # multi-skeleton ones (apply_model dispatches on cfg.network.type alone).
+                    # Write one row to one file PER dataset, each keeping its own keypoint
+                    # columns, instead of only ever persisting the first dataset in
+                    # dataset.group and discarding the rest (TensorBoard still gets every
+                    # dataset's numbers too, via the per-kp scalars logged below).
                     ds_names = sorted({ds for ds, kp in ave_loss_per_kp.keys()})
+                    # Exactly one dataset (single-dataset chronos_disk run, group or not) is
+                    # the pre-split shape of this dict -- keep byte-for-byte legacy behavior:
+                    # same filename, same dataset_constants.KEYPOINTS column order, no suffix
+                    # anywhere, rather than renaming training_losses.txt for every chronos_disk
+                    # user regardless of whether they actually trained on more than one dataset.
+                    single_dataset = len(ds_names) == 1
                     for ds in ds_names:
-                        if ds not in report_columns:
-                            report_columns[ds] = sorted(kp for (d, kp) in ave_loss_per_kp.keys() if d == ds)
-                        kps = report_columns[ds]
+                        write_key = None if single_dataset else ds
+                        if write_key is None:
+                            kps = list(dataset_constants.KEYPOINTS)
+                        else:
+                            if ds not in report_columns:
+                                report_columns[ds] = sorted(kp for (d, kp) in ave_loss_per_kp.keys() if d == ds)
+                            kps = report_columns[ds]
 
                         loss_per_kp_eval_str  = ' '.join([f'{ave_loss_per_kp.get((ds, kp), 0.0):.6f}' for kp in kps])
                         rmse_per_kp_eval_str  = ' '.join([f'{ave_rmse_per_kp.get((ds, kp), 0.0):.6f}' for kp in kps])
@@ -853,7 +865,7 @@ def my_app(_cfg: DictConfig) -> None:
                             loss_per_kp_train_str, rmse_per_kp_train_str,
                             loss_per_kp_eval_str,  rmse_per_kp_eval_str
                         )
-                        _write_report_row(ds, new_row)
+                        _write_report_row(write_key, new_row)
                 else:
                     loss_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp.cpu().numpy()]) if ave_loss_per_kp is not None else ''
                     rmse_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp.cpu().numpy()]) if ave_rmse_per_kp is not None else ''
@@ -877,13 +889,19 @@ def my_app(_cfg: DictConfig) -> None:
                 # Log per-keypoint losses and RMSEs
                 if ave_loss_per_kp is not None:
                     if isinstance(ave_loss_per_kp, dict):
-                        # Keys are (dataset_origin, keypoint_name) tuples -- tag per dataset so
+                        # Keys are (dataset_origin, keypoint_name) tuples. Tag per dataset so
                         # TensorBoard groups them (and so two datasets sharing a keypoint name,
-                        # e.g. both having "nose", don't land on the same tag).
+                        # e.g. both having "nose", don't land on the same tag) -- but only when
+                        # there's genuinely more than one dataset (single_dataset, computed
+                        # above): this branch fires for every chronos_disk run, so a lone
+                        # dataset keeps the exact plain "Loss_per_kp_eval/<kp>" tag it always
+                        # had, instead of every chronos_disk user's tag names changing.
                         for (ds_name, kp_name), kp_loss in ave_loss_per_kp.items():
-                            writer.add_scalar(f'Loss_per_kp_eval/{ds_name}/{kp_name}', kp_loss, global_step=ith_epoch)
+                            tag = kp_name if single_dataset else f'{ds_name}/{kp_name}'
+                            writer.add_scalar(f'Loss_per_kp_eval/{tag}', kp_loss, global_step=ith_epoch)
                         for (ds_name, kp_name), kp_rmse in ave_rmse_per_kp.items():
-                            writer.add_scalar(f'RMSE_per_kp_eval/{ds_name}/{kp_name}', kp_rmse, global_step=ith_epoch)
+                            tag = kp_name if single_dataset else f'{ds_name}/{kp_name}'
+                            writer.add_scalar(f'RMSE_per_kp_eval/{tag}', kp_rmse, global_step=ith_epoch)
                     elif not is_multi_skeleton:
                         for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
                             kp_name = dataset_constants.KEYPOINTS[kp_idx]
