@@ -1,5 +1,6 @@
 import numpy as np
 import os
+import re
 import sys
 import fcntl
 import shutil
@@ -109,6 +110,24 @@ def get_data_paths(basedir, name_or_path):
 
     constant_file = os.path.join(data_dir, 'constants.py')
     return data_dir, data_file, constant_file, ext
+
+
+def _sanitize_report_name(name):
+    """Filesystem-safe version of a dataset_origin string for use in a filename."""
+    return re.sub(r'[^\w.\-]', '_', name)
+
+
+def _report_filename(ds_key):
+    """Name of the training_losses file for a given dataset key.
+
+    ds_key=None keeps the original, single-dataset filename unchanged (non-multi-skeleton
+    runs never had a "which dataset" question to begin with). Multi-skeleton runs get one
+    file per dataset in dataset.group, since a shared anchor file can only ever carry one
+    dataset's per-keypoint columns -- see DISK/main_fillmissing.py's per-epoch reporting.
+    """
+    if ds_key is None:
+        return 'training_losses.txt'
+    return f'training_losses__{_sanitize_report_name(ds_key)}.txt'
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
@@ -657,18 +676,45 @@ def my_app(_cfg: DictConfig) -> None:
                     )
                 break
 
-    # ── Training loss file ────────────────────────────────────────────────────
-    # The curve of the run being resumed is read before the output file is opened, because a run
-    # resumed into its own directory has the same file on both ends. It is only written out once
-    # the first new row exists, which is when its width can be compared (see below).
-    pending_history = []
+    # ── Training loss file(s) ─────────────────────────────────────────────────
+    # One file per dataset in dataset.group for multi-skeleton runs (see _report_filename),
+    # since a single shared file can only ever carry one dataset's per-keypoint columns. The
+    # curve of the run being resumed is read before the output files are opened, because a run
+    # resumed into its own directory has the same file(s) on both ends. Each is only written
+    # out once its first new row exists, which is when its width can be compared (see below).
+    # ds -> column order (keypoint names), frozen the first time that dataset is seen so every
+    # later row for it stays the same width.
+    report_columns = {}
+    file_outputs = {}  # report filename -> open file handle
+    pending_history = {}  # report filename -> lines
     if _cfg.training.load and not w0_only_transfer:
-        for item in sorted(os.listdir(os.path.join(basedir, _cfg.training.load))):
-            if item.startswith('training_losses'):
-                with open(os.path.join(basedir, _cfg.training.load, item), 'r') as f:
-                    pending_history = f.readlines()[:(start_epoch - 1) // loaded_print_every]
-                break
-    file_output = open(f'training_losses.txt', 'w')
+        load_dir = os.path.join(basedir, _cfg.training.load)
+        for item in sorted(os.listdir(load_dir)):
+            if item.startswith('training_losses') and item.endswith('.txt'):
+                with open(os.path.join(load_dir, item), 'r') as f:
+                    pending_history[item] = f.readlines()[:(start_epoch - 1) // loaded_print_every]
+
+    def _write_report_row(ds_key, new_row):
+        fname = _report_filename(ds_key)
+        fh = file_outputs.get(fname)
+        if fh is None:
+            fh = open(fname, 'w')
+            file_outputs[fname] = fh
+        hist = pending_history.pop(fname, None)
+        if hist:
+            # The per-keypoint columns follow the skeleton, so a checkpoint trained on
+            # another dataset left rows of a different width. Fusing the two curves gives
+            # a ragged file, and the plotting step below reads it back for every run.
+            if len(hist[-1].split()) == len(new_row.split()):
+                fh.writelines(hist)
+            else:
+                logging.warning(
+                    f'The run being resumed logged {len(hist[-1].split())} values per epoch and this '
+                    f'one logs {len(new_row.split())} for {fname} (the per-keypoint columns differ '
+                    f'between the two datasets), so it starts at the current epoch instead of '
+                    f'carrying the previous curve over. The full history is still in the loaded '
+                    f'run\'s own directory.')
+        fh.writelines(new_row)
 
     for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
         # Phase-epoch: 0 at the first epoch of *this* run, whether that's epoch 1 of a
@@ -714,6 +760,8 @@ def my_app(_cfg: DictConfig) -> None:
             # ADD THIS LINE:
             if 'batch_kp_names' in data_dict:
                 extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
+            if 'batch_dataset_names' in data_dict:
+                extra_kwargs['batch_dataset_names'] = data_dict['batch_dataset_names']
 
             de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
                                                                            mask_holes, group_max_divider,
@@ -783,39 +831,42 @@ def my_app(_cfg: DictConfig) -> None:
 
                 # Format per-keypoint loss and RMSE as space-separated values
                 if isinstance(ave_loss_per_kp, dict):
-                    # Safely extract ONLY the anchor keypoints in a fixed order so Pandas plotting doesn't crash.
-                    # (TensorBoard already safely contains everything else!)
-                    anchor_kps = dataset_constants.KEYPOINTS
-                    loss_per_kp_eval_str  = ' '.join([f'{ave_loss_per_kp.get(kp, 0.0):.6f}' for kp in anchor_kps])
-                    rmse_per_kp_eval_str  = ' '.join([f'{ave_rmse_per_kp.get(kp, 0.0):.6f}' for kp in anchor_kps])
-                    loss_per_kp_train_str = ' '.join([f'{ave_loss_per_kp_train.get(kp, 0.0):.6f}' for kp in anchor_kps])  
-                    rmse_per_kp_train_str = ' '.join([f'{ave_rmse_per_kp_train.get(kp, 0.0):.6f}' for kp in anchor_kps]) 
+                    # Multi-skeleton: keys are (dataset_origin, keypoint_name) tuples (see
+                    # _loss_mixed_k/_rmse_mixed_k). Write one row to one file PER dataset, each
+                    # keeping its own keypoint columns, instead of only ever persisting the
+                    # first dataset in dataset.group and discarding the rest (TensorBoard still
+                    # gets every dataset's numbers too, via the per-kp scalars logged below).
+                    ds_names = sorted({ds for ds, kp in ave_loss_per_kp.keys()})
+                    for ds in ds_names:
+                        if ds not in report_columns:
+                            report_columns[ds] = sorted(kp for (d, kp) in ave_loss_per_kp.keys() if d == ds)
+                        kps = report_columns[ds]
+
+                        loss_per_kp_eval_str  = ' '.join([f'{ave_loss_per_kp.get((ds, kp), 0.0):.6f}' for kp in kps])
+                        rmse_per_kp_eval_str  = ' '.join([f'{ave_rmse_per_kp.get((ds, kp), 0.0):.6f}' for kp in kps])
+                        loss_per_kp_train_str = ' '.join([f'{ave_loss_per_kp_train.get((ds, kp), 0.0):.6f}' for kp in kps])
+                        rmse_per_kp_train_str = ' '.join([f'{ave_rmse_per_kp_train.get((ds, kp), 0.0):.6f}' for kp in kps])
+
+                        new_row = '%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
+                            ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
+                            model_scheduler.get_last_lr()[0],
+                            loss_per_kp_train_str, rmse_per_kp_train_str,
+                            loss_per_kp_eval_str,  rmse_per_kp_eval_str
+                        )
+                        _write_report_row(ds, new_row)
                 else:
                     loss_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp.cpu().numpy()]) if ave_loss_per_kp is not None else ''
                     rmse_per_kp_eval_str  = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp.cpu().numpy()]) if ave_rmse_per_kp is not None else ''
                     loss_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_loss_per_kp_train.cpu().numpy()]) if ave_loss_per_kp_train is not None else ''
                     rmse_per_kp_train_str = ' '.join([f'{v:.6f}' for v in ave_rmse_per_kp_train.cpu().numpy()]) if ave_rmse_per_kp_train is not None else ''
 
-                new_row = '%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
-                    ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
-                    model_scheduler.get_last_lr()[0],
-                    loss_per_kp_train_str, rmse_per_kp_train_str,
-                    loss_per_kp_eval_str,  rmse_per_kp_eval_str
-                )
-                if pending_history:
-                    # The per-keypoint columns follow the skeleton, so a checkpoint trained on
-                    # another dataset left rows of a different width. Fusing the two curves gives
-                    # a ragged file, and the plotting step below reads it back for every run.
-                    if len(pending_history[-1].split()) == len(new_row.split()):
-                        file_output.writelines(pending_history)
-                    else:
-                        logging.warning(
-                            f'The run being resumed logged {len(pending_history[-1].split())} values per epoch and this '
-                            f'one logs {len(new_row.split())} (the per-keypoint columns differ between the two '
-                            f'datasets), so training_losses.txt starts at epoch {ith_epoch} instead of carrying the '
-                            f'previous curve over. The full history is still in the loaded run\'s own directory.')
-                    pending_history = []
-                file_output.writelines(new_row)
+                    new_row = '%.6f %.6f %.6f %.6f %.4f %s %s %s %s \n' % (
+                        ave_loss_train, ave_rmse_train, ave_loss_eval, ave_rmse_eval,
+                        model_scheduler.get_last_lr()[0],
+                        loss_per_kp_train_str, rmse_per_kp_train_str,
+                        loss_per_kp_eval_str,  rmse_per_kp_eval_str
+                    )
+                    _write_report_row(None, new_row)
 
                 # Log to TensorBoard
                 writer.add_scalar('Loss/train', ave_loss_train, global_step=ith_epoch)
@@ -826,10 +877,13 @@ def my_app(_cfg: DictConfig) -> None:
                 # Log per-keypoint losses and RMSEs
                 if ave_loss_per_kp is not None:
                     if isinstance(ave_loss_per_kp, dict):
-                        for kp_name, kp_loss in ave_loss_per_kp.items():
-                            writer.add_scalar(f'Loss_per_kp_eval/{kp_name}', kp_loss, global_step=ith_epoch)
-                        for kp_name, kp_rmse in ave_rmse_per_kp.items():
-                            writer.add_scalar(f'RMSE_per_kp_eval/{kp_name}', kp_rmse, global_step=ith_epoch)
+                        # Keys are (dataset_origin, keypoint_name) tuples -- tag per dataset so
+                        # TensorBoard groups them (and so two datasets sharing a keypoint name,
+                        # e.g. both having "nose", don't land on the same tag).
+                        for (ds_name, kp_name), kp_loss in ave_loss_per_kp.items():
+                            writer.add_scalar(f'Loss_per_kp_eval/{ds_name}/{kp_name}', kp_loss, global_step=ith_epoch)
+                        for (ds_name, kp_name), kp_rmse in ave_rmse_per_kp.items():
+                            writer.add_scalar(f'RMSE_per_kp_eval/{ds_name}/{kp_name}', kp_rmse, global_step=ith_epoch)
                     elif not is_multi_skeleton:
                         for kp_idx, kp_loss in enumerate(ave_loss_per_kp.cpu().numpy()):
                             kp_name = dataset_constants.KEYPOINTS[kp_idx]
@@ -865,9 +919,9 @@ def my_app(_cfg: DictConfig) -> None:
                                      f'(improvement #{n_best_saves})')
 
         if ith_epoch % 50 == 0 or ith_epoch == start_epoch + _cfg.training.epochs - 1:  # to flush
-            filename = file_output.name
-            file_output.close()
-            file_output = open(filename, 'a')
+            for fname in list(file_outputs.keys()):
+                file_outputs[fname].close()
+                file_outputs[fname] = open(fname, 'a')
 
     with torch.no_grad():
         # ave_loss_train, ave_rmse_train, _, _, _ = compute_loss(model, train_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
@@ -877,43 +931,56 @@ def my_app(_cfg: DictConfig) -> None:
         save_checkpoint(model, ith_epoch, optimizer, value_dict,
                         os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')), scheduler=model_scheduler)
 
-    file_output.close()
+    for fh in file_outputs.values():
+        fh.close()
+    if not file_outputs:
+        # No eval epoch ever ran (e.g. training.epochs < print_every) -- nothing was opened,
+        # but the legacy single file is still expected to exist (if empty) for the plotting
+        # step below, matching the pre-split behavior of always opening it eagerly.
+        fname = _report_filename(None)
+        open(fname, 'w').close()
+        file_outputs[fname] = None
 
     """Plot training curves"""
-    df = read_training_losses(f'training_losses.txt')
-    if df.shape[0] < 100:
-        offset = 0
-    else:
-        offset = 10
-
     plots_dir = os.path.join(outputdir, 'plots')
     os.makedirs(plots_dir, exist_ok=True)
 
-    with plt.style.context('dark_background'):
-        fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every, 
-                                              plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
-                                              keypoints=dataset_constants.KEYPOINTS)
-        fig_main.savefig(os.path.join(plots_dir, f'loss_dark.svg'), transparent=True)
-        plt.close(fig_main)
-        # Save per-keypoint figures
-        for idx, fig_kp in enumerate(figs_per_kp):
-            kp_name = dataset_constants.KEYPOINTS[idx] if idx < len(dataset_constants.KEYPOINTS) else f'kp_{idx}'
-            fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}_dark.svg'), transparent=True)
-            plt.close(fig_kp)
-    
     # Handle seaborn style availability across different matplotlib versions
     style_name = 'seaborn' if 'seaborn' in plt.style.available else 'seaborn-v0_8' if 'seaborn-v0_8' in plt.style.available else 'default'
-    with plt.style.context(style_name):
-        fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every,
-                                              plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
-                                              keypoints=dataset_constants.KEYPOINTS)
-        fig_main.savefig(os.path.join(plots_dir, f'loss.svg'))
-        plt.close(fig_main)
-        # Save per-keypoint figures
-        for idx, fig_kp in enumerate(figs_per_kp):
-            kp_name = dataset_constants.KEYPOINTS[idx] if idx < len(dataset_constants.KEYPOINTS) else f'kp_{idx}'
-            fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}.svg'))
-            plt.close(fig_kp)
+
+    # One pass per dataset report file: ds_key=None is the legacy single-dataset filename
+    # (report_columns has no entry for it, so it falls back to dataset_constants.KEYPOINTS,
+    # matching pre-split behavior exactly). Multi-skeleton runs get one plot set per dataset,
+    # suffixed with that dataset's name, instead of only ever plotting the first one.
+    for fname in file_outputs:
+        ds_key = next((ds for ds in report_columns if _report_filename(ds) == fname), None)
+        kp_labels = report_columns.get(ds_key, dataset_constants.KEYPOINTS)
+        suffix = f'_{_sanitize_report_name(ds_key)}' if ds_key else ''
+
+        df = read_training_losses(fname)
+        offset = 0 if df.shape[0] < 100 else 10
+
+        with plt.style.context('dark_background'):
+            fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every,
+                                                  plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
+                                                  keypoints=kp_labels)
+            fig_main.savefig(os.path.join(plots_dir, f'loss{suffix}_dark.svg'), transparent=True)
+            plt.close(fig_main)
+            for idx, fig_kp in enumerate(figs_per_kp):
+                kp_name = kp_labels[idx] if idx < len(kp_labels) else f'kp_{idx}'
+                fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}{suffix}_dark.svg'), transparent=True)
+                plt.close(fig_kp)
+
+        with plt.style.context(style_name):
+            fig_main, figs_per_kp = plot_training(df, offset=offset, print_every=print_every,
+                                                  plot_per_keypoint=_cfg.training.get('plot_per_keypoint', False),
+                                                  keypoints=kp_labels)
+            fig_main.savefig(os.path.join(plots_dir, f'loss{suffix}.svg'))
+            plt.close(fig_main)
+            for idx, fig_kp in enumerate(figs_per_kp):
+                kp_name = kp_labels[idx] if idx < len(kp_labels) else f'kp_{idx}'
+                fig_kp.savefig(os.path.join(plots_dir, f'loss_per_keypoint_{kp_name}{suffix}.svg'))
+                plt.close(fig_kp)
 
     ### AUTO TEST TRIGGER
     if _cfg.training.get('auto_test', False):

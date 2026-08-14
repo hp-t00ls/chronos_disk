@@ -44,10 +44,14 @@ def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     
     return rmse_per_kp
 
-def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None):
+def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None, batch_dataset_names=None):
     """
     data, de_out, mask_holes_tensor: (BK, T, D)
     group_ids: (BK,) -- which skeleton instance each row belongs to
+    batch_dataset_names: (BK,) optional -- which dataset/config each row came from. When given,
+        the per-keypoint dict is keyed by (dataset_name, keypoint_name) instead of keypoint_name
+        alone, so two datasets that happen to share a keypoint name (e.g. both have "nose")
+        don't get silently averaged together.
     """
     sq_err = ((de_out - data) ** 2) * mask_holes_tensor          # (BK, T, D)
     sq_err_time = torch.sum(sq_err[:, 1:, :], dim=2)             # (BK, T-1) -- sum over D
@@ -77,11 +81,15 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
 
         sq_err_dict = {}
         n_missing_dict = {}
-        # ZIP safely maps the names to the exact length of the batch rows
-        for kp_name, sq_err_val, n_miss in zip(batch_kp_names, row_sq_err_host, row_n_missing_host):
-            sq_err_dict[kp_name] = sq_err_dict.get(kp_name, 0.0) + sq_err_val
-            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss
-            
+        # ZIP safely maps the names to the exact length of the batch rows. Key on
+        # (dataset_name, keypoint_name) when dataset origin is available so same-named
+        # keypoints from different datasets don't collide into one entry.
+        row_keys = zip(batch_dataset_names, batch_kp_names) if batch_dataset_names is not None \
+            else batch_kp_names
+        for key, sq_err_val, n_miss in zip(row_keys, row_sq_err_host, row_n_missing_host):
+            sq_err_dict[key] = sq_err_dict.get(key, 0.0) + sq_err_val
+            n_missing_dict[key] = n_missing_dict.get(key, 0) + n_miss
+
         rmse_per_kp_dict = {}
         for k in sq_err_dict:
             if n_missing_dict[k] > 0:
@@ -155,7 +163,7 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
     return loss, loss_original, loss_per_kp
 
 def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None,
-                  channel_mask=None):
+                  channel_mask=None, batch_dataset_names=None):
     loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
     if cfg.training.loss.get('mask'):
         mask_loss = mask_holes_tensor[:, 1:, :]
@@ -208,10 +216,14 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
 
         loss_sum_dict = {}
         n_missing_dict = {}
-        # ZIP safely maps the names to the exact length of the batch rows
-        for kp_name, loss_val, n_miss in zip(batch_kp_names, row_loss_sum_host, row_n_missing_host):
-            loss_sum_dict[kp_name] = loss_sum_dict.get(kp_name, 0.0) + loss_val
-            n_missing_dict[kp_name] = n_missing_dict.get(kp_name, 0) + n_miss
+        # ZIP safely maps the names to the exact length of the batch rows. Key on
+        # (dataset_name, keypoint_name) when dataset origin is available so same-named
+        # keypoints from different datasets don't collide into one entry.
+        row_keys = zip(batch_dataset_names, batch_kp_names) if batch_dataset_names is not None \
+            else batch_kp_names
+        for key, loss_val, n_miss in zip(row_keys, row_loss_sum_host, row_n_missing_host):
+            loss_sum_dict[key] = loss_sum_dict.get(key, 0.0) + loss_val
+            n_missing_dict[key] = n_missing_dict.get(key, 0) + n_miss
             
         loss_per_kp_dict = {}
         for k in loss_sum_dict:
@@ -357,6 +369,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         if cfg.network.type == 'chronos_disk':
             group_ids_local = kwargs.get('group_ids', None)
             batch_kp_names = kwargs.get('batch_kp_names', None)
+            batch_dataset_names = kwargs.get('batch_dataset_names', None)
             if group_ids_local is None:
                 raise ValueError("chronos_disk requires group_ids for tokenized training.")
 
@@ -368,13 +381,15 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 mask_holes_tensor = mask_holes_tensor * channel_mask.unsqueeze(1).to(mask_holes_tensor.dtype)
 
             rmse, rmse_per_kp = _rmse_mixed_k(
-                data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names
+                data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names,
+                batch_dataset_names=batch_dataset_names
             )
             loss, loss_original, loss_per_kp = _loss_mixed_k(
                 data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg,
                 attention_mask=kwargs.get('attention_mask', None),
                 batch_kp_names=batch_kp_names,
-                channel_mask=channel_mask
+                channel_mask=channel_mask,
+                batch_dataset_names=batch_dataset_names
             )
         else:
             n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
@@ -600,6 +615,8 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
             extra_kwargs['channel_mask'] = data_dict['channel_mask'].to(device)
         if 'batch_kp_names' in data_dict:
             extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
+        if 'batch_dataset_names' in data_dict:
+            extra_kwargs['batch_dataset_names'] = data_dict['batch_dataset_names']
 
         max_len = (data_full.shape[0])
         data_full = data_full[:max_len]

@@ -296,6 +296,15 @@ class ParentDataset(data.Dataset):
         self.data_dict = {}
         self.file_path = file
         self.group_name = group_name
+        # Identity used to route this sample's loss back to the right dataset when several
+        # datasets/configs are trained together (dataset.group): the outer dataset name (its
+        # folder under datasets/) plus, for h5, the config sub-group within it, since a single
+        # h5 file can hold several configs with different keypoint sets (see 'keypoints' in
+        # grp.attrs below). group_name is f'{split_name}/{config_name}' for h5, None for npz --
+        # npz has no config nesting, so its dataset_origin is just the dataset name.
+        _dataset_name = os.path.basename(os.path.dirname(file)) if file else 'dataset'
+        _config_name = group_name.split('/', 1)[1] if group_name and '/' in group_name else None
+        self.dataset_origin = f'{_dataset_name}__{_config_name}' if _config_name else _dataset_name
         self.h5_file = None  # Worker-specific file handle for lazy loading
         self.is_lazy = False # Flag for downstream child classes
         self.keypoint_names = dataset_constants.KEYPOINTS
@@ -466,7 +475,8 @@ class ParentDataset(data.Dataset):
                       index=torch_index,
                       min_sample=torch_min,
                       max_sample=torch_max,
-                      keypoints=self.keypoint_names)
+                      keypoints=self.keypoint_names,
+                      dataset_origin=self.dataset_origin)
 
         if 'VI_angle' in self.kwargs:
             torch_angle = torch.from_numpy(np.array([self.kwargs['VI_angle']])).type(torch.float)
@@ -1066,6 +1076,7 @@ def chronos_collate_fn(samples, max_divider=None):
     batch_max_divider = max_divider if max_divider is not None else max(s['X'].shape[-1] for s in samples)
     x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
     batch_kp_names = []
+    batch_dataset_names = []  # one entry per keypoint-row, mirrors batch_kp_names
     indices = []  # <--- NEW: one entry per sample, not per keypoint-row
 
     for group_id, s in enumerate(samples):
@@ -1077,6 +1088,12 @@ def chronos_collate_fn(samples, max_divider=None):
         # Extract the keypoint names for this specific skeleton
         if 'keypoints' in s:
             batch_kp_names.extend(s['keypoints'])
+
+        # Same dataset_origin repeated for every keypoint-row of this sample, so it lines up
+        # 1:1 with batch_kp_names/group_ids -- lets loss aggregation split by dataset instead
+        # of merging same-named keypoints across different datasets.
+        if 'dataset_origin' in s:
+            batch_dataset_names.extend([s['dataset_origin']] * K_i)
 
         # Track this sample's original dataset index (for downstream un-flattening)
         if 'index' in s:
@@ -1138,6 +1155,8 @@ def chronos_collate_fn(samples, max_divider=None):
         batch['x_supp'] = torch.cat(x_supp_rows, dim=0)
     if batch_kp_names:
         batch['batch_kp_names'] = batch_kp_names
+    if batch_dataset_names:
+        batch['batch_dataset_names'] = batch_dataset_names
     if indices:
         batch['index'] = torch.cat(indices, dim=0)  # <--- NEW: shape (n_samples_in_batch,)
 
