@@ -41,6 +41,14 @@ CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right
 # for anything that treats a side as anatomical -- left/right-aware augmentation or mirroring,
 # or comparing a side to a 3D cohort like SDANNCE -- and not for imputation itself.
 MARS_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
+# MARS ships a per-(frame, keypoint) detector confidence and no NaN whatsoever, so at 0.0 (kept
+# here rather than exposed as a config knob) the cohort has zero missing data. Raising this turns
+# low-confidence detections into genuine gaps for DISK to impute -- not interchangeable with
+# DLC_LIKELIHOOD_THRESHOLD_DEFAULT, since MARS scores sit around a median of ~0.72 (roughly
+# 6-12% fall below 0.5, 1-6% below 0.3), so 0.8 there would blank more than half the dataset.
+# Deliberately not config-driven: this threshold needs per-dataset judgement, not a casual CLI
+# override -- change it here if a run genuinely needs a different value.
+MARS_SCORE_THRESHOLD_DEFAULT = 0.0
 # SDANNCE rat23 skeleton, in the file's own joint order -- read out of the Label3D
 # 'skeleton.joint_names' field shipped with the dataset rather than hardcoded from a paper.
 SDANNCE_KEYPOINTS = ['Snout', 'EarL', 'EarR', 'SpineF', 'SpineM', 'SpineL', 'TailBase',
@@ -428,7 +436,7 @@ def find_hole_nan(mask):
     return out  # returns a list of tuples (start, length_nan, keypoint_name)
 
 
-def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_threshold=0.0):
+def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_threshold=MARS_SCORE_THRESHOLD_DEFAULT):
     """
     :args f: (str) path to data file
 
@@ -1039,8 +1047,7 @@ def create_dataset(_cfg: DictConfig) -> None:
             f = _cfg.input_files[i_file]
             try:
                 data, keypoints, quality_mask = open_and_extract_data(
-                    f, _cfg.file_type, _cfg.dlc_likelihood_threshold,
-                    mars_score_threshold=_cfg.get('mars_score_threshold', 0.0))
+                    f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
             except Exception as e:
                 logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
                 continue
@@ -1123,8 +1130,11 @@ def create_dataset(_cfg: DictConfig) -> None:
             # vouches for -- see max_dist_over_frames. Passed down to every _append_to_h5_partition
             # call for this file so the scale constant is not set by tracking artifacts. None for
             # formats without a quality flag, which keeps their existing behaviour exactly.
+            # Always used when available (currently only pairs_csv, via PAIR-R24M's
+            # goodFrame_{animal} column) -- not config-driven, since computing this scale constant
+            # from untrusted frames is never actually desirable, only ever a debugging fallback.
             max_dist_override = None
-            if quality_mask is not None and _cfg.get('use_quality_frames', True):
+            if quality_mask is not None:
                 max_dist_override = max_dist_over_frames(data, quality_mask)
                 if max_dist_override is None:
                     logging.warning(f'[CREATE_DATASET] {f}: no usable trusted frame for '

@@ -31,23 +31,6 @@ drop_keypoints: # should be a list with formatting like the input_files entry
 random_kp: false
 random_kp_seed: 42
 
-# When the source dataset ships a per-frame quality flag (currently only pairs_csv, via
-# PAIR-R24M's goodFrame_{animal} column), compute the max_dist_bw_keypoints scale constant --
-# the one NormalizeCube divides by -- from the trusted frames only. Frames flagged bad include
-# marker-tracking failures that put two markers of the same rat ~50 cm apart, and since the
-# constant is a MAX, a single such frame sets it for the whole dataset (measured: 509 mm with
-# all frames vs 212 mm at p99). Set to false to compute it from every frame instead.
-# No effect on formats without a quality flag, and it never filters the data itself.
-use_quality_frames: true
-
-# mars_json only. MARS ships a per-(frame, keypoint) detector confidence and no NaN whatsoever,
-# so at 0.0 (the default) the cohort has zero missing data. Raise it to turn low-confidence
-# detections into genuine gaps for DISK to impute. Choose the value deliberately: MARS scores
-# sit around a median of ~0.72, and roughly 6-12% fall below 0.5 / 1-6% below 0.3, so this is
-# NOT interchangeable with dlc_likelihood_threshold (default 0.8), which would blank more than
-# half the dataset.
-mars_score_threshold: 0.0
-
 # sequential: true splits EACH input file along its own timeline into 70/15/15 train/val/test,
 # so every recording (and, for calms21_json, every individual mouse) appears in all three
 # splits -- same session in train and test, which makes evaluation optimistic.
