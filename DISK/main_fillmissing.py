@@ -170,8 +170,8 @@ def my_app(_cfg: DictConfig) -> None:
         # group REPLACES name entirely when set -- it is not added to it -- so a dataset.name
         # left over from a previous run (e.g. still pointing at a pretraining dataset) is
         # silently ignored rather than combined with dataset.group. Easy to miss since the only
-        # visible symptom is an unexpected step count; error loudly instead of quietly training on
-        # the wrong data.
+        # visible symptom is an unexpected step count; error and stop instead of quietly training
+        # on the wrong data for however long it takes someone to notice and Ctrl+C it.
         if _cfg.dataset.name:
             logging.error(
                 f"dataset.group is set ({dataset_group}), which takes priority over dataset.name "
@@ -181,6 +181,7 @@ def my_app(_cfg: DictConfig) -> None:
                 f"list every dataset you want (dataset.name included) inside dataset.group if you "
                 f"meant to combine them."
             )
+            sys.exit(1)
     else:
         name = _cfg.dataset.name
         dataset_group = [name] if isinstance(name, str) else list(name)
