@@ -169,6 +169,18 @@ def my_app(_cfg: DictConfig) -> None:
     # downstream that expects primary_dataset_name to be a path-like string breaks.
     if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
         dataset_group = list(_cfg.dataset.group)
+        # group REPLACES name entirely when set -- it is not added to it -- so a dataset.name
+        # left over from a previous run (e.g. still pointing at a pretraining dataset) is
+        # silently ignored rather than combined with dataset.group. Easy to miss since the only
+        # visible symptom is an unexpected step count; warn loudly instead.
+        if _cfg.dataset.name:
+            logging.warning(
+                f"dataset.group is set ({dataset_group}), which takes priority over dataset.name "
+                f"({_cfg.dataset.name}) -- dataset.name is being IGNORED entirely for this run, "
+                f"not combined with dataset.group. Clear dataset.group if you meant to train on "
+                f"dataset.name alone, or list every dataset you want (dataset.name included) "
+                f"inside dataset.group if you meant to combine them."
+            )
     else:
         name = _cfg.dataset.name
         dataset_group = [name] if isinstance(name, str) else list(name)
