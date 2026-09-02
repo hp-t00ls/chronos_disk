@@ -311,25 +311,47 @@ def my_app(_cfg: DictConfig) -> None:
     # 3D-trained model on a 2D dataset being the usual case). Build at the checkpoint's width
     # and let the collate zero-pad this group's coordinates up to it -- the channel_mask
     # emitted alongside keeps the padded channels out of the loss and the RMSE.
+    # channel_widen, when set, tells load_checkpoint (below, once the model exists) to copy the
+    # checkpoint's narrower in_proj/out_proj weights into the matching channels of the wider
+    # model instead of a strict (shape-mismatched) load -- see widen_and_load_chronos_checkpoint.
+    channel_widen = None
     checkpoint_to_load = find_checkpoint_file(os.path.join(basedir, _cfg.training.load)) if _cfg.training.load else None
     if 'chronos_disk' in net_type and checkpoint_to_load is not None:
         checkpoint_divider = get_checkpoint_model_divider(checkpoint_to_load, device='cpu')
         if checkpoint_divider is not None and checkpoint_divider != group_max_divider:
             if checkpoint_divider < group_max_divider:
-                logging.error(
+                # Opt-in: a checkpoint pretrained on fewer coordinate channels (e.g. 2D) can be
+                # widened onto a group that needs more (e.g. adds a 3D dataset) by keeping the
+                # trained x/y weights and leaving the new z channel at its random init, rather
+                # than refusing outright. Off by default since it changes what "resuming a
+                # checkpoint" means -- the new channel starts cold, it isn't really "resumed".
+                if not _cfg.training.get('allow_channel_widen', False):
+                    logging.error(
+                        f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                        f"channels, but this dataset group needs {group_max_divider}. The narrower "
+                        f"checkpoint has no weights for the extra channel(s), so it cannot be loaded here. "
+                        f"Train from scratch on this group, point training.load at a model trained with "
+                        f"at least {group_max_divider} channels, or set training.allow_channel_widen=True "
+                        f"to keep the trained channels and randomly initialize the rest."
+                    )
+                    sys.exit(1)
+                logging.info(
                     f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
-                    f"channels, but this dataset group needs {group_max_divider}. The narrower "
-                    f"checkpoint has no weights for the extra channel(s), so it cannot be loaded here. "
-                    f"Train from scratch on this group, or point training.load at a model trained with "
-                    f"at least {group_max_divider} channels."
+                    f"channels and this dataset group needs {group_max_divider}. training.allow_channel_widen "
+                    f"is set: building the model at {group_max_divider} channels, copying the checkpoint's "
+                    f"trained weights into channels 0-{checkpoint_divider - 1} and leaving "
+                    f"{checkpoint_divider}-{group_max_divider - 1} at their random initialization."
                 )
-                sys.exit(1)
-            logging.info(
-                f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
-                f"channels and this dataset group has {group_max_divider}; building the model with "
-                f"{checkpoint_divider} channels and zero-padding the data up to it."
-            )
-            group_max_divider = checkpoint_divider
+                channel_widen = (checkpoint_divider, group_max_divider, int(_cfg.feed_data.mask))
+                # group_max_divider stays as this group's own (wider) requirement -- unlike the
+                # branch below, there is no fixed checkpoint width to defer to here.
+            else:
+                logging.info(
+                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                    f"channels and this dataset group has {group_max_divider}; building the model with "
+                    f"{checkpoint_divider} channels and zero-padding the data up to it."
+                )
+                group_max_divider = checkpoint_divider
 
     # Failsafe in case nothing loaded at all
     if len(train_datasets) == 0:
@@ -594,7 +616,7 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info(f'Loading model weights from {os.path.basename(checkpoint_to_load)}')
         start_epoch, loaded_print_every = load_checkpoint(
             model, None, checkpoint_to_load,
-            device, scheduler=None, cfg=_cfg
+            device, scheduler=None, cfg=_cfg, channel_widen=channel_widen
         )
         start_epoch += 1
     elif _cfg.training.load:

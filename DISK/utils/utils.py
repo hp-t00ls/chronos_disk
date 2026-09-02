@@ -222,12 +222,73 @@ def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=No
     checkpoint.update(dict_)
     torch.save(checkpoint, PATH)
 
-def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True, cfg=None):
+def widen_and_load_chronos_checkpoint(model, state_dict, old_divider, new_divider, has_mask):
+    """
+    Load a chronos_disk checkpoint trained with `old_divider` coordinate channels (e.g. a 2D
+    dataset) into a freshly-constructed model built at `new_divider` channels (e.g. this run's
+    dataset.group also needs a 3D dataset's width). in_proj/out_proj are the only layers whose
+    shape depends on the channel count -- everything after them operates on the fixed d_model
+    width, so widening is a purely local edit to those two layers. The new coordinate channel(s)
+    stay at the fresh model's own random init; old channels get the checkpoint's trained weights
+    copied in verbatim, so x/y keep their pretrained start while z learns from scratch.
+
+    in_proj.bias is NOT divider-dependent (nn.Linear bias is (d_model,) regardless of input
+    width), so it loads normally along with every other key -- only in_proj.weight (extra input
+    columns) and out_proj.weight/out_proj.bias (extra output rows) need surgery.
+
+    Column/row layout: in_proj's input is [coord_0, ..., coord_{divider-1}, (mask)] -- the mask
+    column, if enabled, sits after all coordinate columns, so it shifts from index old_divider
+    to index new_divider once the new coordinate column(s) are inserted before it. out_proj's
+    output rows map 1:1 to coordinate channels with no mask row to shift.
+    """
+    sd = dict(state_dict)
+    in_w = sd.pop('in_proj.weight')
+    out_w = sd.pop('out_proj.weight')
+    out_b = sd.pop('out_proj.bias')
+
+    # Every remaining key (attention blocks, time embedding, in_proj.bias, ...) is identical
+    # shape regardless of divider, so it loads verbatim. strict=False only because in_proj.weight/
+    # out_proj.weight/out_proj.bias were deliberately popped above, not to mask other mismatches.
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+    still_missing = [k for k in missing if k not in ('in_proj.weight', 'out_proj.weight', 'out_proj.bias')]
+    if still_missing or unexpected:
+        raise RuntimeError(
+            f"widen_and_load_chronos_checkpoint: unexpected state_dict mismatch beyond the "
+            f"divider-dependent layers -- missing={still_missing}, unexpected={unexpected}"
+        )
+
+    with torch.no_grad():
+        model.in_proj.weight[:, :old_divider] = in_w[:, :old_divider]
+        if has_mask:
+            model.in_proj.weight[:, new_divider] = in_w[:, old_divider]
+
+        model.out_proj.weight[:old_divider, :] = out_w
+        model.out_proj.bias[:old_divider] = out_b
+
+    logging.info(
+        f"Widened checkpoint from {old_divider} to {new_divider} coordinate channels: copied "
+        f"trained weights for channels 0-{old_divider - 1}, left channels "
+        f"{old_divider}-{new_divider - 1} at their random initialization."
+    )
+
+
+def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True, cfg=None,
+                     channel_widen=None):
+    """
+    :param channel_widen: optional (old_divider, new_divider, has_mask) -- when set, load the
+        checkpoint's in_proj/out_proj into the matching channels of a model built wider than the
+        checkpoint was trained at, instead of a strict (shape-mismatched) load. See
+        widen_and_load_chronos_checkpoint.
+    """
     data = torch.load(PATH, map_location=torch.device(device))
 
     if load_model_weights:
-        model.load_state_dict(data['model_state_dict'])
-        logging.info(f"Loaded full model state dict from {PATH}.")
+        if channel_widen is not None:
+            old_divider, new_divider, has_mask = channel_widen
+            widen_and_load_chronos_checkpoint(model, data['model_state_dict'], old_divider, new_divider, has_mask)
+        else:
+            model.load_state_dict(data['model_state_dict'])
+            logging.info(f"Loaded full model state dict from {PATH}.")
 
     if optimizer is not None:
         try:

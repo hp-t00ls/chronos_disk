@@ -1070,7 +1070,8 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
         'mars_json': 'confidence score',
     }
 
-    def summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate):
+    def summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate,
+                                  animal=None):
         data = np.asarray(data)
         n_frames, n_keypoints, n_dimensions = data.shape
         missing_values = np.isnan(data).sum()
@@ -1090,6 +1091,7 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             "Source_Path": os.path.abspath(filepath),
             "Cohort": cohort_name,
             "File_Type": file_type,
+            "Animal": animal,
             "Animal_ID": animal_id if animal_id else None,
             "N_Keypoints": n_keypoints,
             "N_Dimensions": n_dimensions,
@@ -1113,7 +1115,8 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             file_list = config[0]
             file_type = config[1]
             sampling_rate = config[2] if len(config) > 2 else None
-            
+            animal = config[3] if len(config) > 3 else None
+
             cohort_rows = []
             n_missing, n_errors = 0, 0
 
@@ -1124,10 +1127,11 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
 
                 try:
                     data_dict, kp_dict = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
-                    
+
                     for animal_id, data in data_dict.items():
                         keypoints = kp_dict[animal_id]
-                        row = summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate)
+                        row = summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints,
+                                                        sampling_rate, animal=animal)
                         cohort_rows.append(row)
 
                 except Exception as e:
@@ -1233,6 +1237,66 @@ def _(np, os, pd):
     return (aggregate_cohort_configs,)
 
 @app.cell
+def _(np, os, pd):
+    def build_cohort_overview_table(combined_metadata_df, output_path=None):
+        """
+        One row per cohort, summarizing across every file/animal row belonging to it:
+          - Animal: the manually-supplied species/animal label (cohorts_configuration's 4th
+            tuple element, same mechanism as Sampling_Rate_Hz's 3rd element) -- None until
+            filled in there.
+          - Total_Frames: sum of File_Length across the whole cohort.
+          - Sampling_Rate_Hz / N_Dimensions: taken from the cohort's own metadata (constant
+            within a cohort in practice; the first non-null value is used defensively in case
+            a row is missing it).
+          - Max_Animals_Per_Sample: the largest number of distinct animal rows that share one
+            Source_Path -- i.e. how many animals the busiest single source file in this cohort
+            actually contains (2 for PAIRS/SDANNCE/MARS/CalMS21, up to 3 for MABe22, 1 for
+            single-animal formats like Bogna/rat7M/Rodent3D).
+          - N_Distinct_Keypoint_Configs / Keypoint_Configs: how many distinct keypoint sets
+            appear in the cohort, and what they are -- more than one means the cohort itself is
+            heterogeneous (e.g. Bogna's per-recording marker dropout produces several configs).
+          - Avg_Missing_Data_Pct: mean Missing_Data_Pct across the cohort's files.
+          - N_Files: number of file/animal rows contributing to this cohort.
+        """
+        if combined_metadata_df.empty:
+            print("DataFrame is empty, cannot build cohort overview.")
+            return pd.DataFrame()
+
+        def _first_non_null(s):
+            s = s.dropna()
+            return s.iloc[0] if len(s) else None
+
+        rows = []
+        for cohort_name, group in combined_metadata_df.groupby('Cohort'):
+            distinct_configs = sorted(group['Keypoint_Config'].unique())
+            rows.append({
+                'Cohort': cohort_name,
+                'Animal': _first_non_null(group['Animal']) if 'Animal' in group else None,
+                'Total_Frames': int(group['File_Length'].sum()),
+                'Sampling_Rate_Hz': _first_non_null(group['Sampling_Rate_Hz']),
+                'N_Dimensions': _first_non_null(group['N_Dimensions']),
+                # Rows sharing one Source_Path are the animals extracted from that one source
+                # file (see expand_*_input_files in create_dataset.py) -- the busiest file's
+                # animal count is this cohort's max.
+                'Max_Animals_Per_Sample': int(group.groupby('Source_Path').size().max()),
+                'N_Distinct_Keypoint_Configs': len(distinct_configs),
+                'Keypoint_Configs': '; '.join(distinct_configs),
+                'Avg_Missing_Data_Pct': round(group['Missing_Data_Pct'].mean(), 2),
+                'N_Files': len(group),
+            })
+
+        overview_df = pd.DataFrame(rows).sort_values('Cohort').reset_index(drop=True)
+
+        if output_path:
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+            overview_df.to_csv(output_path, sep='\t', index=False)
+            print(f"Cohort overview table saved to: {output_path}")
+
+        return overview_df
+
+    return (build_cohort_overview_table,)
+
+@app.cell
 def _(
     CP1A_clb, CP1B_clb, INH1A_clb, INH2B_clb, MoS1aD_clb,
     CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
@@ -1240,76 +1304,86 @@ def _(
     MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
     PAIRS, MARS, s_DANNCE, MABE22_mouse,
     rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
-    export_cohort_metadata_to_tsv, aggregate_cohort_configs,
+    export_cohort_metadata_to_tsv, aggregate_cohort_configs, build_cohort_overview_table,
     ):
-    # Map all the cohorts to the correct 'file_type' string parameter
+    # Map all the cohorts to the correct 'file_type' string parameter. Tuple is
+    # (file_list, file_type, sampling_rate, animal) -- sampling_rate and animal are both
+    # manually-sourced (see the per-cohort comments for sampling_rate's evidence); fill in
+    # animal the same way, e.g. 'mouse' / 'rat'. None until filled in.
     cohorts_configuration = {
         ############# BOGNA DATASETS #############
         # Climbing
-        'CP1A_clb': (CP1A_clb, 'mat_qualisys'),
-        'CP1B_clb': (CP1B_clb, 'mat_qualisys'),
-        'INH1A_clb': (INH1A_clb, 'mat_qualisys'),
-        'INH2B_clb': (INH2B_clb, 'mat_qualisys'),
-        'MoS1aD_clb': (MoS1aD_clb, 'mat_qualisys'),
+        'CP1A_clb': (CP1A_clb, 'mat_qualisys', None, None),
+        'CP1B_clb': (CP1B_clb, 'mat_qualisys', None, None),
+        'INH1A_clb': (INH1A_clb, 'mat_qualisys', None, None),
+        'INH2B_clb': (INH2B_clb, 'mat_qualisys', None, None),
+        'MoS1aD_clb': (MoS1aD_clb, 'mat_qualisys', None, None),
         # Open Field
-        'CP1A_fl2': (CP1A_fl2, 'mat_qualisys'),
-        'CP1B_fl2': (CP1B_fl2, 'mat_qualisys'),
-        'INH1A_fl2': (INH1A_fl2, 'mat_qualisys'),
-        'INH2B_fl2': (INH2B_fl2, 'mat_qualisys'),
-        'MoS1aD_fl2': (MoS1aD_fl2, 'mat_qualisys'),
+        'CP1A_fl2': (CP1A_fl2, 'mat_qualisys', None, None),
+        'CP1B_fl2': (CP1B_fl2, 'mat_qualisys', None, None),
+        'INH1A_fl2': (INH1A_fl2, 'mat_qualisys', None, None),
+        'INH2B_fl2': (INH2B_fl2, 'mat_qualisys', None, None),
+        'MoS1aD_fl2': (MoS1aD_fl2, 'mat_qualisys', None, None),
         # TRM
-        'MoS1aD_TRM1': (MoS1aD_TRM1, 'mat_qualisys'),
-        'MoS1aD_TRM2_5': (MoS1aD_TRM2_5, 'mat_qualisys'),
-        'MoS1aD_TRM5': (MoS1aD_TRM5, 'mat_qualisys'),
-        'MoS1aD_TRM10': (MoS1aD_TRM10, 'mat_qualisys'),
-        'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys'),
-        'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys'),
-        'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys'),
-        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys'), 
+        'MoS1aD_TRM1': (MoS1aD_TRM1, 'mat_qualisys', None, None),
+        'MoS1aD_TRM2_5': (MoS1aD_TRM2_5, 'mat_qualisys', None, None),
+        'MoS1aD_TRM5': (MoS1aD_TRM5, 'mat_qualisys', None, None),
+        'MoS1aD_TRM10': (MoS1aD_TRM10, 'mat_qualisys', None, None),
+        'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys', None, None),
+        'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys', None, None),
+        'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys', None, None),
+        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys', None, None),
         ##############
         # Rat7M
-        'rat7M': (rat7M, 'mat_dannce'),
+        'rat7M': (rat7M, 'mat_dannce', None, None),
         # Rodent3D
-        'rodent3D': (rodent3D, 'rodent3d_csv'),
+        'rodent3D': (rodent3D, 'rodent3d_csv', None, None),
         # PAIRS -- 30 Hz per the PAIR-R24M README ("stored per timepoint at 30 Hz"), and
         # 108000 frames == exactly 1 h per recording. The third tuple element is the sampling
         # rate; without it the Sampling_Rate_Hz column comes out empty.
-        'PAIRS': (PAIRS, 'pairs_csv', 30),
+        'PAIRS': (PAIRS, 'pairs_csv', 30, None),
         # MARS -- 30 Hz read straight from the .seq video header (frame_rate = 30.0), whose
         # allocated_frames also matches the pose json length exactly.
-        'MARS': (MARS, 'mars_json', 30),
+        'MARS': (MARS, 'mars_json', 30, None),
         # SDANNCE -- 50 Hz, verified from frametimes.npy, whose second row holds real
         # timestamps: median dt = 0.020015 s (49.96 Hz), giving 90000 frames = 1801 s = 30 min.
         # This is the one cohort here that is NOT 30 Hz; do not copy a neighbour's value.
-        's_DANNCE': (s_DANNCE, 'sdannce_mat', 50),
+        's_DANNCE': (s_DANNCE, 'sdannce_mat', 50, None),
         # MABe22 mouse triplets -- 30 Hz, per the dataset documentation ("1 minute each at
         # 30 Hz") and consistent with every clip being exactly 1800 frames.
-        'MABE22_mouse': (MABE22_mouse, 'mabe_npy', 30),
+        'MABE22_mouse': (MABE22_mouse, 'mabe_npy', 30, None),
         # CRIM13 -- verified: the distributed mp4s report 30.000 fps, and 9000 frames is exactly
         # 300 s, matching the dataset's 5 min clips.
-        'CRIM13': (crim13, 'crim13_csv', 30),
+        'CRIM13': (crim13, 'crim13_csv', 30, None),
         # CalMS21 -- 30 Hz, the documented rate for the CalMS21 release; the tracking comes from
         # the same top-view MARS recordings verified above. Matches original_freq: 30 in the
         # existing CalMS21 dataset configs.
-        'CalMS21_task1': (CalMS21_task1, 'calms21_json', 30),
-        'CalMS21_task2': (CalMS21_task2, 'calms21_json', 30),
-        'CalMS21_task3': (CalMS21_task3, 'calms21_json', 30),
+        'CalMS21_task1': (CalMS21_task1, 'calms21_json', 30, None),
+        'CalMS21_task2': (CalMS21_task2, 'calms21_json', 30, None),
+        'CalMS21_task3': (CalMS21_task3, 'calms21_json', 30, None),
     }
 
     # 1. Generate the raw TSV files
     combined_metadata_df = export_cohort_metadata_to_tsv(
-        cohorts_dict=cohorts_configuration, 
+        cohorts_dict=cohorts_configuration,
         output_dir='./results/big_picture/cohort_metadata_tsvs'
     )
-    
+
     # 2. Generate the aggregated Big Picture TSV AND the Mapping TSV
     aggregated_df, mapping_df = aggregate_cohort_configs(
         combined_metadata_df=combined_metadata_df,
         output_path='./results/big_picture/bogna_aggregated_cohorts_summary.tsv'
     )
-    
-    # Return all three to Marimo so they can be viewed in the app
-    return combined_metadata_df, aggregated_df, mapping_df
+
+    # 3. Generate the per-cohort overview table (one row per cohort: total frames, sampling
+    # rate, animal, max animals per sample, keypoint configs, missing data, dimensionality)
+    overview_df = build_cohort_overview_table(
+        combined_metadata_df=combined_metadata_df,
+        output_path='./results/big_picture/cohort_overview.tsv'
+    )
+
+    # Return all four to Marimo so they can be viewed in the app
+    return combined_metadata_df, aggregated_df, mapping_df, overview_df
 
 
 @app.cell
