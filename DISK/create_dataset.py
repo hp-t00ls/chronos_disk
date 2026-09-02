@@ -328,9 +328,12 @@ def compute_partition_groups(input_files, file_type):
     animals share the source-file prefix, which matters more there than anywhere else -- the two
     animals are in the same arena at the same timestamps, so letting an1 land in train and an2
     in test would leak the test session's behaviour (and its social interaction partner)
-    straight into training. NOTE this only has any effect when sequential is
-    false -- the sequential branch of the main loop splits every file across all three
-    partitions by time and ignores the per-file assignment entirely.
+    straight into training. When sequential is false, this group index picks the WHOLE group's
+    single partition (group_index % 10, see the main per-file loop) -- the group never gets time-
+    sliced at all. When sequential is true, the main loop instead uses this same group index to
+    key group_split_boundaries, so every animal in the group gets IDENTICAL 70/15/15 time cutoffs
+    instead of each computing its own from its own (NaN-modality-dependent) row count -- see the
+    note by group_split_boundaries for why per-animal cutoffs would otherwise drift apart.
     Every other format has exactly one file per group (group
     index == position among input_files), so this is a no-op there -- identical behavior to
     using i_file directly.
@@ -364,18 +367,28 @@ def chop_coordinates_in_timeseries(time_vect: np.array,
     times: 1D numpy array of the starting timepoint of these sequences
     """
 
-    breakpoints = np.where(np.diff(list(time_vect)) > 1)[0]
-    breakpoints = np.insert(breakpoints, 0, 0)  # add first point = index 0
-    breakpoints = np.insert(breakpoints, len(breakpoints),
-                            len(time_vect))  # add last point = index len of the vector
-    good_segments = np.where(np.diff(breakpoints) >= length)[0]  # is the segment longer than our lower bound
+    # gap_positions[k] = k means time_vect[k+1] - time_vect[k] > 1, i.e. a gap sits between
+    # compact indices k and k+1. Segments are built directly as (start, end) index pairs rather
+    # than via a "+1 past this breakpoint" convention applied uniformly to every entry -- the old
+    # version prepended a sentinel breakpoint of 0 to mark the sequence start and then added +1
+    # to EVERY breakpoint including that sentinel, which is only correct for a real gap (where
+    # breakpoints[k] is the LAST index before the gap, so +1 reaches the next segment's first
+    # index). The sentinel 0 already IS the first segment's first index, so +1 silently dropped
+    # every sequence's very first valid frame from its first segment. Building segment_starts/
+    # segment_ends explicitly sidesteps that: no shared offset that means different things
+    # depending on which entry it's applied to, and it stays correct even if a real gap happens
+    # to sit at compact index 0 (a lone valid frame immediately followed by a gap).
+    gap_positions = np.where(np.diff(list(time_vect)) > 1)[0]
+    segment_starts = np.concatenate(([0], gap_positions + 1))
+    segment_ends = np.concatenate((gap_positions + 1, [len(time_vect)]))
+    good_segments = np.where(segment_ends - segment_starts >= length)[0]  # is the segment longer than our lower bound
     dataset = []
     lengths = []
     times = []
     if len(good_segments) == 0:
         logging.debug('No long enough segments.')
     for index_good_segment in good_segments:
-        data = coordinates[breakpoints[index_good_segment] + 1: breakpoints[index_good_segment + 1]]
+        data = coordinates[segment_starts[index_good_segment]: segment_ends[index_good_segment]]
 
         i = 0
         while len(data) - i * stride > length:
@@ -383,9 +396,9 @@ def chop_coordinates_in_timeseries(time_vect: np.array,
             # Standard sub_std calc (ignores NaNs naturally if present, or works on standard 3D)
             std_calc_data = subdata[..., :3] if subdata.shape[-1] >= 3 else subdata
             sub_std = np.max(np.nanmean(np.nanstd(std_calc_data, axis=0), axis=1)) if np.any(~np.isnan(std_calc_data)) else 0
-            
+
             if th_std == 0 or (th_std > 0 and sub_std > th_std):
-                times.append(time_vect[breakpoints[index_good_segment] + 1 + int(i * stride)])
+                times.append(time_vect[segment_starts[index_good_segment] + int(i * stride)])
                 lengths.append(length)
                 dataset.append(subdata.reshape(length, -1))
             i += 1
@@ -991,10 +1004,25 @@ def create_dataset(_cfg: DictConfig) -> None:
     observed_divider = None
 
     partition_groups = compute_partition_groups(_cfg.input_files, _cfg.file_type)
+    group_to_ifiles = defaultdict(list)
+    for i_f, g in enumerate(partition_groups):
+        group_to_ifiles[g].append(i_f)
+    # Process by GROUP rather than by raw file, so a paired-animal group (pairs_csv, sdannce_mat,
+    # mars_json, calms21_json, mabe_npy, crim13_csv -- see compute_partition_groups) is handled as
+    # a unit. Ordered by the group's first appearance so iteration order matches the original
+    # input_files order for every non-grouped file_type, where each group is exactly one file.
+    ordered_group_ids = sorted(group_to_ifiles.keys(), key=lambda g: group_to_ifiles[g][0])
 
-    pbar = tqdm.tqdm(enumerate(_cfg.input_files), total=len(_cfg.input_files))
-    for i_file, f in pbar:
-        group_idx = partition_groups[i_file]
+    # Sanity-check bookkeeping only: group_cutoffs (below) targets a 70/15/15 split of VALID
+    # FRAME count, not of actual CLIP count -- those two can diverge sharply when corruption is
+    # spaced close to `length` frames apart, since every gap-free run then falls just short of
+    # `length` and yields few or zero clips even from a stretch that is almost entirely NaN-free
+    # by raw frame count. This counter doesn't change the split; it only lets the post-loop
+    # summary below report the discrepancy instead of it being silently baked into the dataset.
+    clip_ratio_check = {nan_name: {p: 0 for p in partitions} for nan_name in nan_modalities_names}
+
+    pbar = tqdm.tqdm(ordered_group_ids, total=len(ordered_group_ids))
+    for group_idx in pbar:
         if group_idx % 10 == 1:
             partition = 'val'
         elif group_idx % 10 == 2:
@@ -1002,172 +1030,261 @@ def create_dataset(_cfg: DictConfig) -> None:
         else:
             partition = 'train'
 
-        try:
-            data, keypoints, quality_mask = open_and_extract_data(
-                f, _cfg.file_type, _cfg.dlc_likelihood_threshold,
-                mars_score_threshold=_cfg.get('mars_score_threshold', 0.0))
-        except Exception as e:
-            logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
-            continue
-
-        if data.shape[0] == 0 or np.all(np.isnan(data)):
-            # An empty or entirely unlabelled track carries no signal but would still be written
-            # out by the 'all'-nans modality below (which allows an unlimited number of NaNs per
-            # timestep), producing full-length arrays that are pure NaN. Drop it here, where the
-            # data is already in hand. This is how pairs_csv's 14 markerless animals and
-            # sdannce_mat's ~230 solo sessions (empty 'm2') get excluded -- see the expansion
-            # helpers, which cannot afford the check themselves.
-            reason = 'empty' if data.shape[0] == 0 else 'entirely NaN (no labelled keypoint)'
-            logging.info(f"[SKIP] {f}: track is {reason}, skipping.")
-            continue
-
-        begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0
-        end = - _cfg.discard_end * _cfg.original_freq if _cfg.discard_end > 0 else len(data)
-        # keep at most 3 coordinate columns (drops e.g. a Qualisys residual/confidence 4th column);
-        # for genuinely 2D data (last dim < 3) this slice is a no-op, so it never truncates real coordinates
-        data = data[begin: end, :, :3]
-        observed_divider = data.shape[-1]
-        if quality_mask is not None:
-            quality_mask = quality_mask[begin: end]
-
-        if _cfg.drop_keypoints is not None:
-            indices = [keypoints.index(k) for k in _cfg.drop_keypoints if k in keypoints]
-            other_indices = [i for i in range(len(keypoints)) if i not in indices]
-            data = data[:, other_indices]
-            keypoints = [keypoints[i] for i in other_indices]
-
-        if _cfg.get('random_kp', False):
-            if canonical_keypoint_order is None:
-                rng = np.random.RandomState(_cfg.get('keypoint_order_seed', 42))
-                canonical_keypoint_order = list(keypoints)
-                rng.shuffle(canonical_keypoint_order)
-            reorder_indices = [keypoints.index(k) for k in canonical_keypoint_order]
-            data = data[:, reorder_indices]
-            keypoints = [keypoints[i] for i in reorder_indices]
-
-        kp_tuple = tuple(keypoints)
-        if kp_tuple not in config_registry:
-            config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
-        config_name = config_registry[kp_tuple]
-
-        if dataset_format == 'npz':
-            if use_data_salad:
-                src_name = file_to_source.get(f, "UnknownSource")
-                sub_ds = f"{src_name}_{config_name}"
-            else:
-                sub_ds = "default"
-                if old_keypoints is None:
-                    old_keypoints = list(keypoints)
-                elif len(set(old_keypoints).symmetric_difference(set(keypoints))) > 0:
-                    raise ValueError(f'Legacy NPZ format requires uniform keypoints. Mismatch found in {f}')
-            
-            subds_to_keypoints[sub_ds] = keypoints
-            subds_to_files[sub_ds].append(f)
-            subds_to_divider[sub_ds] = observed_divider
-
-        if _cfg.fill_gap > 0:
-            flattened_data = data.reshape(data.shape[0], -1)
-            out = find_hole_nan(flattened_data)
-            for start, length, index_column in out:
-                if length <= _cfg.fill_gap and start > 0 and start + length < data.shape[0]:
-                    interp = np.linspace(flattened_data[start - 1, index_column], flattened_data[start + length, index_column], length)
-                    flattened_data[start: start + length, index_column] = interp
-            data = flattened_data.reshape(data.shape)
-
-        if _cfg.subsampling_freq < _cfg.original_freq:
-            factor = int(_cfg.original_freq / _cfg.subsampling_freq)
-            data = np.nanmean(data[:(len(data) // factor) * factor].reshape(-1, factor, data.shape[1], data.shape[2]), axis=1)
-            if quality_mask is not None:
-                # a subsampled frame is an average of `factor` source frames, so trust it only
-                # if every frame that went into it was trusted
-                quality_mask = quality_mask[:(len(quality_mask) // factor) * factor].reshape(-1, factor).all(axis=1)
-
-        # Computed once per file, in original time order, on the frames the source dataset
-        # vouches for -- see max_dist_over_frames. Passed down to every _append_to_h5_partition
-        # call for this file so the scale constant is not set by tracking artifacts. None for
-        # formats without a quality flag, which keeps their existing behaviour exactly.
-        max_dist_override = None
-        if quality_mask is not None and _cfg.get('use_quality_frames', True):
-            max_dist_override = max_dist_over_frames(data, quality_mask)
-            if max_dist_override is None:
-                logging.warning(f'[CREATE_DATASET] {f}: no usable trusted frame for '
-                                f'max_dist_bw_keypoints, falling back to all frames.')
-
-        time_vect = np.arange(data.shape[0])
-        nb_nans_per_timestep = np.sum(np.isnan(data[..., 0]), axis=1)
-
-        for nb_allowed_nans, nan_name in zip(nan_modalities, nan_modalities_names):
-            mask_rows = nb_nans_per_timestep <= nb_allowed_nans
-            new_data = data[mask_rows]
-            new_time_vect = time_vect[mask_rows]
-            
-            if len(new_data) == 0:
+        # ---- Extract + preprocess every member of this group first (a "member" is one animal
+        # for a paired format, or the group's single file otherwise). This has to happen before
+        # any writing, because sequential mode (below) must see every member's NaN pattern before
+        # it can pick ONE shared set of split boundaries for the whole group.
+        members = []
+        for i_file in group_to_ifiles[group_idx]:
+            f = _cfg.input_files[i_file]
+            try:
+                data, keypoints, quality_mask = open_and_extract_data(
+                    f, _cfg.file_type, _cfg.dlc_likelihood_threshold,
+                    mars_score_threshold=_cfg.get('mars_score_threshold', 0.0))
+            except Exception as e:
+                logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
                 continue
 
-            if dataset_format == 'h5':
-                # HDF5 Streaming implementation
-                if _cfg.sequential:
-                    total_len = len(new_data)
-                    indices_ttv = (total_len * p_train_val_test).astype('int')
-                    for i_part, seq_partition in enumerate(partitions):
-                        start_idx = indices_ttv[i_part]
-                        end_idx = indices_ttv[i_part + 1]
-                        if end_idx <= start_idx: continue
-                        slice_data, slice_time = new_data[start_idx:end_idx], new_time_vect[start_idx:end_idx]
-                        
-                        fl_data, fl_time = slice_data.transpose(1, 0, 2), slice_time / _cfg.subsampling_freq
-                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
+            if data.shape[0] == 0 or np.all(np.isnan(data)):
+                # An empty or entirely unlabelled track carries no signal but would still be
+                # written out by the 'all'-nans modality below (which allows an unlimited number
+                # of NaNs per timestep), producing full-length arrays that are pure NaN. Drop it
+                # here, where the data is already in hand. This is how pairs_csv's 14 markerless
+                # animals and sdannce_mat's ~230 solo sessions (empty 'm2') get excluded -- see
+                # the expansion helpers, which cannot afford the check themselves.
+                reason = 'empty' if data.shape[0] == 0 else 'entirely NaN (no labelled keypoint)'
+                logging.info(f"[SKIP] {f}: track is {reason}, skipping.")
+                continue
 
-                        chopped_data, len_, _ = chop_coordinates_in_timeseries(slice_time, slice_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
+            begin = _cfg.discard_beginning * _cfg.original_freq if _cfg.discard_beginning > 0 else 0
+            end = - _cfg.discard_end * _cfg.original_freq if _cfg.discard_end > 0 else len(data)
+            # keep at most 3 coordinate columns (drops e.g. a Qualisys residual/confidence 4th
+            # column); for genuinely 2D data (last dim < 3) this slice is a no-op, so it never
+            # truncates real coordinates
+            data = data[begin: end, :, :3]
+            observed_divider = data.shape[-1]
+            if quality_mask is not None:
+                quality_mask = quality_mask[begin: end]
+
+            if _cfg.drop_keypoints is not None:
+                indices = [keypoints.index(k) for k in _cfg.drop_keypoints if k in keypoints]
+                other_indices = [i for i in range(len(keypoints)) if i not in indices]
+                data = data[:, other_indices]
+                keypoints = [keypoints[i] for i in other_indices]
+
+            if _cfg.get('random_kp', False):
+                if canonical_keypoint_order is None:
+                    rng = np.random.RandomState(_cfg.get('keypoint_order_seed', 42))
+                    canonical_keypoint_order = list(keypoints)
+                    rng.shuffle(canonical_keypoint_order)
+                reorder_indices = [keypoints.index(k) for k in canonical_keypoint_order]
+                data = data[:, reorder_indices]
+                keypoints = [keypoints[i] for i in reorder_indices]
+
+            kp_tuple = tuple(keypoints)
+            if kp_tuple not in config_registry:
+                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
+            config_name = config_registry[kp_tuple]
+
+            sub_ds = None
+            if dataset_format == 'npz':
+                if use_data_salad:
+                    src_name = file_to_source.get(f, "UnknownSource")
+                    sub_ds = f"{src_name}_{config_name}"
+                else:
+                    sub_ds = "default"
+                    if old_keypoints is None:
+                        old_keypoints = list(keypoints)
+                    elif len(set(old_keypoints).symmetric_difference(set(keypoints))) > 0:
+                        raise ValueError(f'Legacy NPZ format requires uniform keypoints. Mismatch found in {f}')
+
+                subds_to_keypoints[sub_ds] = keypoints
+                subds_to_files[sub_ds].append(f)
+                subds_to_divider[sub_ds] = observed_divider
+
+            if _cfg.fill_gap > 0:
+                flattened_data = data.reshape(data.shape[0], -1)
+                out = find_hole_nan(flattened_data)
+                for start, length, index_column in out:
+                    if length <= _cfg.fill_gap and start > 0 and start + length < data.shape[0]:
+                        interp = np.linspace(flattened_data[start - 1, index_column], flattened_data[start + length, index_column], length)
+                        flattened_data[start: start + length, index_column] = interp
+                data = flattened_data.reshape(data.shape)
+
+            if _cfg.subsampling_freq < _cfg.original_freq:
+                factor = int(_cfg.original_freq / _cfg.subsampling_freq)
+                data = np.nanmean(data[:(len(data) // factor) * factor].reshape(-1, factor, data.shape[1], data.shape[2]), axis=1)
+                if quality_mask is not None:
+                    # a subsampled frame is an average of `factor` source frames, so trust it only
+                    # if every frame that went into it was trusted
+                    quality_mask = quality_mask[:(len(quality_mask) // factor) * factor].reshape(-1, factor).all(axis=1)
+
+            # Computed once per file, in original time order, on the frames the source dataset
+            # vouches for -- see max_dist_over_frames. Passed down to every _append_to_h5_partition
+            # call for this file so the scale constant is not set by tracking artifacts. None for
+            # formats without a quality flag, which keeps their existing behaviour exactly.
+            max_dist_override = None
+            if quality_mask is not None and _cfg.get('use_quality_frames', True):
+                max_dist_override = max_dist_over_frames(data, quality_mask)
+                if max_dist_override is None:
+                    logging.warning(f'[CREATE_DATASET] {f}: no usable trusted frame for '
+                                    f'max_dist_bw_keypoints, falling back to all frames.')
+
+            members.append(dict(f=f, data=data, keypoints=keypoints, config_name=config_name,
+                                 sub_ds=sub_ds, max_dist_override=max_dist_override))
+
+        if not members:
+            continue
+
+        # ---- Sequential mode: pick 70/15/15 cutoffs from the USABLE (non-NaN) frame count
+        # POOLED across every member of this group, not from raw wall-clock length and not from
+        # each member's own count independently. Pooling matters for two reasons: (1) applying ONE
+        # shared cutoff to every member below guarantees that two paired animals sharing a
+        # timestamp always land in the same partition -- independently-computed per-animal cutoffs
+        # would only coincide by chance, which is what let the old per-file version leak a
+        # session's shared timestamps across train/val/test. (2) Cutting by raw wall-clock time
+        # instead would let corruption clustered in e.g. the first part of a recording starve
+        # train of usable samples and skew the actual train/val/test ratio away from 70/15/15,
+        # even though the TIME proportions look correct -- pooling by USABLE frame count avoids
+        # that. With exactly one member (every non-paired file_type, and a paired group whose
+        # partner was dropped as all-NaN) this reduces to "70% of this file's own usable rows",
+        # identical to the original single-file behaviour.
+        group_cutoffs = {}
+        if _cfg.sequential:
+            group_len = max(m['data'].shape[0] for m in members)
+            for nb_allowed_nans, nan_name in zip(nan_modalities, nan_modalities_names):
+                pooled_valid = np.zeros(group_len, dtype=np.int64)
+                for m in members:
+                    nb_nans = np.sum(np.isnan(m['data'][..., 0]), axis=1)
+                    pooled_valid[:len(nb_nans)] += (nb_nans <= nb_allowed_nans)
+                cum = np.cumsum(pooled_valid)
+                total_valid = int(cum[-1]) if group_len > 0 else 0
+                if total_valid == 0:
+                    group_cutoffs[nan_name] = (0, 0, 0, group_len)
+                    continue
+                t1 = int(np.searchsorted(cum, p_train_val_test[1] * total_valid))
+                t2 = int(np.searchsorted(cum, p_train_val_test[2] * total_valid))
+                group_cutoffs[nan_name] = (0, t1, t2, group_len)
+
+        # ---- Chop + write every member, using the shared cutoffs above ----
+        for m in members:
+            f, data, keypoints = m['f'], m['data'], m['keypoints']
+            config_name, sub_ds, max_dist_override = m['config_name'], m['sub_ds'], m['max_dist_override']
+
+            time_vect = np.arange(data.shape[0])
+            nb_nans_per_timestep = np.sum(np.isnan(data[..., 0]), axis=1)
+
+            for nb_allowed_nans, nan_name in zip(nan_modalities, nan_modalities_names):
+                mask_rows = nb_nans_per_timestep <= nb_allowed_nans
+                new_data = data[mask_rows]
+                new_time_vect = time_vect[mask_rows]
+
+                if len(new_data) == 0:
+                    continue
+
+                if dataset_format == 'h5':
+                    # HDF5 Streaming implementation
+                    if _cfg.sequential:
+                        cutoffs = group_cutoffs[nan_name]
+                        for i_part, seq_partition in enumerate(partitions):
+                            # searchsorted on the (post-NaN-mask) absolute time index, not a plain
+                            # slice by row count -- see group_cutoffs above: the cutoffs are shared
+                            # across the whole group, but each member's new_time_vect is a
+                            # different subset of absolute time after its own NaN masking.
+                            start_idx = np.searchsorted(new_time_vect, cutoffs[i_part])
+                            end_idx = np.searchsorted(new_time_vect, cutoffs[i_part + 1])
+                            if end_idx <= start_idx: continue
+                            slice_data, slice_time = new_data[start_idx:end_idx], new_time_vect[start_idx:end_idx]
+
+                            fl_data, fl_time = slice_data.transpose(1, 0, 2), slice_time / _cfg.subsampling_freq
+                            _append_to_h5_partition(h5_files[nan_name][f'fulllength_{seq_partition}'], config_name, keypoints, fl_data, c_time=fl_time, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
+
+                            chopped_data, len_, _ = chop_coordinates_in_timeseries(slice_time, slice_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
+                            clip_ratio_check[nan_name][seq_partition] += len(chopped_data)
+                            if len(chopped_data) > 0:
+                                # Reshape flat back to (N, K, T, C)
+                                chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
+                                _append_to_h5_partition(h5_files[nan_name][seq_partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
+                    else:
+                        chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                         if len(chopped_data) > 0:
-                            # Reshape flat back to (N, K, T, C)
                             chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
-                            _append_to_h5_partition(h5_files[nan_name][seq_partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
-                else:
-                    chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
-                    if len(chopped_data) > 0:
-                        chopped_3d = chopped_data.reshape(len(chopped_data), _cfg.length, len(keypoints), -1).transpose(0, 2, 1, 3)
-                        _append_to_h5_partition(h5_files[nan_name][partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
+                            _append_to_h5_partition(h5_files[nan_name][partition], config_name, keypoints, chopped_3d, len_, max_dist_override=max_dist_override)
 
-                    _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
-            else:
-                # Legacy NPZ RAM-Accumulation implementation
-                if _cfg.sequential:
-                    total_len = len(new_data)
-                    indices_ttv = (total_len * p_train_val_test).astype('int')
-                    for i_partition, part in enumerate(partitions):
-                        sub_slice = new_data[indices_ttv[i_partition]: indices_ttv[i_partition + 1]]
-                        sub_time = new_time_vect[indices_ttv[i_partition]: indices_ttv[i_partition + 1]]
-                        chopped_data, len_, _ = chop_coordinates_in_timeseries(sub_time, sub_slice, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
+                        _append_to_h5_partition(h5_files[nan_name][f'fulllength_{partition}'], config_name, keypoints, new_data.transpose(1, 0, 2), c_time=new_time_vect / _cfg.subsampling_freq, c_file=_provenance_label(f, _cfg.file_type), is_full_length=True, max_dist_override=max_dist_override)
+                else:
+                    # Legacy NPZ RAM-Accumulation implementation
+                    if _cfg.sequential:
+                        cutoffs = group_cutoffs[nan_name]
+                        for i_partition, part in enumerate(partitions):
+                            # see the h5 branch above for why this is searchsorted on absolute
+                            # time rather than a plain row-count slice.
+                            start_idx = np.searchsorted(new_time_vect, cutoffs[i_partition])
+                            end_idx = np.searchsorted(new_time_vect, cutoffs[i_partition + 1])
+                            sub_slice = new_data[start_idx:end_idx]
+                            sub_time = new_time_vect[start_idx:end_idx]
+                            chopped_data, len_, _ = chop_coordinates_in_timeseries(sub_time, sub_slice, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
+                            clip_ratio_check[nan_name][part] += len(chopped_data)
+                            if len(chopped_data) > 0:
+                                npz_ds[sub_ds][(nan_name, part)].extend(chopped_data)
+                                npz_len[sub_ds][(nan_name, part)].extend(len_)
+                            crop_len = len(sub_slice)
+                            if crop_len > 0:
+                                npz_fl_data[sub_ds][(nan_name, part)].append(sub_slice.reshape(crop_len, -1))
+                                npz_fl_time[sub_ds][(nan_name, part)].append(sub_time / _cfg.subsampling_freq)
+                                npz_fl_maxlen[sub_ds][(nan_name, part)].append(crop_len)
+                                npz_fl_files[sub_ds][(nan_name, part)].append(_provenance_label(f, _cfg.file_type))
+                    else:
+                        chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
                         if len(chopped_data) > 0:
-                            npz_ds[sub_ds][(nan_name, part)].extend(chopped_data)
-                            npz_len[sub_ds][(nan_name, part)].extend(len_)
-                        crop_len = len(sub_slice)
-                        if crop_len > 0:
-                            npz_fl_data[sub_ds][(nan_name, part)].append(sub_slice.reshape(crop_len, -1))
-                            npz_fl_time[sub_ds][(nan_name, part)].append(sub_time / _cfg.subsampling_freq)
-                            npz_fl_maxlen[sub_ds][(nan_name, part)].append(crop_len)
-                            npz_fl_files[sub_ds][(nan_name, part)].append(_provenance_label(f, _cfg.file_type))
-                else:
-                    chopped_data, len_, _ = chop_coordinates_in_timeseries(new_time_vect, new_data, length=_cfg.length, stride=_cfg.stride, th_std=th_std)
-                    if len(chopped_data) > 0:
-                        npz_ds[sub_ds][(nan_name, partition)].extend(chopped_data)
-                        npz_len[sub_ds][(nan_name, partition)].extend(len_)
-                        npz_fl_data[sub_ds][(nan_name, partition)].append(new_data.reshape(new_data.shape[0], -1))
-                        npz_fl_time[sub_ds][(nan_name, partition)].append(new_time_vect / _cfg.subsampling_freq)
-                        npz_fl_maxlen[sub_ds][(nan_name, partition)].append(new_data.shape[0])
-                        npz_fl_files[sub_ds][(nan_name, partition)].append(_provenance_label(f, _cfg.file_type))
+                            npz_ds[sub_ds][(nan_name, partition)].extend(chopped_data)
+                            npz_len[sub_ds][(nan_name, partition)].extend(len_)
+                            npz_fl_data[sub_ds][(nan_name, partition)].append(new_data.reshape(new_data.shape[0], -1))
+                            npz_fl_time[sub_ds][(nan_name, partition)].append(new_time_vect / _cfg.subsampling_freq)
+                            npz_fl_maxlen[sub_ds][(nan_name, partition)].append(new_data.shape[0])
+                            npz_fl_files[sub_ds][(nan_name, partition)].append(_provenance_label(f, _cfg.file_type))
 
-        del data, new_data
-        if dataset_format == 'npz':
-            # Only npz mode accumulates OUTPUT samples in RAM across all files (h5 mode streams
-            # each file's chunk straight to disk and retains no output), so this is where
-            # gc.collect() has actual cyclic garbage to reclaim -- skip the full-scan cost for
-            # h5 mode. Note this says nothing about INPUT: _calms21_json_cache sits upstream of
-            # the streaming and holds parsed source json, so peak RAM in h5 mode is still
-            # (largest single json parse + whatever that cache retains). That is why the cache
-            # is bounded to one file rather than left to grow with len(input_files).
-            gc.collect()
+            del data, new_data
+            if dataset_format == 'npz':
+                # Only npz mode accumulates OUTPUT samples in RAM across all files (h5 mode streams
+                # each file's chunk straight to disk and retains no output), so this is where
+                # gc.collect() has actual cyclic garbage to reclaim -- skip the full-scan cost for
+                # h5 mode. Note this says nothing about INPUT: _calms21_json_cache sits upstream of
+                # the streaming and holds parsed source json, so peak RAM in h5 mode is still
+                # (largest single json parse + whatever that cache retains). That is why the cache
+                # is bounded to one file rather than left to grow with len(input_files).
+                gc.collect()
+
+        del members
+
+    if _cfg.sequential:
+        # See clip_ratio_check above: report how far the ACTUAL clip-count split drifted from the
+        # target VALID-FRAME-count split (p_train_val_test), per nan_modality. Only nan_modality
+        # "0" is ever actually loaded for training/eval (see main_fillmissing.py /
+        # test_fillmissing.py), so that is the one whose deviation matters in practice, but all
+        # three are reported since they cost nothing extra to compute here.
+        target = {'train': float(p_train_val_test[1] - p_train_val_test[0]),
+                  'val': float(p_train_val_test[2] - p_train_val_test[1]),
+                  'test': float(p_train_val_test[3] - p_train_val_test[2])}
+        for nan_name in nan_modalities_names:
+            total_clips = sum(clip_ratio_check[nan_name].values())
+            if total_clips == 0:
+                logging.info(f"[CREATE_DATASET][SANITY CHECK] nan_modality='{nan_name}': no clips "
+                             f"produced, skipping ratio check.")
+                continue
+            actual = {p: clip_ratio_check[nan_name][p] / total_clips for p in partitions}
+            max_dev = max(abs(actual[p] - target[p]) for p in partitions)
+            msg = (f"[CREATE_DATASET][SANITY CHECK] nan_modality='{nan_name}': target "
+                   f"train/val/test = {target['train']:.1%}/{target['val']:.1%}/{target['test']:.1%} "
+                   f"(by valid-frame count) vs ACTUAL clip-count ratio = "
+                   f"{actual['train']:.1%}/{actual['val']:.1%}/{actual['test']:.1%} "
+                   f"(counts={clip_ratio_check[nan_name]}, n={total_clips} clips)")
+            if max_dev > 0.10:
+                logging.warning(msg + f" -- deviates by up to {max_dev:.1%} from the frame-based "
+                                      f"target, likely because corruption is fragmenting usable "
+                                      f"runs below length={_cfg.length} in one partition.")
+            else:
+                logging.info(msg)
 
     # Finalize HDF5 vs NPZ Saving
     if dataset_format == 'h5':
