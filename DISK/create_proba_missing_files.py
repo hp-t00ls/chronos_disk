@@ -13,6 +13,7 @@ Key changes:
 """
 
 import os
+import json
 import numpy as np
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -88,19 +89,28 @@ def store_proba_in_h5_metadata(
             cfg_group.attrs['keypoints'] = np.array(keypoints, dtype=str_dtype)
             cfg_group.attrs['num_keypoints'] = len(keypoints)
             
+            # 'keypoint' can arrive as either a plain string (e.g. the 'non_missing' sentinel) or
+            # a tuple of keypoint names (an indep_keypoints single-keypoint hole comes through as
+            # a 1-tuple like ('left_back',); merge_keypoints would produce longer tuples for a
+            # simultaneously-missing set) -- np.array(..., dtype=[('keypoint','S50'),...]) needs a
+            # scalar per row, and a tuple there is a sequence, which is exactly what "setting an
+            # array element with a sequence" means. Join multi-keypoint tuples with '+' so the
+            # label stays distinguishable; a 1-tuple joins down to just its own keypoint name.
+            def _stringify_keypoint(value):
+                return '+'.join(str(v) for v in value) if isinstance(value, tuple) else str(value)
+
             # Store proba_missing as structured dataset
-            proba_data = proba_missing_df[['keypoint', 'proba']].values
             dtype_proba = np.dtype([('keypoint', 'S50'), ('proba', 'f8')])
             proba_array = np.array(
-                list(zip(proba_missing_df['keypoint'].astype(str).str.encode('utf-8'), proba_missing_df['proba'].astype(float))),
+                list(zip(proba_missing_df['keypoint'].apply(_stringify_keypoint).str.encode('utf-8'), proba_missing_df['proba'].astype(float))),
                 dtype=dtype_proba
             )
             cfg_group.create_dataset('proba_missing', data=proba_array, compression='gzip', compression_opts=4)
-            
+
             # Store proba_missing_length as structured dataset
             length_dtype = np.dtype([('keypoint', 'S50'), ('length', 'i4'), ('proba', 'f8')])
             length_array = np.array(
-                [(row['keypoint'], row['length'], row['proba']) 
+                [(_stringify_keypoint(row['keypoint']), row['length'], row['proba'])
                  for _, row in proba_missing_length_df.iterrows()],
                 dtype=length_dtype
             )
@@ -254,8 +264,28 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
     dataset_type = ''
     split_name = 'train'
     
-    # Track configurations for multi-config support
-    config_registry = {}  # Maps config_tuple -> config_name
+    # Track configurations for multi-config support. Maps config_tuple (keypoints) -> config_name
+    # (the real h5 group name, e.g. 'config_00' or, for a data_salad-sourced dataset,
+    # 'CP1A_FL2_config_00'). Pre-populated directly from the dataset's own h5 file rather than
+    # reconstructed from per-sample keypoints during the loop below: that reconstruction used to
+    # match create_dataset.py's naming exactly (bare config_NN, first-seen order) because both
+    # scripts built names the same way independently, but data_salad-sourced datasets now get
+    # source-prefixed names from create_dataset.py while this script had no way to know that --
+    # it kept assigning bare config_NN, so proba metadata got written under names
+    # load_proba_from_h5 could never find at training time. Reading the names straight from the
+    # h5 sidesteps needing the two scripts' naming schemes to agree at all.
+    config_registry = {}
+    if h5_mode:
+        probe_path = os.path.join(outputdir, 'dataset_w-all-nans.h5')
+        if os.path.exists(probe_path):
+            with h5py.File(probe_path, 'r') as h5f:
+                for split in ('train', 'val', 'test'):
+                    if split not in h5f:
+                        continue
+                    for config_name in h5f[split].keys():
+                        grp = h5f[split][config_name]
+                        if 'keypoints' in grp.attrs:
+                            config_registry.setdefault(tuple(json.loads(grp.attrs['keypoints'])), config_name)
 
     for initial in [True, False]:
 
