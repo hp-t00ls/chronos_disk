@@ -22,8 +22,13 @@ hydra:
     chdir: True
   run:
     # TOCHANGE: specify the output
-    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
-    # results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    # join_names (registered in main_fillmissing.py) renders dataset.name as a plain string
+    # ("Bogna_..." or, for multiple entries, "Bogna_...+CalMS21_...") instead of bare
+    # ${dataset.name} interpolation, which would stringify the underlying YAML list via Python's
+    # own repr -- literal brackets and quotes baked into the directory name.
+    dir: results/models/${network.type}/train/${network.type}_${join_names:${dataset.name}}_${training.epochs}_epochs
+    # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # 
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_and_Pad_handled_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_with_RoPe_${dataset.name}_${training.epochs}_epochs
