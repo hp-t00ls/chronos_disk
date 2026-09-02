@@ -952,11 +952,15 @@ def create_dataset(_cfg: DictConfig) -> None:
     partitions = ['train', 'val', 'test']
 
     dataset_format = _cfg.get('format', 'h5')  # Auto-default to h5, fallback to npz if requested
-    use_data_salad = _cfg.get('data_salad', False)
+    # Empty/null (default) disables data_salad. A filename enables it AND names which yaml under
+    # DISK/conf/ to read -- e.g. data_salad: data_salad.yaml, or a dataset-specific one -- rather
+    # than a bare boolean that always pointed at the one hardcoded data_salad.yaml.
+    data_salad_filename = _cfg.get('data_salad', None)
+    use_data_salad = bool(data_salad_filename)
 
     file_to_source = {}
     if use_data_salad:
-        ds_yaml_path = os.path.join(basedir, 'DISK', 'conf', 'data_salad.yaml')
+        ds_yaml_path = os.path.join(basedir, 'DISK', 'conf', data_salad_filename)
         if not os.path.exists(ds_yaml_path):
             raise FileNotFoundError(f"Expected to find {ds_yaml_path} but it does not exist.")
             
