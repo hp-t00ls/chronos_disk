@@ -31,10 +31,10 @@ drop_keypoints: # should be a list with formatting like the input_files entry
 random_kp: false
 random_kp_seed: 42
 
-# null (default) leaves coordinates untouched. Set to a coordinate-axis index (0/1/2, typically
-# x/y/z) to drop that axis from every file via a straight orthographic projection -- no camera
-# geometry, just discards the column -- turning a 3D dataset into a 2D one. For a dimensionality-
-# ablation experiment: pretrain once on a dataset with this set (e.g. flatten_axis: 2 to drop z)
+# null (default) leaves coordinates untouched. Set to an axis name ('z') or a list of them
+# (['y', 'z']) to drop those axes from every file via a straight orthographic projection -- no
+# camera geometry, just discards the column(s) -- e.g. turning a 3D dataset into a 2D one. For a
+# dimensionality-ablation experiment: pretrain once on a dataset with this set (flatten_axis: z)
 # and once with it left null, then compare downstream 2D transfer -- everything else (species,
 # task, recording setup, dataset size) stays identical, so only dimensionality differs.
 flatten_axis:

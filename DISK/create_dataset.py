@@ -120,6 +120,11 @@ def expand_calms21_input_files(input_files):
 # supported format provides, so that is the prefix we read.
 PAIRS_MARKER_PREFIX = 'absolutePosition'
 
+# Every open_and_extract_data branch returns coordinates in this fixed column order regardless
+# of file_type, so 'x'/'y'/'z' names the same axis everywhere -- used by flatten_axis (below) to
+# let a config say e.g. flatten_axis: z instead of the position-dependent flatten_axis: 2.
+AXIS_NAME_TO_INDEX = {'x': 0, 'y': 1, 'z': 2}
+
 # One MARS pose json is ~20 MB and is read once per mouse, so cache the parse. Single slot, for
 # the same reason as _calms21_json_cache: the full MARS set is 132 sequences and holding every
 # parsed one would be gigabytes for no benefit, since the main loop walks input_files in order.
@@ -930,6 +935,17 @@ def create_dataset(_cfg: DictConfig) -> None:
     th_std = 0.2 if 'DF3D' in _cfg.dataset_name else 0
     logging.info(f'THRESHOLD TO REMOVE FLAT SAMPLES: {th_std}')
 
+    # None (default) drops nothing. Accepts a single axis name ('z') or a list of them (['y',
+    # 'z']) -- parsed once here rather than per file since the mapping itself never varies.
+    flatten_axis_cfg = _cfg.get('flatten_axis', None)
+    flatten_drop_indices = set()
+    if flatten_axis_cfg is not None:
+        axis_names = [flatten_axis_cfg] if isinstance(flatten_axis_cfg, str) else list(flatten_axis_cfg)
+        try:
+            flatten_drop_indices = {AXIS_NAME_TO_INDEX[name.lower()] for name in axis_names}
+        except KeyError as bad_axis:
+            raise ValueError(f"flatten_axis entries must be one of 'x'/'y'/'z', got {axis_names}") from bad_axis
+
     p_train_val_test = np.array([0, 0.7, 0.85, 1])
     nan_modalities = [0, 1, np.inf]
     nan_modalities_names = ['0', '1', 'all']
@@ -1075,23 +1091,24 @@ def create_dataset(_cfg: DictConfig) -> None:
             # truncates real coordinates
             data = data[begin: end, :, :3]
 
-            flatten_axis = _cfg.get('flatten_axis', None)
-            if flatten_axis is not None:
-                # Drop one coordinate axis via a straight orthographic projection (no camera
-                # geometry -- just discard the column) to turn e.g. 3D mocap into a 2D dataset,
-                # for a controlled dimensionality-ablation experiment: pretrain on a
+            if flatten_drop_indices:
+                # Drop the requested coordinate axis/axes via a straight orthographic projection
+                # (no camera geometry -- just discard the column(s)) to turn e.g. 3D mocap into a
+                # 2D dataset, for a controlled dimensionality-ablation experiment: pretrain on a
                 # flatten_axis-projected 3D dataset and compare downstream 2D transfer against
                 # pretraining on the same dataset left in 3D, isolating dimensionality from every
                 # other confound (species, task, recording setup, dataset size all stay fixed).
-                # A no-op if this file is already at or below that axis index (e.g. mixing an
-                # already-2D format into the same run), matching the defensive style of the
+                # Only axes this file actually has are dropped (e.g. requesting 'z' against a
+                # file that's already 2D is a no-op for it), matching the defensive style of the
                 # divider slice above rather than erroring on it.
-                if data.shape[-1] > flatten_axis:
-                    other_axes = [c for c in range(data.shape[-1]) if c != flatten_axis]
-                    data = data[..., other_axes]
-                else:
-                    logging.debug(f"[CREATE_DATASET] {f}: flatten_axis={flatten_axis} but data "
-                                  f"only has {data.shape[-1]} coordinate(s), skipping (no-op).")
+                this_file_drops = {i for i in flatten_drop_indices if i < data.shape[-1]}
+                if this_file_drops:
+                    kept_axes = [c for c in range(data.shape[-1]) if c not in this_file_drops]
+                    if not kept_axes:
+                        raise ValueError(
+                            f"flatten_axis={axis_names} would drop every coordinate channel of "
+                            f"{f} (it only has {data.shape[-1]}) -- nothing would be left to impute.")
+                    data = data[..., kept_axes]
 
             observed_divider = data.shape[-1]
             if quality_mask is not None:
