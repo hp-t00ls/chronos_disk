@@ -11,11 +11,11 @@ format: h5
 
 # frequencies (in Hz):
 # original frequency of your data
-original_freq: 30
+original_freq: 300
 # subsampling_freq <= original_freq
 # equal if no subsampling desired
 # otherwise lower
-subsampling_freq: 30
+subsampling_freq: 60
 
 length: 60 # in number of timepoints at susampling_freq
 # a good rule of thumb is to put stride to length or length/2
@@ -49,7 +49,7 @@ sequential: true
 # type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv
 # NOTE the acquisition rate differs per cohort -- set original_freq to match:
 #   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
-file_type: pairs_csv
+file_type: mat_qualisys
 #mat_dannce
 #mat_dannce
 

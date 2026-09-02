@@ -439,7 +439,13 @@ def chop_coordinates_in_timeseries(time_vect: np.array,
             subdata = data[int(i * stride): int(i * stride) + length, ...]
             # Standard sub_std calc (ignores NaNs naturally if present, or works on standard 3D)
             std_calc_data = subdata[..., :3] if subdata.shape[-1] >= 3 else subdata
-            sub_std = np.max(np.nanmean(np.nanstd(std_calc_data, axis=0), axis=1)) if np.any(~np.isnan(std_calc_data)) else 0
+            with warnings.catch_warnings():
+                # The np.any(~np.isnan(...)) guard only checks the WHOLE window has some real
+                # data somewhere -- a single keypoint's own column can still be fully NaN within
+                # it (common in real mocap with per-marker dropout), which is a legitimate
+                # nanstd/nanmean-of-empty-slice case, not something to warn about per occurrence.
+                warnings.simplefilter("ignore", category=RuntimeWarning)
+                sub_std = np.max(np.nanmean(np.nanstd(std_calc_data, axis=0), axis=1)) if np.any(~np.isnan(std_calc_data)) else 0
 
             if th_std == 0 or (th_std > 0 and sub_std > th_std):
                 times.append(time_vect[segment_starts[index_good_segment] + int(i * stride)])
@@ -1201,7 +1207,13 @@ def create_dataset(_cfg: DictConfig) -> None:
 
             if _cfg.subsampling_freq < _cfg.original_freq:
                 factor = int(_cfg.original_freq / _cfg.subsampling_freq)
-                data = np.nanmean(data[:(len(data) // factor) * factor].reshape(-1, factor, data.shape[1], data.shape[2]), axis=1)
+                with warnings.catch_warnings():
+                    # A subsampling window can be entirely NaN (a marker dropout lasting >=
+                    # factor frames -- common in real mocap), which is a legitimate all-missing
+                    # result nanmean should just pass through as NaN, not something to warn about
+                    # on every single occurrence across thousands of files.
+                    warnings.simplefilter("ignore", category=RuntimeWarning)
+                    data = np.nanmean(data[:(len(data) // factor) * factor].reshape(-1, factor, data.shape[1], data.shape[2]), axis=1)
                 if quality_mask is not None:
                     # a subsampled frame is an average of `factor` source frames, so trust it only
                     # if every frame that went into it was trusted
