@@ -302,31 +302,6 @@ def expand_crim13_input_files(input_files):
             expanded.extend(f'{f}#{seq_name}#{mouse}' for mouse in ('black', 'white'))
     return expanded
 
-def _resolve_data_salad_source(f, file_to_source):
-    """
-    Map a (possibly expanded virtual) input path back to its data_salad source name.
-    file_to_source is built from the ORIGINAL paths listed in data_salad.yaml, before any
-    expand_*_input_files call turns them into virtual per-animal/per-sequence paths -- so a
-    plain file_to_source[f] lookup only works for formats with no expansion step. Every
-    expand_*_input_files virtual path except mars_json's is built as
-    "{original_configured_path}#{suffix}" (pairs_csv, calms21_json, sdannce_mat, mabe_npy,
-    crim13_csv all follow this), so splitting off everything from the first '#' recovers the
-    original key. mars_json is the exception: its virtual paths are built from the POSE FILE
-    found via glob, not the configured path itself, when a directory was configured -- so this
-    falls back to a prefix scan over file_to_source's keys, since the pose file's path is still
-    nested under whatever directory was configured.
-    """
-    if f in file_to_source:
-        return file_to_source[f]
-    if '#' in f:
-        original = f.split('#', 1)[0]
-        if original in file_to_source:
-            return file_to_source[original]
-    for original, src in file_to_source.items():
-        if f.startswith(original):
-            return src
-    return "UnknownSource"
-
 def _provenance_label(f, file_type):
     """
     Short but unambiguous source name, stored as the h5 'file_N' attr. For calms21_json, f is a
@@ -1165,26 +1140,15 @@ def create_dataset(_cfg: DictConfig) -> None:
                 keypoints = [keypoints[i] for i in reorder_indices]
 
             kp_tuple = tuple(keypoints)
-            # Registry key includes the data_salad source (when active) alongside the keypoint
-            # layout, not the layout alone -- two different sources that happen to share the same
-            # keypoint set (same names, same order) would otherwise silently collapse into one
-            # indistinguishable config group, mixing samples from genuinely different datasets
-            # under one blind "config_00" label. Off (data_salad disabled), this is unchanged
-            # from before: one config per distinct keypoint layout, name has no source prefix.
-            if use_data_salad:
-                src_name = _resolve_data_salad_source(f, file_to_source)
-                registry_key = (src_name, kp_tuple)
-            else:
-                registry_key = kp_tuple
-            if registry_key not in config_registry:
-                prefix = f"{src_name}_" if use_data_salad else ""
-                config_registry[registry_key] = f"{prefix}config_{len(config_registry):02d}"
-            config_name = config_registry[registry_key]
+            if kp_tuple not in config_registry:
+                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
+            config_name = config_registry[kp_tuple]
 
             sub_ds = None
             if dataset_format == 'npz':
                 if use_data_salad:
-                    sub_ds = config_name  # already source-prefixed above, don't prefix again
+                    src_name = file_to_source.get(f, "UnknownSource")
+                    sub_ds = f"{src_name}_{config_name}"
                 else:
                     sub_ds = "default"
                     if old_keypoints is None:
@@ -1399,11 +1363,7 @@ def create_dataset(_cfg: DictConfig) -> None:
         for nan_name, h5f in h5_files.items():
             h5f.close()
             h5_path = os.path.join(outputdir, f'dataset_w-{nan_name}-nans.h5')
-            # registry key is (src_name, kp_tuple) when data_salad is active, plain kp_tuple
-            # otherwise -- either way this grabs only the first config's keypoints, a pre-existing
-            # simplification when a run produces more than one distinct config.
-            first_key = list(config_registry.keys())[0]
-            keypoints = first_key[1] if use_data_salad else first_key
+            keypoints = list(config_registry.keys())[0]
             write_constants_h5(h5_path, _cfg, keypoints, divider=observed_divider or 3)
         create_dataset_summary(outputdir, file_format='h5')
     else:
