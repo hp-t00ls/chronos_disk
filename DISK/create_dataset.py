@@ -49,6 +49,12 @@ MARS_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hi
 # Deliberately not config-driven: this threshold needs per-dataset judgement, not a casual CLI
 # override -- change it here if a run genuinely needs a different value.
 MARS_SCORE_THRESHOLD_DEFAULT = 0.0
+# dlc_csv/dlc_h5 only: DeepLabCut's own per-(frame, keypoint) confidence, blanked to NaN at or
+# below this. Written into every output dataset's constants.py/h5 attrs as DLC_LIKELIHOOD_THRESHOLD
+# regardless of file_type (DISK/impute_dataset.py reads it back from there), so this stays a
+# module constant rather than per-run config for the same reason as MARS_SCORE_THRESHOLD_DEFAULT --
+# not config-driven, change it here if a run genuinely needs a different value.
+DLC_LIKELIHOOD_THRESHOLD_DEFAULT = 0.8
 # SDANNCE rat23 skeleton, in the file's own joint order -- read out of the Label3D
 # 'skeleton.joint_names' field shipped with the dataset rather than hardcoded from a paper.
 SDANNCE_KEYPOINTS = ['Snout', 'EarL', 'EarR', 'SpineF', 'SpineM', 'SpineL', 'TailBase',
@@ -436,7 +442,7 @@ def find_hole_nan(mask):
     return out  # returns a list of tuples (start, length_nan, keypoint_name)
 
 
-def open_and_extract_data(f, file_type, dlc_likelihood_threshold, mars_score_threshold=MARS_SCORE_THRESHOLD_DEFAULT):
+def open_and_extract_data(f, file_type, dlc_likelihood_threshold=DLC_LIKELIHOOD_THRESHOLD_DEFAULT, mars_score_threshold=MARS_SCORE_THRESHOLD_DEFAULT):
     """
     :args f: (str) path to data file
 
@@ -831,7 +837,7 @@ def write_constants_py(out_dir, kps, cfg, divider=3):
         txt += f"STRIDE = {cfg.stride}\n"
         txt += f"W_RESIDUALS = False\n"
         txt += f"FILE_TYPE = '{cfg.file_type}'\n"
-        txt += f"DLC_LIKELIHOOD_THRESHOLD = {cfg.dlc_likelihood_threshold}\n"
+        txt += f"DLC_LIKELIHOOD_THRESHOLD = {DLC_LIKELIHOOD_THRESHOLD_DEFAULT}\n"
         txt += f"RANDOMIZED_KEYPOINT_ORDER = {cfg.get('random_kp', False)}\n"
         txt += f"KEYPOINT_ORDER_SEED = {cfg.get('random_kp_seed', 42)}\n"
         opened_file.write(txt)
@@ -849,7 +855,7 @@ def write_constants_h5(h5_path, cfg, keypoints, extra=None, divider=3):
         'STRIDE': cfg.stride,
         'W_RESIDUALS': False,
         'FILE_TYPE': cfg.file_type,
-        'DLC_LIKELIHOOD_THRESHOLD': cfg.dlc_likelihood_threshold,
+        'DLC_LIKELIHOOD_THRESHOLD': DLC_LIKELIHOOD_THRESHOLD_DEFAULT,
         'RANDOMIZED_KEYPOINT_ORDER': cfg.get('random_kp', False),
         'KEYPOINT_ORDER_SEED': cfg.get('random_kp_seed', 42),
     }
@@ -1046,8 +1052,7 @@ def create_dataset(_cfg: DictConfig) -> None:
         for i_file in group_to_ifiles[group_idx]:
             f = _cfg.input_files[i_file]
             try:
-                data, keypoints, quality_mask = open_and_extract_data(
-                    f, _cfg.file_type, _cfg.dlc_likelihood_threshold)
+                data, keypoints, quality_mask = open_and_extract_data(f, _cfg.file_type)
             except Exception as e:
                 logging.error(f"[ERROR] Failed to extract data from {f}: {e}")
                 continue
@@ -1069,6 +1074,25 @@ def create_dataset(_cfg: DictConfig) -> None:
             # column); for genuinely 2D data (last dim < 3) this slice is a no-op, so it never
             # truncates real coordinates
             data = data[begin: end, :, :3]
+
+            flatten_axis = _cfg.get('flatten_axis', None)
+            if flatten_axis is not None:
+                # Drop one coordinate axis via a straight orthographic projection (no camera
+                # geometry -- just discard the column) to turn e.g. 3D mocap into a 2D dataset,
+                # for a controlled dimensionality-ablation experiment: pretrain on a
+                # flatten_axis-projected 3D dataset and compare downstream 2D transfer against
+                # pretraining on the same dataset left in 3D, isolating dimensionality from every
+                # other confound (species, task, recording setup, dataset size all stay fixed).
+                # A no-op if this file is already at or below that axis index (e.g. mixing an
+                # already-2D format into the same run), matching the defensive style of the
+                # divider slice above rather than erroring on it.
+                if data.shape[-1] > flatten_axis:
+                    other_axes = [c for c in range(data.shape[-1]) if c != flatten_axis]
+                    data = data[..., other_axes]
+                else:
+                    logging.debug(f"[CREATE_DATASET] {f}: flatten_axis={flatten_axis} but data "
+                                  f"only has {data.shape[-1]} coordinate(s), skipping (no-op).")
+
             observed_divider = data.shape[-1]
             if quality_mask is not None:
                 quality_mask = quality_mask[begin: end]

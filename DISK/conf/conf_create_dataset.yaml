@@ -31,13 +31,21 @@ drop_keypoints: # should be a list with formatting like the input_files entry
 random_kp: false
 random_kp_seed: 42
 
+# null (default) leaves coordinates untouched. Set to a coordinate-axis index (0/1/2, typically
+# x/y/z) to drop that axis from every file via a straight orthographic projection -- no camera
+# geometry, just discards the column -- turning a 3D dataset into a 2D one. For a dimensionality-
+# ablation experiment: pretrain once on a dataset with this set (e.g. flatten_axis: 2 to drop z)
+# and once with it left null, then compare downstream 2D transfer -- everything else (species,
+# task, recording setup, dataset size) stays identical, so only dimensionality differs.
+flatten_axis:
+
 # sequential: true splits EACH input file along its own timeline into 70/15/15 train/val/test,
 # so every recording (and, for calms21_json, every individual mouse) appears in all three
 # splits -- same session in train and test, which makes evaluation optimistic.
 # false assigns each whole file to one split (see compute_partition_groups, which keeps a
 # CalMS21 sequence's two mice together, and both rats of a PAIRS recording together), so a
 # given mouse-session lands in exactly one split.
-sequential: false
+sequential: true
 # type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv
 # NOTE the acquisition rate differs per cohort -- set original_freq to match:
 #   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
@@ -48,7 +56,6 @@ file_type: pairs_csv
 
 # Automatically generate probability missing files after dataset creation
 auto_create_proba_missing_files: true
-dlc_likelihood_threshold: 0.8
 
 # Automatically generate interactive skeleton visualizations (HTML) after dataset creation.
 # One link is generated for: no transforms, each individual transform alone, and (if more than
