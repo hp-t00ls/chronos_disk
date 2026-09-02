@@ -170,10 +170,10 @@ def my_app(_cfg: DictConfig) -> None:
         # group REPLACES name entirely when set -- it is not added to it -- so a dataset.name
         # left over from a previous run (e.g. still pointing at a pretraining dataset) is
         # silently ignored rather than combined with dataset.group. Easy to miss since the only
-        # visible symptom is an unexpected step count; error and stop instead of quietly training
-        # on the wrong data for however long it takes someone to notice and Ctrl+C it.
+        # visible symptom is an unexpected step count; CRITICAL (not ERROR) since this always
+        # stops the run right below -- ERROR would imply training might still proceed.
         if _cfg.dataset.name:
-            logging.error(
+            logging.critical(
                 f"dataset.group is set ({dataset_group}), which takes priority over dataset.name "
                 f"({_cfg.dataset.name}) -- dataset.name is being IGNORED entirely for this run, "
                 f"not combined with dataset.group. Clear dataset.group if you meant to train on "
