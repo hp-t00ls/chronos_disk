@@ -200,9 +200,13 @@ def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg
         0, group_ids, row_loss_sum)
     group_n_missing = torch.zeros(n_groups, device=loss.device, dtype=row_n_missing.dtype).scatter_add_(
         0, group_ids, row_n_missing)
-    if torch.any(group_n_missing == 0):
-        raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss_mixed_k] a skeleton instance has no missing value.')
-    per_group_losses = torch.clamp(group_loss_sum / group_n_missing, -20, 20)
+    # A sample can legitimately draw zero synthetic holes from add_missing -- more likely for a
+    # sparsely-represented config or a low per-keypoint hole probability, not necessarily a sign
+    # anything is broken. It has nothing to reconstruct either way, so exclude it from this
+    # batch's loss average instead of crashing the whole step, matching how _rmse_mixed_k already
+    # handles the identical case (see its valid_groups above).
+    valid_groups = group_n_missing > 0
+    per_group_losses = torch.clamp(group_loss_sum[valid_groups] / group_n_missing[valid_groups], -20, 20)
 
     loss_original = torch.mean(per_group_losses)
 
