@@ -162,11 +162,16 @@ def my_app(_cfg: DictConfig) -> None:
     # ── NEW DYNAMIC ANCHOR LOGIC ──
     use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
     
-    # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure
+    # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure.
+    # dataset.name is itself conventionally written as a YAML list in conf_missing.yaml (single
+    # entry or not), so wrapping it in another list here without checking would nest it --
+    # dataset_group[0] then comes out as a ListConfig instead of a string, and everything
+    # downstream that expects primary_dataset_name to be a path-like string breaks.
     if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
         dataset_group = list(_cfg.dataset.group)
     else:
-        dataset_group = [_cfg.dataset.name]
+        name = _cfg.dataset.name
+        dataset_group = [name] if isinstance(name, str) else list(name)
 
     if len(dataset_group) > 1 and not use_group_attn and 'chronos_disk' not in net_type:
         logging.error(
