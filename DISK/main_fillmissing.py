@@ -15,7 +15,7 @@ import random
 import logging
 import pandas as pd
 import hydra
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 import yaml
 import json
 import glob
@@ -36,6 +36,20 @@ from torch.utils.data import DataLoader
 from torch import optim
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.tensorboard import SummaryWriter
+
+# dataset.name is conventionally written as a YAML list in conf_missing.yaml (see the
+# dataset_group resolution below), and hydra.run.dir interpolates it bare (${dataset.name}) --
+# OmegaConf stringifies a list value via Python's own repr, so the run directory ends up literally
+# named e.g. "..._['Bogna_60_stride30_300Hz_to_60Hz_flatten_z']_1000_epochs" (brackets, quotes and
+# all) instead of the plain dataset name. Registered before @hydra.main below runs (which composes
+# and resolves hydra.run.dir), so conf_missing.yaml can use ${join_names:${dataset.name}} instead.
+# Must be called only once per process -- guard against re-registering on module re-import (e.g.
+# under pytest) rather than letting OmegaConf raise.
+if not OmegaConf.has_resolver("join_names"):
+    OmegaConf.register_new_resolver(
+        "join_names",
+        lambda names: names if isinstance(names, str) else '+'.join(str(n) for n in names),
+    )
 
 def _acquire_run_dir_lock(outputdir):
     """Fail fast if another training run is already writing to `outputdir`.
