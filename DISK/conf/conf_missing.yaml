@@ -89,7 +89,7 @@ training: # a priori not to be changed
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
-  seed: false
+  seed: 42
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
@@ -160,7 +160,7 @@ feed_data:
       # order) a function of (this seed, epoch-within-this-run, sample index) instead of
       # n_cpus/batch_size/what-ran-before -- e.g. to compare a from-scratch run against a
       # fine-tune resumed from a checkpoint on the same dataset epoch-for-epoch.
-      seed: null
+      seed: 42
     viewinvariant: true
     normalize: false
     normalizecube: true

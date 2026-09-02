@@ -1314,13 +1314,9 @@ def _(
 
 @app.cell
 def _(combined_metadata_df, np):
-    import matplotlib.pyplot as plt
     import seaborn as sns
+    import matplotlib.pyplot as plt
 
-    # Matches the sns.set_theme(style="whitegrid") convention already used in
-    # DISK/test_fillmissing.py's plotting section, for a consistent look across the project's
-    # matplotlib/seaborn figures. Seaborn has no native stacked-bar primitive, so the bars below
-    # are still plain ax.barh calls -- only the theme (grid, spines, background) is seaborn's.
     sns.set_theme(style="whitegrid")
 
     def _format_count(n):
@@ -1330,110 +1326,51 @@ def _(combined_metadata_df, np):
             return f'{n / 1e3:.0f}K'
         return f'{int(n)}'
 
-    def _config_label(kp_string, max_kps=4):
-        # Same grouping key create_dataset.py's config_registry uses -- Keypoint_Config is
-        # already the exact ordered keypoint list (comma-joined) for that file/animal, produced
-        # by the same open_and_extract_data() this notebook shares with create_dataset.py's
-        # loaders. Shown as the actual keypoint list rather than an arbitrary "config_00" id,
-        # since that id is meaningless outside this one dataframe.
-        kps = [k.strip() for k in kp_string.split(',') if k.strip()]
-        shown = ', '.join(kps[:max_kps])
-        if len(kps) > max_kps:
-            shown += f', … (+{len(kps) - max_kps} more)'
-        return f'{len(kps)} kp: {shown}'
-
-    # Total frames per (cohort, config) -- one stacked segment per distinct keypoint set
-    # actually present in that cohort.
-    frames_by_group = (
-        combined_metadata_df.groupby(['Cohort', 'Keypoint_Config'])['File_Length']
-        .sum()
-        .reset_index()
-    )
-    cohort_totals = frames_by_group.groupby('Cohort')['File_Length'].sum().sort_values(ascending=False)
+    # 1. Group by Cohort only (ignore configs)
+    cohort_totals = combined_metadata_df.groupby('Cohort')['File_Length'].sum().sort_values(ascending=False)
     cohorts_sorted = list(cohort_totals.index)
+    values_sorted = cohort_totals.values
 
-    # Color only the globally largest configs by total frame contribution across the whole
-    # chart; fold the long tail into one neutral "Other configs" segment -- a 9th+ distinct hue
-    # is never generated, per the categorical-palette rule.
-    N_COLORED = 8
-    config_totals = frames_by_group.groupby('Keypoint_Config')['File_Length'].sum().sort_values(ascending=False)
-    top_configs = list(config_totals.index[:N_COLORED])
-
-    # Validated categorical order (dataviz skill reference palette) -- passes the adjacent-pair
-    # CVD/contrast gates for stacked bars specifically at all 8 slots.
-    PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#4a3aa7', '#e34948']
-    OTHER_COLOR = '#b5b3ac'
-
-    config_color = {cfg: PALETTE[i] for i, cfg in enumerate(top_configs)}
-    config_label = {cfg: _config_label(cfg) for cfg in top_configs}
-
-    # Frame totals here span ~4 orders of magnitude (s_DANNCE's 23-kp cohort alone dwarfs every
-    # other cohort combined). A log x-axis would fix that, but stacking is only geometrically
-    # honest on a linear scale (a segment's rendered width has to equal its own value, which log
-    # breaks -- and a first segment literally can't start at left=0 on a log axis). So: linear
-    # scale, capped near the second-largest cohort, with the one outlier clipped and marked --
-    # keeps every real stacked comparison correct and the other 27 cohorts legible against each
-    # other, at the cost of s_DANNCE's bar not being to scale (its real total is still labelled).
-    xlim = cohort_totals.iloc[1] * 1.35
-
-    fig, ax = plt.subplots(figsize=(11, max(6, 0.32 * len(cohorts_sorted))))
-
+    # 2. Setup the figure
+    fig, ax = plt.subplots(figsize=(10, max(6, 0.32 * len(cohorts_sorted))))
     y_pos = np.arange(len(cohorts_sorted))
-    label_offset = xlim * 0.012
-    seen_labels = set()
-    for y, cohort in zip(y_pos, cohorts_sorted):
-        rows = frames_by_group[frames_by_group['Cohort'] == cohort].sort_values('File_Length', ascending=False)
-        left = 0
-        other_total = 0
-        for _, row in rows.iterrows():
-            cfg, n_frames = row['Keypoint_Config'], row['File_Length']
-            if cfg in config_color:
-                label = config_label[cfg] if cfg not in seen_labels else None
-                draw_len = min(n_frames, max(0, xlim - left))
-                ax.barh(y, draw_len, left=left, color=config_color[cfg], edgecolor='white',
-                        linewidth=0.5, label=label)
-                seen_labels.add(cfg)
-                left += n_frames
-            else:
-                other_total += n_frames
-        if other_total > 0:
-            label = 'Other configs' if 'Other configs' not in seen_labels else None
-            draw_len = min(other_total, max(0, xlim - left))
-            ax.barh(y, draw_len, left=left, color=OTHER_COLOR, edgecolor='white',
-                    linewidth=0.5, label=label)
-            seen_labels.add('Other configs')
-            left += other_total
 
-        total = left
-        if total > xlim:
-            # break marker (two short diagonal ticks) at the clip edge, real total past it
-            ax.plot([xlim - xlim * 0.006, xlim - xlim * 0.002], [y - 0.32, y + 0.32],
-                    color='white', lw=1.6, solid_capstyle='round', zorder=5)
-            ax.plot([xlim - xlim * 0.014, xlim - xlim * 0.01], [y - 0.32, y + 0.32],
-                    color='white', lw=1.6, solid_capstyle='round', zorder=5)
-            ax.text(xlim + label_offset, y, f'{_format_count(total)} (off scale)', va='center',
-                    ha='left', fontsize=7, color='#52514e', fontweight='bold')
-        else:
-            ax.text(total + label_offset, y, _format_count(total), va='center', ha='left',
-                    fontsize=7, color='#52514e')
+    # 3. Draw simple, unstacked bars
+    bars = ax.barh(y_pos, values_sorted, color='#2a78d6', edgecolor='white', linewidth=0.5, height=0.75)
 
-    ax.set_xlim(0, xlim * 1.16)
+    # 4. Switch to logarithmic scale
+    ax.set_xscale('log')
+
+    # 5. Add text labels next to each bar
+    for i, (bar, val) in enumerate(zip(bars, values_sorted)):
+        # On a log scale, we multiply to add consistent visual padding (rather than adding)
+        ax.text(val * 1.15, bar.get_y() + bar.get_height() / 2, 
+                _format_count(val), 
+                va='center', ha='left', fontsize=8, color='#52514e')
+
+    # 6. Formatting
     ax.set_yticks(y_pos)
     ax.set_yticklabels(cohorts_sorted, fontsize=8)
-    ax.invert_yaxis()  # largest cohort at top
-    ax.set_xlabel('Total frames', fontsize=11)
-    ax.set_title('Total frames per dataset, stacked by keypoint-set config', fontsize=13,
-                 fontweight='bold')
-    ax.grid(axis='y', visible=False)  # whitegrid's default is both axes; bars don't need y-grid
+    ax.invert_yaxis()  # Largest cohort at the top
+    
+    # Pad the right limit so the text labels don't get cut off (10x due to log scale)
+    ax.set_xlim(right=cohort_totals.max() * 10) 
+    
+    ax.set_xlabel('Total frames (Logarithmic Scale)', fontsize=11)
+    ax.set_title('Total frames per dataset', fontsize=13, fontweight='bold')
+    
+    # Clean up grid and spines
+    ax.grid(axis='y', visible=False) 
+    # ONLY show major grid lines
+    ax.grid(axis='x', which='major', linestyle='-', alpha=0.7) 
     sns.despine(ax=ax)
-    ax.legend(loc='lower right', fontsize=7, framealpha=0.9, title='Config (top 8 by total frames)')
 
     fig.tight_layout()
-    _out_path = './results/big_picture/frames_per_dataset_by_config.png'
+    _out_path = './results/big_picture/frames_per_dataset_log.png'
     fig.savefig(_out_path, dpi=150)
     print(f'Saved: {_out_path}')
-    return fig, frames_by_group
-
+    
+    return fig, cohort_totals
 
 if __name__ == "__main__":
     app.run()

@@ -1039,7 +1039,7 @@ def my_app(_cfg: DictConfig) -> None:
             
             # 5. Evaluation specific settings
             "evaluate.original_coordinates=false",
-            "evaluate.n_plots=0", 
+            "evaluate.n_plots=5",
             "evaluate.n_repeat=5" 
         ]
         

@@ -431,6 +431,9 @@ def evaluate(_cfg: DictConfig) -> None:
     plots_dir = os.path.join(outputdir, 'plots')
     os.makedirs(plots_dir, exist_ok=True)
 
+    visualize_val_outputdir = os.path.join(outputdir, 'visualize_prediction')
+    os.makedirs(visualize_val_outputdir, exist_ok=True)
+
     mean_RMSE = []
     for i_repeat in range(_cfg.evaluate.n_repeat):
         suffix = _cfg.evaluate.suffix + f'_repeat-{i_repeat}'
