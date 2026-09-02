@@ -37,20 +37,6 @@ from torch import optim
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.tensorboard import SummaryWriter
 
-# dataset.name is conventionally written as a YAML list in conf_missing.yaml (see the
-# dataset_group resolution below), and hydra.run.dir interpolates it bare (${dataset.name}) --
-# OmegaConf stringifies a list value via Python's own repr, so the run directory ends up literally
-# named e.g. "..._['Bogna_60_stride30_300Hz_to_60Hz_flatten_z']_1000_epochs" (brackets, quotes and
-# all) instead of the plain dataset name. Registered before @hydra.main below runs (which composes
-# and resolves hydra.run.dir), so conf_missing.yaml can use ${join_names:${dataset.name}} instead.
-# Must be called only once per process -- guard against re-registering on module re-import (e.g.
-# under pytest) rather than letting OmegaConf raise.
-if not OmegaConf.has_resolver("join_names"):
-    OmegaConf.register_new_resolver(
-        "join_names",
-        lambda names: names if isinstance(names, str) else '+'.join(str(n) for n in names),
-    )
-
 def _acquire_run_dir_lock(outputdir):
     """Fail fast if another training run is already writing to `outputdir`.
 
@@ -177,23 +163,23 @@ def my_app(_cfg: DictConfig) -> None:
     use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
     
     # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure.
-    # dataset.name is itself conventionally written as a YAML list in conf_missing.yaml (single
-    # entry or not), so wrapping it in another list here without checking would nest it --
-    # dataset_group[0] then comes out as a ListConfig instead of a string, and everything
-    # downstream that expects primary_dataset_name to be a path-like string breaks.
+    # dataset.name is a plain scalar string (see conf_missing.yaml); dataset.group, when used for
+    # multi-dataset training, is a list. Handle both defensively rather than assuming either shape.
     if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
         dataset_group = list(_cfg.dataset.group)
         # group REPLACES name entirely when set -- it is not added to it -- so a dataset.name
         # left over from a previous run (e.g. still pointing at a pretraining dataset) is
         # silently ignored rather than combined with dataset.group. Easy to miss since the only
-        # visible symptom is an unexpected step count; warn loudly instead.
+        # visible symptom is an unexpected step count; error loudly instead of quietly training on
+        # the wrong data.
         if _cfg.dataset.name:
-            logging.warning(
+            logging.error(
                 f"dataset.group is set ({dataset_group}), which takes priority over dataset.name "
                 f"({_cfg.dataset.name}) -- dataset.name is being IGNORED entirely for this run, "
                 f"not combined with dataset.group. Clear dataset.group if you meant to train on "
-                f"dataset.name alone, or list every dataset you want (dataset.name included) "
-                f"inside dataset.group if you meant to combine them."
+                f"dataset.name alone; clear dataset.name if dataset.group alone is correct; or "
+                f"list every dataset you want (dataset.name included) inside dataset.group if you "
+                f"meant to combine them."
             )
     else:
         name = _cfg.dataset.name
