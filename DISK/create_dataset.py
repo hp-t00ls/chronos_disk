@@ -1,4 +1,5 @@
 import os
+import re
 import glob
 import tqdm
 import shutil
@@ -221,6 +222,11 @@ def expand_sdannce_input_files(input_files):
     'm2' is emitted unconditionally even though ~230 sessions are solo recordings (issoc=0)
     where it is empty: checking would mean loading ~100 GB of mats twice. Those come back as
     zero-length arrays and are dropped by the main loop's empty/all-NaN skip.
+
+    '*-1.mat' files are skipped: re-exports of the same session as their non-suffixed
+    counterpart (verified by content diff -- identical m1/m2 kinematics, only the downstream
+    sz_joint tSNE annotation differs), so keeping them would inject literal duplicate frames
+    into the dataset.
     """
     expanded = []
     for f in input_files:
@@ -228,6 +234,8 @@ def expand_sdannce_input_files(input_files):
             if os.path.isdir(f) else [f]
         n_before = len(expanded)
         for mat_path in candidates:
+            if mat_path.endswith('-1.mat'):
+                continue
             try:
                 variables = [name for name, _, _ in scipy.io.whosmat(mat_path)]
             except Exception as e:
@@ -336,6 +344,33 @@ def _provenance_label(f, file_type):
         return f'{os.path.basename(csv_path)}#{rest}'
     return os.path.basename(f)
 
+_SDANNCE_SESSION_RE = re.compile(r'^(.+?)_[A-Za-z0-9]+_(\d{8})_(\d+)_[A-Za-z0-9]+\.mat$')
+
+def _sdannce_session_key(mat_path):
+    """
+    Normalize a SDANNCE session .mat path to the physical RECORDING it belongs to, not the
+    file. A social session is commonly exported as TWO separate .mat files, one per
+    participant (e.g. CNTNAP_M6_20210831_0751_S.mat and CNTNAP_M2_20210831_0751_S.mat) --
+    verified: same date, same recording uid (0751), m1/m2 swapped between the two files
+    (ratid=M6/ratp_id=M2 in one, ratid=M2/ratp_id=M6 in the other). Grouping by raw mat_path
+    (as compute_partition_groups used to) treats these as two unrelated files, so the SAME
+    session's frames could land in different train/val/test partitions -- confirmed on the
+    CNTNAP2 cohort: 19 of 52 reciprocal file-pairs (36.5%) split across partitions. Dropping
+    the per-participant ratid token from the filename (<prefix>_<ratid>_<date>_<uid>_<L|S>.mat)
+    collapses both files of one session onto the same key, same as m1/m2 already share within
+    one file.
+
+    Falls back to the raw path when the filename doesn't match this cohort's naming
+    convention -- safe: that file just doesn't get merged with a reciprocal export it might
+    have, no worse than the old behavior.
+    """
+    base = os.path.basename(mat_path)
+    m = _SDANNCE_SESSION_RE.match(base)
+    if not m:
+        return mat_path
+    prefix, date, uid = m.groups()
+    return os.path.join(os.path.dirname(mat_path), f'{prefix}_{date}_{uid}')
+
 def compute_partition_groups(input_files, file_type):
     """
     Map each entry in input_files to a partition-group index, so train/val/test assignment
@@ -347,7 +382,10 @@ def compute_partition_groups(input_files, file_type):
     animals share the source-file prefix, which matters more there than anywhere else -- the two
     animals are in the same arena at the same timestamps, so letting an1 land in train and an2
     in test would leak the test session's behaviour (and its social interaction partner)
-    straight into training. When sequential is false, this group index picks the WHOLE group's
+    straight into training. sdannce_mat keys on _sdannce_session_key rather than the raw
+    mat_path, since one session's two participants are often exported as two different files
+    (see that function) -- keying on mat_path alone would only catch m1/m2 within a single
+    file, not across the pair. When sequential is false, this group index picks the WHOLE group's
     single partition (group_index % 10, see the main per-file loop) -- the group never gets time-
     sliced at all. When sequential is true, the main loop instead uses this same group index to
     key group_split_boundaries, so every animal in the group gets IDENTICAL 70/15/15 time cutoffs
@@ -360,8 +398,12 @@ def compute_partition_groups(input_files, file_type):
     group_key_to_index = {}
     groups = []
     for f in input_files:
-        key = f.rsplit('#', 1)[0] if file_type in ('calms21_json', 'pairs_csv', 'mars_json',
-                                                   'sdannce_mat', 'mabe_npy', 'crim13_csv') else f
+        if file_type == 'sdannce_mat':
+            key = _sdannce_session_key(f.rsplit('#', 1)[0])
+        elif file_type in ('calms21_json', 'pairs_csv', 'mars_json', 'mabe_npy', 'crim13_csv'):
+            key = f.rsplit('#', 1)[0]
+        else:
+            key = f
         if key not in group_key_to_index:
             group_key_to_index[key] = len(group_key_to_index)
         groups.append(group_key_to_index[key])

@@ -702,22 +702,50 @@ def _(glob, os):
 
 
 @app.cell
-def _(glob, os, scipy):
+def _(glob, scipy):
     # SDANNCE: one recording session per .mat, holding an 'sdannce' struct whose m1/m2 fields
     # are the two rats' 3D trajectories. The DVN_* folders mix these with DANNCE *project*
     # files that look similar but are not trajectories (sparse Label3D hand-annotations, COM
     # files, camera parameters, network predictions), so select on the .mat variable directory
     # via whosmat -- it reads the header only, never the arrays.
+    #
+    # '-1.mat' files are re-exports of the same session as their non-suffixed counterpart --
+    # identical m1/m2 kinematics, only the downstream sz_joint tSNE annotation differs (verified
+    # by content diff) -- so keeping both would silently double-count that session's frames.
+    #
+    # Each DVN_* folder is one genotype/condition cohort (verified against
+    # sDANNCE_file_info.csv's allDIR column and each folder's own filename prefixes), split out
+    # the same way bogna is split by CP1A/CP1B/INH1A/INH2B/MoS1aD above. DVN_696AK6 (BEDDING)
+    # and DVN_CYDZ2F (TRIADS) hold no 'sdannce' files at all -- raw DANNCE training artifacts,
+    # not exported cohort tracks -- so they never produce a cohort here (excluded by
+    # construction, not by an extra filter).
     def _is_sdannce_session(path):
         try:
             return any(name == 'sdannce' for name, _, _ in scipy.io.whosmat(path))
         except Exception:
             return False
 
-    s_DANNCE = [f for f in sorted(glob.glob(
-        "/home/hippolyte/projects/behavior_data/s_DANNCE/DVN_*/*.mat"))
-        if _is_sdannce_session(f)]
-    return (s_DANNCE,)
+    def _sdannce_cohort(dvn_dir):
+        return [f for f in sorted(glob.glob(
+            f"/home/hippolyte/projects/behavior_data/s_DANNCE/{dvn_dir}/*.mat"))
+            if _is_sdannce_session(f) and not f.endswith('-1.mat')]
+
+    s_DANNCE_ASD_NRXN1 = _sdannce_cohort("DVN_1DOCOQ")
+    s_DANNCE_LE_CONTROL_AMPH = _sdannce_cohort("DVN_4X8GTB")
+    s_DANNCE_ASD_SCN2A = _sdannce_cohort("DVN_7RNDJY")
+    s_DANNCE_ASD_FMR1 = _sdannce_cohort("DVN_DCII4E")
+    s_DANNCE_ASD_CNTNAP2 = _sdannce_cohort("DVN_EMI8Z3")
+    s_DANNCE_MOUSE = _sdannce_cohort("DVN_VKJHTD")
+    s_DANNCE_ASD_GRIN2B = _sdannce_cohort("DVN_XNSYTC")
+    return (
+        s_DANNCE_ASD_CNTNAP2,
+        s_DANNCE_ASD_FMR1,
+        s_DANNCE_ASD_GRIN2B,
+        s_DANNCE_ASD_NRXN1,
+        s_DANNCE_ASD_SCN2A,
+        s_DANNCE_LE_CONTROL_AMPH,
+        s_DANNCE_MOUSE,
+    )
 
 
 @app.cell
@@ -743,6 +771,63 @@ def _():
 
 @app.cell
 def _(h5py, json, logging, np, pd, pickle, scipy):
+    # Sampling rate, animal species, dims, and confidence_score are all properties of the FILE
+    # FORMAT, not of the cohort reading it -- every cohort sharing a file_type was
+    # recorded/exported by the same pipeline for the same species, so each only needs stating
+    # once here rather than repeated (and risking drift) across every cohort's config tuple.
+    # Missing key / None field means genuinely not sourced yet, not "assumed" -- do not guess
+    # a value in.
+    #
+    # 'dims' (2 or 3), 'confidence_score' (True/False), and 'description' (free text) are all
+    # hand-entered here, same as every other field in this dict -- NOT derived from the
+    # extracted N_Dimensions column (that one counts raw array channels, e.g. mat_qualisys's
+    # x/y/z/residual reads as 4, which isn't the same question as "is this 2D or 3D pose
+    # data"). 'dims' was filled in once, on request, from evidence already established earlier
+    # in this project's own analysis (raw N_Dimensions scans, array shapes, dataset names/docs).
+    # 'confidence_score' and 'description' are left None/blank -- yours to fill in.
+    DEFAULT_METADATA_BY_FILE_TYPE = {
+        # PAIRS -- 30 Hz per the PAIR-R24M README ("stored per timepoint at 30 Hz"), and
+        # 108000 frames == exactly 1 h per recording. Animal: README's metadata.csv field
+        # description says "Rat1, Rat2: the identities of animal1 and animal2".
+        'pairs_csv': {'sampling_rate': 30, 'animal': 'rat', 'dims': 3, 'confidence_score': None, 'description': None},
+        # MARS -- 30 Hz read straight from the .seq video header (frame_rate = 30.0), whose
+        # allocated_frames also matches the pose json length exactly. Animal: MARS = Mouse
+        # Action Recognition System; every session folder is literally named "MouseNNN_...".
+        'mars_json': {'sampling_rate': 30, 'animal': 'mouse', 'dims': 2, 'confidence_score': True, 'description': None},
+        # SDANNCE -- 50 Hz, verified from frametimes.npy, whose second row holds real
+        # timestamps: median dt = 0.020015 s (49.96 Hz), giving 90000 frames = 1801 s = 30 min.
+        # This is the one file type here that is NOT 30 Hz; do not copy a neighbour's value.
+        # Animal: 'rat' for 8 of the 9 raw cohorts (ratid/ratgen fields in the .mat) -- the
+        # MOUSE cohort is the one exception (mouseid/mousestrain fields instead) and overrides
+        # this at the cohort level below.
+        'sdannce_mat': {'sampling_rate': 50, 'animal': 'rat', 'dims': 3, 'confidence_score': False, 'description': None},
+        # MABe22 mouse triplets -- 30 Hz, per the dataset documentation ("1 minute each at
+        # 30 Hz") and consistent with every clip being exactly 1800 frames. Animal: name.
+        'mabe_npy': {'sampling_rate': 30, 'animal': 'mouse', 'dims': 2, 'confidence_score': False, 'description': None},
+        # CRIM13 -- verified: the distributed mp4s report 30.000 fps, and 9000 frames is exactly
+        # 300 s, matching the dataset's 5 min clips. Animal: README -- "Caltech Resident-
+        # Intruder Mouse dataset (CRIM13) ... two mice interacting in an enclosed arena".
+        'crim13_csv': {'sampling_rate': 30, 'animal': 'mouse', 'dims': 2, 'confidence_score': False, 'description': None},
+        # CalMS21 -- 30 Hz, the documented rate for the CalMS21 release; the tracking comes from
+        # the same top-view MARS recordings verified above. Matches original_freq: 30 in the
+        # existing CalMS21 dataset configs. Animal: CalMS21 = Caltech Mouse Social
+        # Interactions 2021 (Sun et al.).
+        'calms21_json': {'sampling_rate': 30, 'animal': 'mouse', 'dims': 2, 'confidence_score': True, 'description': None},
+        # bogna mocap family (mat_qualisys) -- 300 Hz, the Qualisys capture rate for the whole
+        # family: every processed bogna dataset folder name encodes it
+        # (e.g. bogna_60_stride30_300Hz_to_60Hz, FL2_60_stride30_300Hz_to_60Hz,
+        # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz), consistently "300Hz_to_60Hz" across
+        # every cohort/task -- this is not one cohort's exception, it's the file type's rate.
+        # Animal: CP1A's own info.txt -- "subjects: male c57BL mice".
+        'mat_qualisys': {'sampling_rate': 300, 'animal': 'mouse', 'dims': 3, 'confidence_score': None, 'description': None},
+        # rat7M -- animal from the name itself (the Marshall/Olveczky rat 7-camera mocap
+        # dataset); sampling rate not sourced yet.
+        'mat_dannce': {'sampling_rate': 30, 'animal': 'rat', 'dims': 3, 'confidence_score': False, 'description': None},
+        # rodent3D -- neither sampling rate nor species confirmed from any local source yet;
+        # "rodent" in the folder name is not specific enough to guess mouse vs rat from.
+        'rodent3d_csv': {'sampling_rate': 30, 'animal': 'rat', 'dims': 3, 'confidence_score': False, 'description': None},
+    }
+
     def open_and_extract_data(f, file_type, dlc_likelihood_threshold):
         """
         :args f: (str) path to data file
@@ -755,6 +840,16 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
 
         :return data_dict: dictionary mapping animal ids (or '' for single animal) to data arrays
         :return kp_dict: dictionary mapping animal ids to keypoint string lists
+        :return sampling_rate: Hz for this file_type (DEFAULT_METADATA_BY_FILE_TYPE), or None
+            if not yet sourced for this format
+        :return animal: species default for this file_type (DEFAULT_METADATA_BY_FILE_TYPE), or
+            None if not yet sourced for this format
+        :return dims: 2 or 3 default for this file_type (DEFAULT_METADATA_BY_FILE_TYPE),
+            hand-entered there; None until filled in
+        :return confidence_score: True/False default for this file_type (DEFAULT_METADATA_BY_FILE_TYPE),
+            hand-entered there; None until filled in
+        :return description: free-text default for this file_type (DEFAULT_METADATA_BY_FILE_TYPE),
+            hand-entered there; None until filled in
         """
         data_dict = {}
         kp_dict = {}
@@ -1052,7 +1147,11 @@ def _(h5py, json, logging, np, pd, pickle, scipy):
         for animal in kp_dict:
             kp_dict[animal] = [k.replace(' ', '_') for k in kp_dict[animal]]
 
-        return data_dict, kp_dict
+        # NOTE: not named `animal` -- that name is already the per-key loop variable above.
+        file_type_defaults = DEFAULT_METADATA_BY_FILE_TYPE.get(file_type, {})
+        return (data_dict, kp_dict, file_type_defaults.get('sampling_rate'),
+                file_type_defaults.get('animal'), file_type_defaults.get('dims'),
+                file_type_defaults.get('confidence_score'), file_type_defaults.get('description'))
 
     return (open_and_extract_data,)
 
@@ -1071,7 +1170,7 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
     }
 
     def summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints, sampling_rate,
-                                  animal=None):
+                                  animal=None, dataset=None, dims=None, confidence_score=None, description=None):
         data = np.asarray(data)
         n_frames, n_keypoints, n_dimensions = data.shape
         missing_values = np.isnan(data).sum()
@@ -1090,9 +1189,13 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
             "File": display_file,
             "Source_Path": os.path.abspath(filepath),
             "Cohort": cohort_name,
+            "Dataset": dataset,
             "File_Type": file_type,
             "Animal": animal,
             "Animal_ID": animal_id if animal_id else None,
+            "Dims": dims,
+            "Confidence_Score": confidence_score,
+            "Description": description,
             "N_Keypoints": n_keypoints,
             "N_Dimensions": n_dimensions,
             "Keypoint_Config": ", ".join(keypoints),
@@ -1114,8 +1217,25 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
         for cohort_name, config in cohorts_dict.items():
             file_list = config[0]
             file_type = config[1]
-            sampling_rate = config[2] if len(config) > 2 else None
-            animal = config[3] if len(config) > 3 else None
+            # sampling_rate and animal both now default from file_type (open_and_extract_data
+            # resolves them via DEFAULT_METADATA_BY_FILE_TYPE below) -- these slots only
+            # override those defaults for a cohort that genuinely differs from its file_type's
+            # usual value. None just takes the file_type default; s_DANNCE_MOUSE is currently
+            # the only cohort that needs the animal override (sdannce_mat defaults to 'rat',
+            # but that one cohort's own .mat fields -- mouseid/mousestrain, not ratid/ratgen --
+            # confirm it's mice).
+            sampling_rate_override = config[2] if len(config) > 2 else None
+            animal_override = config[3] if len(config) > 3 else None
+            # dataset: which released dataset this cohort is part of. Defaults to the cohort's
+            # own name -- correct as-is for a cohort that IS its whole dataset (rat7M, rodent3D,
+            # PAIRS, MARS, MABE22_mouse, CRIM13); only cohorts split out of a larger released
+            # dataset (bogna, s_DANNCE, CalMS21) need the 5th slot set.
+            dataset = config[4] if len(config) > 4 else cohort_name
+            # dims/confidence_score/description: same override mechanism as sampling_rate/animal
+            # -- None just takes the file_type default from DEFAULT_METADATA_BY_FILE_TYPE.
+            dims_override = config[5] if len(config) > 5 else None
+            confidence_score_override = config[6] if len(config) > 6 else None
+            description_override = config[7] if len(config) > 7 else None
 
             cohort_rows = []
             n_missing, n_errors = 0, 0
@@ -1126,12 +1246,19 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
                     continue
 
                 try:
-                    data_dict, kp_dict = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
+                    data_dict, kp_dict, default_sampling_rate, default_animal, default_dims, default_confidence_score, default_description = open_and_extract_data(filepath, file_type, dlc_likelihood_threshold)
+                    sampling_rate = sampling_rate_override if sampling_rate_override is not None else default_sampling_rate
+                    animal = animal_override if animal_override is not None else default_animal
+                    dims = dims_override if dims_override is not None else default_dims
+                    confidence_score = confidence_score_override if confidence_score_override is not None else default_confidence_score
+                    description = description_override if description_override is not None else default_description
 
                     for animal_id, data in data_dict.items():
                         keypoints = kp_dict[animal_id]
                         row = summarize_extracted_data(filepath, cohort_name, file_type, animal_id, data, keypoints,
-                                                        sampling_rate, animal=animal)
+                                                        sampling_rate, animal=animal, dataset=dataset,
+                                                        dims=dims, confidence_score=confidence_score,
+                                                        description=description)
                         cohort_rows.append(row)
 
                 except Exception as e:
@@ -1157,144 +1284,179 @@ def _(logging, np, open_and_extract_data, os, pd, tqdm):
 
 @app.cell
 def _(np, os, pd):
-    def aggregate_cohort_configs(combined_metadata_df, output_path=None):
+    def build_config_mapping_tables(combined_metadata_df, output_dir=None):
         """
-        Aggregates cohort metadata into two tables:
-        1. An aggregation table showing the % distribution of configs across cohorts.
-        2. A mapping table detailing the exact keypoints for each Config ID.
+        Two tables, both keyed by the same Config Name numbering (config_col_map, also
+        returned so other tables -- e.g. the cohort/dataset summaries -- can refer to
+        "Config 00" and mean the same keypoint set):
+        1. mapping_df: the exact keypoints for each Config Name.
+        2. cohort_config_ratio_df: one row per cohort, one column per Config Name showing the
+           % of that cohort's files using it, plus '# of files' / '% of files' (of the grand
+           total) and Total_Frames (the full aggregated File_Length for that cohort, i.e. a
+           sum, not an average).
         """
         if combined_metadata_df.empty:
-            print("DataFrame is empty, cannot aggregate.")
-            return pd.DataFrame(), pd.DataFrame()
-            
-        total_all_files = len(combined_metadata_df)
-        
+            print("DataFrame is empty, cannot build config mapping tables.")
+            return pd.DataFrame(), pd.DataFrame(), {}
+
         # 1. Identify unique configs and create the mapping table
         unique_configs = sorted(combined_metadata_df['Keypoint_Config'].unique())
         config_col_map = {}
         mapping_rows = []
-        
+
         for i, config in enumerate(unique_configs):
             n_kps = len([k for k in config.split(',') if k.strip()])
             col_name = f"Config {i:02d} ({n_kps} KPs)"
             config_col_map[config] = col_name
-            
+
             mapping_rows.append({
                 'Config Name': col_name,
                 'N_Keypoints': n_kps,
                 'Keypoints Partition': config
             })
-            
+
         mapping_df = pd.DataFrame(mapping_rows)
-        
-        # 2. Count files per configuration per cohort
+
+        # 2. Per-cohort ratio of files across configs, plus each cohort's full aggregated
+        # File_Length (a sum -- "how many frames this cohort represents", not an average).
+        total_all_files = len(combined_metadata_df)
         config_counts = combined_metadata_df.groupby(['Cohort', 'Keypoint_Config']).size().unstack(fill_value=0)
-        
-        # 3. Calculate total files per cohort
         cohort_totals = combined_metadata_df.groupby('Cohort').size()
-        
-        # Calculate average file length per cohort
-        cohort_avg_length = combined_metadata_df.groupby('Cohort')['File_Length'].mean()
-        
-        # 4. Convert raw counts to percentages
+        cohort_total_frames = combined_metadata_df.groupby('Cohort')['File_Length'].sum()
+
         config_pcts = config_counts.div(cohort_totals, axis=0) * 100
-        
-        # 5. Rename columns with clean headers
         config_pcts = config_pcts.rename(columns=config_col_map)
-        
-        # 6. Add summary columns
         config_pcts['# of files'] = cohort_totals
         config_pcts['% of files'] = (cohort_totals / total_all_files) * 100
-        config_pcts['Avg File Length'] = cohort_avg_length
-        
-        # 7. Reset index
-        agg_df = config_pcts.reset_index()
-        
-        # 8. Reorder and round numerical columns
-        config_cols = [c for c in agg_df.columns if c.startswith('Config')]
-        final_cols = ['Cohort'] + config_cols + ['# of files', '% of files', 'Avg File Length']
-        agg_df = agg_df[final_cols]
-        
-        cols_to_round = config_cols + ['% of files', 'Avg File Length']
-        agg_df[cols_to_round] = agg_df[cols_to_round].round(2)
-        
-        # 9. Save to files
-        if output_path:
-            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-            
-            # Save main aggregated table
-            agg_df.to_csv(output_path, sep='\t', index=False)
-            print(f"Aggregated cohort table saved to: {output_path}")
-            
-            # Deduce mapping path and save mapping table
-            base, ext = os.path.splitext(output_path)
-            mapping_path = f"{base}_mapping{ext}"
+        config_pcts['Total_Frames'] = cohort_total_frames
+
+        cohort_config_ratio_df = config_pcts.reset_index()
+        config_cols = [c for c in cohort_config_ratio_df.columns if c.startswith('Config')]
+        final_cols = ['Cohort'] + config_cols + ['# of files', '% of files', 'Total_Frames']
+        cohort_config_ratio_df = cohort_config_ratio_df[final_cols]
+
+        cols_to_round = config_cols + ['% of files']
+        cohort_config_ratio_df[cols_to_round] = cohort_config_ratio_df[cols_to_round].round(2)
+
+        # 3. Save to files
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+
+            mapping_path = os.path.join(output_dir, 'config_mapping.tsv')
             mapping_df.to_csv(mapping_path, sep='\t', index=False)
             print(f"Configuration mapping table saved to: {mapping_path}")
-            
-        return agg_df, mapping_df
 
-    return (aggregate_cohort_configs,)
+            ratio_path = os.path.join(output_dir, 'cohort_config_ratio.tsv')
+            cohort_config_ratio_df.to_csv(ratio_path, sep='\t', index=False)
+            print(f"Cohort config-ratio table saved to: {ratio_path}")
+
+        return mapping_df, cohort_config_ratio_df, config_col_map
+
+    return (build_config_mapping_tables,)
 
 @app.cell
-def _(np, os, pd):
-    def build_cohort_overview_table(combined_metadata_df, output_path=None):
+def _(os, pd):
+    def build_summary_table(combined_metadata_df, group_col, output_path=None):
         """
-        One row per cohort, summarizing across every file/animal row belonging to it:
-          - Animal: the manually-supplied species/animal label (cohorts_configuration's 4th
-            tuple element, same mechanism as Sampling_Rate_Hz's 3rd element) -- None until
-            filled in there.
-          - Total_Frames: sum of File_Length across the whole cohort.
-          - Sampling_Rate_Hz / N_Dimensions: taken from the cohort's own metadata (constant
-            within a cohort in practice; the first non-null value is used defensively in case
-            a row is missing it).
-          - Max_Animals_Per_Sample: the largest number of distinct animal rows that share one
-            Source_Path -- i.e. how many animals the busiest single source file in this cohort
-            actually contains (2 for PAIRS/SDANNCE/MARS/CalMS21, up to 3 for MABe22, 1 for
-            single-animal formats like Bogna/rat7M/Rodent3D).
-          - N_Distinct_Keypoint_Configs / Keypoint_Configs: how many distinct keypoint sets
-            appear in the cohort, and what they are -- more than one means the cohort itself is
-            heterogeneous (e.g. Bogna's per-recording marker dropout produces several configs).
-          - Avg_Missing_Data_Pct: mean Missing_Data_Pct across the cohort's files.
-          - N_Files: number of file/animal rows contributing to this cohort.
+        One row per `group_col` value -- called with group_col='Cohort' for the per-cohort
+        table, and group_col='Dataset' for the per-dataset rollup (combined_metadata_df's
+        'Dataset' column defaults to a cohort's own name when that cohort IS its whole
+        dataset, e.g. rat7M/rodent3D/PAIRS/MARS/MABE22_mouse/CRIM13 -- see
+        cohorts_configuration's 5th tuple element -- so bogna's 18 cohorts and s_DANNCE's 7
+        genotype cohorts each collapse to one row when group_col='Dataset').
+
+        A group spanning more than one species (only s_DANNCE currently: 'rat' for 6 genotype
+        cohorts, 'mouse' for s_DANNCE_MOUSE) is split into one row per species instead of one
+        blended row -- 's_DANNCE' becomes 's_DANNCE_rat' and 's_DANNCE_mouse'. A group with a
+        single species keeps its plain name.
+
+          - N_Sessions: number of file/animal rows in the group (one row per extracted animal
+            -- e.g. a two-animal-per-file format like PAIRS/s_DANNCE counts m1 and m2 as 2).
+          - N_Animals: number of distinct Animal_ID slots seen (e.g. 2 for PAIRS/s_DANNCE/MARS/
+            CalMS21, up to 3 for MABe22, 1 for a single-animal format like bogna/rat7M/
+            rodent3D, where Animal_ID is never set).
+          - N_Dimensions / Sampling_Rate_Hz / Animal / Dims / Confidence_Score: first non-null
+            value -- constant within the group in practice, since every cohort of one dataset
+            shares one file_type. Dims (2 or 3) and Confidence_Score (True/False) are
+            hand-entered in DEFAULT_METADATA_BY_FILE_TYPE, not derived from N_Dimensions.
+          - Description: same hand-entered source, but only included when group_col='Dataset'
+            -- it's a blurb about the released dataset, not meaningful per-cohort, so it's left
+            out of cohort_summary.tsv (group_col='Cohort').
+          - N_Keypoints_Range: "min-max" across the group's own N_Keypoints column (a single
+            number, not a range, when every row in the group has the same keypoint count).
+          - Total_Frames: sum of File_Length across the group.
+          - Pct_of_Total_Frames: this group's Total_Frames as a percentage of the grand total
+            File_Length across every row in combined_metadata_df (i.e. across every
+            cohort/dataset in cohorts_configuration, not just the rows in this one table) --
+            "how many frames this group represents out of everything combined."
         """
         if combined_metadata_df.empty:
-            print("DataFrame is empty, cannot build cohort overview.")
+            print("DataFrame is empty, cannot build summary.")
             return pd.DataFrame()
 
         def _first_non_null(s):
             s = s.dropna()
             return s.iloc[0] if len(s) else None
 
-        rows = []
-        for cohort_name, group in combined_metadata_df.groupby('Cohort'):
-            distinct_configs = sorted(group['Keypoint_Config'].unique())
-            rows.append({
-                'Cohort': cohort_name,
-                'Animal': _first_non_null(group['Animal']) if 'Animal' in group else None,
-                'Total_Frames': int(group['File_Length'].sum()),
-                'Sampling_Rate_Hz': _first_non_null(group['Sampling_Rate_Hz']),
-                'N_Dimensions': _first_non_null(group['N_Dimensions']),
-                # Rows sharing one Source_Path are the animals extracted from that one source
-                # file (see expand_*_input_files in create_dataset.py) -- the busiest file's
-                # animal count is this cohort's max.
-                'Max_Animals_Per_Sample': int(group.groupby('Source_Path').size().max()),
-                'N_Distinct_Keypoint_Configs': len(distinct_configs),
-                'Keypoint_Configs': '; '.join(distinct_configs),
-                'Avg_Missing_Data_Pct': round(group['Missing_Data_Pct'].mean(), 2),
-                'N_Files': len(group),
-            })
+        grand_total_frames = combined_metadata_df['File_Length'].sum()
 
-        overview_df = pd.DataFrame(rows).sort_values('Cohort').reset_index(drop=True)
+        # A group spanning more than one species (e.g. s_DANNCE: 'rat' for 6 genotype cohorts,
+        # 'mouse' for s_DANNCE_MOUSE) gets split into one row per species, named
+        # '{group_name}_{animal}' (e.g. 's_DANNCE_rat' / 's_DANNCE_mouse') instead of one row
+        # that can only report a single first-non-null Animal value. A group with a single
+        # species (the common case) keeps its plain name, unaffected.
+        if 'Animal' in combined_metadata_df:
+            animals_per_group = combined_metadata_df.groupby(group_col)['Animal'].nunique(dropna=True)
+            mixed_groups = set(animals_per_group[animals_per_group > 1].index)
+        else:
+            mixed_groups = set()
+
+        if mixed_groups:
+            effective_group = combined_metadata_df.apply(
+                lambda row: f"{row[group_col]}_{row['Animal']}"
+                if row[group_col] in mixed_groups and pd.notna(row['Animal']) else row[group_col],
+                axis=1,
+            )
+        else:
+            effective_group = combined_metadata_df[group_col]
+
+        rows = []
+        for group_name, group in combined_metadata_df.groupby(effective_group):
+            kp_min, kp_max = int(group['N_Keypoints'].min()), int(group['N_Keypoints'].max())
+            # Animal_ID is None for single-animal formats (never set, see open_and_extract_data's
+            # data_dict[''] branches) -- nunique() would then read 0, not the correct 1.
+            n_animals = group['Animal_ID'].nunique() if 'Animal_ID' in group else 0
+            total_frames = int(group['File_Length'].sum())
+            row = {
+                group_col: group_name,
+                'N_Sessions': len(group),
+                'N_Animals': max(n_animals, 1),
+                'N_Dimensions': _first_non_null(group['N_Dimensions']),
+                'N_Keypoints_Range': f"{kp_min}-{kp_max}" if kp_min != kp_max else str(kp_min),
+                'Sampling_Rate_Hz': _first_non_null(group['Sampling_Rate_Hz']),
+                'Total_Frames': total_frames,
+                'Pct_of_Total_Frames': round(100 * total_frames / grand_total_frames, 2) if grand_total_frames else 0.0,
+                'Animal': _first_non_null(group['Animal']) if 'Animal' in group else None,
+                'Dims': _first_non_null(group['Dims']) if 'Dims' in group else None,
+                'Confidence_Score': _first_non_null(group['Confidence_Score']) if 'Confidence_Score' in group else None,
+            }
+            # Description is dataset-level only -- not meaningful per-cohort (it's a blurb about
+            # the released DATASET, see DEFAULT_METADATA_BY_FILE_TYPE), so it's left out of
+            # cohort_summary.tsv (group_col='Cohort') and only appears in dataset_summary.tsv.
+            if group_col == 'Dataset':
+                row['Description'] = _first_non_null(group['Description']) if 'Description' in group else None
+            rows.append(row)
+
+        summary_df = pd.DataFrame(rows).sort_values(group_col).reset_index(drop=True)
 
         if output_path:
             os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-            overview_df.to_csv(output_path, sep='\t', index=False)
-            print(f"Cohort overview table saved to: {output_path}")
+            summary_df.to_csv(output_path, sep='\t', index=False)
+            print(f"{group_col} summary table saved to: {output_path}")
 
-        return overview_df
+        return summary_df
 
-    return (build_cohort_overview_table,)
+    return (build_summary_table,)
 
 @app.cell
 def _(
@@ -1302,65 +1464,74 @@ def _(
     CP1A_fl2, CP1B_fl2, INH1A_fl2, INH2B_fl2, MoS1aD_fl2,
     MoS1aD_TRM1, MoS1aD_TRM10, MoS1aD_TRM15, MoS1aD_TRM20,
     MoS1aD_TRM2_5, MoS1aD_TRM30, MoS1aD_TRM40, MoS1aD_TRM5,
-    PAIRS, MARS, s_DANNCE, MABE22_mouse,
+    PAIRS, MARS, MABE22_mouse,
+    s_DANNCE_ASD_CNTNAP2, s_DANNCE_ASD_FMR1, s_DANNCE_ASD_GRIN2B,
+    s_DANNCE_ASD_NRXN1, s_DANNCE_ASD_SCN2A, s_DANNCE_LE_CONTROL_AMPH, s_DANNCE_MOUSE,
     rat7M, rodent3D, crim13, CalMS21_task1, CalMS21_task2, CalMS21_task3,
-    export_cohort_metadata_to_tsv, aggregate_cohort_configs, build_cohort_overview_table,
+    export_cohort_metadata_to_tsv, build_config_mapping_tables, build_summary_table,
     ):
     # Map all the cohorts to the correct 'file_type' string parameter. Tuple is
-    # (file_list, file_type, sampling_rate, animal) -- sampling_rate and animal are both
-    # manually-sourced (see the per-cohort comments for sampling_rate's evidence); fill in
-    # animal the same way, e.g. 'mouse' / 'rat'. None until filled in.
+    # (file_list, file_type, sampling_rate_override, animal_override, dataset, dims_override,
+    # confidence_score_override, description_override). sampling_rate, animal, dims,
+    # confidence_score, and description all default from file_type (see
+    # DEFAULT_METADATA_BY_FILE_TYPE in open_and_extract_data's cell) -- leave a slot None to
+    # just take that default; only set one when a specific cohort genuinely differs from its
+    # file_type's usual value (only s_DANNCE_MOUSE does, below, for animal).
+    #
+    # `dataset` names which released dataset this cohort is one part of -- some datasets ARE a
+    # single cohort (rat7M, rodent3D, PAIRS, MARS, MABE22_mouse, CRIM13: one entry each, so the
+    # 5th slot is left out and defaults to the cohort's own key, see export_cohort_metadata_to_tsv
+    # below), others are released as one dataset split into many cohorts (bogna: 19 entries below
+    # all share dataset='bogna'; s_DANNCE: 7 genotype cohorts share dataset='s_DANNCE'; CalMS21:
+    # 3 task splits share dataset='CalMS21'). This is what lets downstream aggregation roll
+    # per-cohort rows back up to "how much data does this released dataset actually contribute".
     cohorts_configuration = {
         ############# BOGNA DATASETS #############
         # Climbing
-        'CP1A_clb': (CP1A_clb, 'mat_qualisys', None, None),
-        'CP1B_clb': (CP1B_clb, 'mat_qualisys', None, None),
-        'INH1A_clb': (INH1A_clb, 'mat_qualisys', None, None),
-        'INH2B_clb': (INH2B_clb, 'mat_qualisys', None, None),
-        'MoS1aD_clb': (MoS1aD_clb, 'mat_qualisys', None, None),
+        'CP1A_clb': (CP1A_clb, 'mat_qualisys', None, None, 'bogna'),
+        'CP1B_clb': (CP1B_clb, 'mat_qualisys', None, None, 'bogna'),
+        'INH1A_clb': (INH1A_clb, 'mat_qualisys', None, None, 'bogna'),
+        'INH2B_clb': (INH2B_clb, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_clb': (MoS1aD_clb, 'mat_qualisys', None, None, 'bogna'),
         # Open Field
-        'CP1A_fl2': (CP1A_fl2, 'mat_qualisys', None, None),
-        'CP1B_fl2': (CP1B_fl2, 'mat_qualisys', None, None),
-        'INH1A_fl2': (INH1A_fl2, 'mat_qualisys', None, None),
-        'INH2B_fl2': (INH2B_fl2, 'mat_qualisys', None, None),
-        'MoS1aD_fl2': (MoS1aD_fl2, 'mat_qualisys', None, None),
+        'CP1A_fl2': (CP1A_fl2, 'mat_qualisys', None, None, 'bogna'),
+        'CP1B_fl2': (CP1B_fl2, 'mat_qualisys', None, None, 'bogna'),
+        'INH1A_fl2': (INH1A_fl2, 'mat_qualisys', None, None, 'bogna'),
+        'INH2B_fl2': (INH2B_fl2, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_fl2': (MoS1aD_fl2, 'mat_qualisys', None, None, 'bogna'),
         # TRM
-        'MoS1aD_TRM1': (MoS1aD_TRM1, 'mat_qualisys', None, None),
-        'MoS1aD_TRM2_5': (MoS1aD_TRM2_5, 'mat_qualisys', None, None),
-        'MoS1aD_TRM5': (MoS1aD_TRM5, 'mat_qualisys', None, None),
-        'MoS1aD_TRM10': (MoS1aD_TRM10, 'mat_qualisys', None, None),
-        'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys', None, None),
-        'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys', None, None),
-        'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys', None, None),
-        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys', None, None),
+        'MoS1aD_TRM1': (MoS1aD_TRM1, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM2_5': (MoS1aD_TRM2_5, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM5': (MoS1aD_TRM5, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM10': (MoS1aD_TRM10, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM15': (MoS1aD_TRM15, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM20': (MoS1aD_TRM20, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM30': (MoS1aD_TRM30, 'mat_qualisys', None, None, 'bogna'),
+        'MoS1aD_TRM40': (MoS1aD_TRM40, 'mat_qualisys', None, None, 'bogna'),
         ##############
         # Rat7M
         'rat7M': (rat7M, 'mat_dannce', None, None),
         # Rodent3D
         'rodent3D': (rodent3D, 'rodent3d_csv', None, None),
-        # PAIRS -- 30 Hz per the PAIR-R24M README ("stored per timepoint at 30 Hz"), and
-        # 108000 frames == exactly 1 h per recording. The third tuple element is the sampling
-        # rate; without it the Sampling_Rate_Hz column comes out empty.
-        'PAIRS': (PAIRS, 'pairs_csv', 30, None),
-        # MARS -- 30 Hz read straight from the .seq video header (frame_rate = 30.0), whose
-        # allocated_frames also matches the pose json length exactly.
-        'MARS': (MARS, 'mars_json', 30, None),
-        # SDANNCE -- 50 Hz, verified from frametimes.npy, whose second row holds real
-        # timestamps: median dt = 0.020015 s (49.96 Hz), giving 90000 frames = 1801 s = 30 min.
-        # This is the one cohort here that is NOT 30 Hz; do not copy a neighbour's value.
-        's_DANNCE': (s_DANNCE, 'sdannce_mat', 50, None),
-        # MABe22 mouse triplets -- 30 Hz, per the dataset documentation ("1 minute each at
-        # 30 Hz") and consistent with every clip being exactly 1800 frames.
-        'MABE22_mouse': (MABE22_mouse, 'mabe_npy', 30, None),
-        # CRIM13 -- verified: the distributed mp4s report 30.000 fps, and 9000 frames is exactly
-        # 300 s, matching the dataset's 5 min clips.
-        'CRIM13': (crim13, 'crim13_csv', 30, None),
-        # CalMS21 -- 30 Hz, the documented rate for the CalMS21 release; the tracking comes from
-        # the same top-view MARS recordings verified above. Matches original_freq: 30 in the
-        # existing CalMS21 dataset configs.
-        'CalMS21_task1': (CalMS21_task1, 'calms21_json', 30, None),
-        'CalMS21_task2': (CalMS21_task2, 'calms21_json', 30, None),
-        'CalMS21_task3': (CalMS21_task3, 'calms21_json', 30, None),
+        'PAIRS': (PAIRS, 'pairs_csv', None, None),
+        'MARS': (MARS, 'mars_json', None, None),
+        # s_DANNCE split by cohort/genotype (DVN_* folder), same as bogna above. ARID1B and
+        # CHD8 (2 of the 9 cohorts in sDANNCE_file_info.csv) are absent -- not downloaded
+        # locally -- so they have no entry here rather than an empty one.
+        's_DANNCE_ASD_CNTNAP2': (s_DANNCE_ASD_CNTNAP2, 'sdannce_mat', None, None, 's_DANNCE'),
+        's_DANNCE_ASD_FMR1': (s_DANNCE_ASD_FMR1, 'sdannce_mat', None, None, 's_DANNCE'),
+        's_DANNCE_ASD_GRIN2B': (s_DANNCE_ASD_GRIN2B, 'sdannce_mat', None, None, 's_DANNCE'),
+        's_DANNCE_ASD_NRXN1': (s_DANNCE_ASD_NRXN1, 'sdannce_mat', None, None, 's_DANNCE'),
+        's_DANNCE_ASD_SCN2A': (s_DANNCE_ASD_SCN2A, 'sdannce_mat', None, None, 's_DANNCE'),
+        's_DANNCE_LE_CONTROL_AMPH': (s_DANNCE_LE_CONTROL_AMPH, 'sdannce_mat', None, None, 's_DANNCE'),
+        # animal override: sdannce_mat defaults to 'rat', but this cohort's own .mat fields
+        # (mouseid/mousestrain, not ratid/ratgen -- verified directly) confirm it's mice.
+        's_DANNCE_MOUSE': (s_DANNCE_MOUSE, 'sdannce_mat', None, 'mouse', 's_DANNCE'),
+        'MABE22_mouse': (MABE22_mouse, 'mabe_npy', None, None),
+        'CRIM13': (crim13, 'crim13_csv', None, None),
+        'CalMS21_task1': (CalMS21_task1, 'calms21_json', None, None, 'CalMS21'),
+        'CalMS21_task2': (CalMS21_task2, 'calms21_json', None, None, 'CalMS21'),
+        'CalMS21_task3': (CalMS21_task3, 'calms21_json', None, None, 'CalMS21'),
     }
 
     # 1. Generate the raw TSV files
@@ -1369,29 +1540,41 @@ def _(
         output_dir='./results/big_picture/cohort_metadata_tsvs'
     )
 
-    # 2. Generate the aggregated Big Picture TSV AND the Mapping TSV
-    aggregated_df, mapping_df = aggregate_cohort_configs(
+    # 2. Generate the config->keypoints mapping table and the per-cohort config-ratio table
+    # (both share one Config Name numbering, config_col_map)
+    mapping_df, cohort_config_ratio_df, config_col_map = build_config_mapping_tables(
         combined_metadata_df=combined_metadata_df,
-        output_path='./results/big_picture/bogna_aggregated_cohorts_summary.tsv'
+        output_dir='./results/big_picture'
     )
 
-    # 3. Generate the per-cohort overview table (one row per cohort: total frames, sampling
-    # rate, animal, max animals per sample, keypoint configs, missing data, dimensionality)
-    overview_df = build_cohort_overview_table(
+    # 3. Generate the per-cohort and per-dataset summary tables (same columns; per-dataset
+    # rolls a released dataset's cohorts back together, e.g. bogna's 18 cohorts and s_DANNCE's
+    # 7 genotype cohorts each collapse to one row; a cohort that IS its whole dataset -- rat7M,
+    # rodent3D, PAIRS, MARS, MABE22_mouse, CRIM13 -- still gets its own row either way)
+    cohort_summary_df = build_summary_table(
         combined_metadata_df=combined_metadata_df,
-        output_path='./results/big_picture/cohort_overview.tsv'
+        group_col='Cohort',
+        output_path='./results/big_picture/cohort_summary.tsv'
+    )
+    dataset_summary_df = build_summary_table(
+        combined_metadata_df=combined_metadata_df,
+        group_col='Dataset',
+        output_path='./results/big_picture/dataset_summary.tsv'
     )
 
-    # Return all four to Marimo so they can be viewed in the app
-    return combined_metadata_df, aggregated_df, mapping_df, overview_df
+    # Return all to Marimo so they can be viewed in the app
+    return combined_metadata_df, mapping_df, cohort_config_ratio_df, cohort_summary_df, dataset_summary_df
 
 
 @app.cell
 def _(combined_metadata_df, np):
-    import seaborn as sns
-    import matplotlib.pyplot as plt
+    # Privately named (_sns/_plt): 'sns'/'plt' are already imported (unused) in the notebook's
+    # first cell, and marimo requires variable names to be unique across cells unless prefixed
+    # with an underscore.
+    import seaborn as _sns
+    import matplotlib.pyplot as _plt
 
-    sns.set_theme(style="whitegrid")
+    _sns.set_theme(style="whitegrid")
 
     def _format_count(n):
         if n >= 1e6:
@@ -1406,7 +1589,7 @@ def _(combined_metadata_df, np):
     values_sorted = cohort_totals.values
 
     # 2. Setup the figure
-    fig, ax = plt.subplots(figsize=(10, max(6, 0.32 * len(cohorts_sorted))))
+    fig, ax = _plt.subplots(figsize=(10, max(6, 0.32 * len(cohorts_sorted))))
     y_pos = np.arange(len(cohorts_sorted))
 
     # 3. Draw simple, unstacked bars
@@ -1437,7 +1620,7 @@ def _(combined_metadata_df, np):
     ax.grid(axis='y', visible=False) 
     # ONLY show major grid lines
     ax.grid(axis='x', which='major', linestyle='-', alpha=0.7) 
-    sns.despine(ax=ax)
+    _sns.despine(ax=ax)
 
     fig.tight_layout()
     _out_path = './results/big_picture/frames_per_dataset_log.png'

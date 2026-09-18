@@ -451,6 +451,13 @@ def evaluate(_cfg: DictConfig) -> None:
             id_sample = 0
             for ds, test_loader in zip(test_ds_list, test_loaders):
                 config_label = ds.group_name.split('/')[-1] if ds.group_name else 'unknown_config'
+                # This dataset's own keypoint list, not the global/primary dataset_constants.KEYPOINTS:
+                # bogna_*_flatten_z is heterogeneous, so each config_XX sub-dataset can carry a
+                # different keypoint set/count (see dataset_utils.py's per-group 'keypoints' attr).
+                # Using the global list here made find_holes() fall back to placeholder names like
+                # 'kp_9' for any keypoint past index len(dataset_constants.KEYPOINTS), which then
+                # failed the .index() lookup below.
+                ds_keypoints = list(getattr(ds, 'keypoint_names', dataset_constants.KEYPOINTS))
                 for ind, data_dict in tqdm.tqdm(enumerate(test_loader),
                                                 desc=f'Iterating on batch [{config_label}]',
                                                 total=len(test_loader)):
@@ -460,7 +467,7 @@ def evaluate(_cfg: DictConfig) -> None:
                     data_full = data_dict['x_supp'].to(device)
                     mask_holes = data_dict['mask_holes'].to(device)
                     data_swapped_np = data_dict['x_swap'].detach().cpu().numpy() if 'x_swap' in data_dict \
-                                    else np.zeros((_cfg.evaluate.batch_size, data_dict['X'].shape[1], dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER)) * np.nan
+                                    else np.zeros((_cfg.evaluate.batch_size, data_dict['X'].shape[1], len(ds_keypoints), dataset_constants.DIVIDER)) * np.nan
                     swap_bool = True if 'x_swap' in data_dict else False
                     assert not torch.any(torch.isnan(data_with_holes))
                     assert not torch.any(torch.isnan(data_full))
@@ -530,7 +537,7 @@ def evaluate(_cfg: DictConfig) -> None:
                                         for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
 
                     if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                        linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, dataset_constants.KEYPOINTS,
+                        linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, ds_keypoints,
                                                             dataset_constants.DIVIDER)
                         rmse_linear_interp = np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
                                                     axis=3)  # sum on the XYZ dimension, output shape (batch, time, keypoint)
@@ -578,9 +585,9 @@ def evaluate(_cfg: DictConfig) -> None:
 
                         ## gives the length of a hole, one keypoint at a time, a sample can have multiple holes one after the other:
                         id_hole = 0
-                        out = find_holes(mask_holes_np[i_sample_in_batch], dataset_constants.KEYPOINTS, indep=False)
+                        out = find_holes(mask_holes_np[i_sample_in_batch], ds_keypoints, indep=False)
                         for o in out:  # (start, length, keypoint_name)
-                            slice_ = tuple([i_sample_in_batch, slice(o[0], o[0] + o[1], 1), [dataset_constants.KEYPOINTS.index(kp) for kp in o[2].split(' ')]])
+                            slice_ = tuple([i_sample_in_batch, slice(o[0], o[0] + o[1], 1), [ds_keypoints.index(kp) for kp in o[2].split(' ')]])
                             for i_model in range(n_models):
                                 mean_euclidean = np.mean(euclidean_distance[i_model][slice_])
                                 mean_rmse = np.sqrt(np.mean(rmse[i_model][slice_]))
@@ -681,7 +688,7 @@ def evaluate(_cfg: DictConfig) -> None:
                             if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
                                 title += f'; linear: {np.sqrt(np.mean(rmse_linear_interp[i])):.3f} & {np.mean(euclidean_distance_linear_interp[i]):.3f}'
                             def make_xyz_plot():
-                                fig, axes = plt.subplots(dataset_constants.N_KEYPOINTS, dataset_constants.DIVIDER,
+                                fig, axes = plt.subplots(len(ds_keypoints), dataset_constants.DIVIDER,
                                                         figsize=(max(dataset_constants.SEQ_LENGTH // 10,
                                                                     dataset_constants.DIVIDER * 7),
                                                                 dataset_constants.NUM_FEATURES),
@@ -689,7 +696,7 @@ def evaluate(_cfg: DictConfig) -> None:
                                 axes = axes.flatten()
                                 t_vect = np.arange(1, dataset_constants.SEQ_LENGTH) / dataset_constants.FREQ
 
-                                for j in range(dataset_constants.N_KEYPOINTS):
+                                for j in range(len(ds_keypoints)):
                                     if _cfg.evaluate.only_holes:
                                         t_mask = (mask_holes_np[i, 1:, j] == 1)
                                         t_mask_holes = (mask_holes_np[i, 1:, j] == 1)
@@ -728,7 +735,7 @@ def evaluate(_cfg: DictConfig) -> None:
                                         axes[dataset_constants.DIVIDER * j].legend()
                                         axes[dataset_constants.DIVIDER * j + 1].set_title(title)
 
-                                    axes[dataset_constants.DIVIDER * j].set_ylabel(dataset_constants.KEYPOINTS[j])
+                                    axes[dataset_constants.DIVIDER * j].set_ylabel(ds_keypoints[j])
                                 axes[0].set_title('X')
                                 axes[1].set_title('Y')
                                 if dataset_constants.DIVIDER >= 3:

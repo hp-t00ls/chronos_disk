@@ -381,6 +381,12 @@ class AlternSTTransformer(nn.Module):
     """
     Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
     freeze_time_attn: if True, all TimeSelfAttention parameters are frozen at init.
+
+    Output head is a point projection (output_size per token) unless
+    cfg.training.loss.type == 'quantile', matching Chronos-2's own move from a parametric
+    distribution head to direct quantile regression: out_proj then projects to
+    output_size * len(quantile_levels), and forward() reshapes the last axis into
+    (n_quantiles, output_size) instead of collapsing straight to output_size.
     """
     def __init__(
         self,
@@ -397,6 +403,23 @@ class AlternSTTransformer(nn.Module):
         self.norm_first = cfg.network.norm_first
         self.n_keypoints = n_keypoints
         self.max_seq_len = max_seq_len
+        self.output_size = output_size
+
+        # quantile_levels lives under training.loss (it's a loss-type choice, not an
+        # architecture choice) but the output head's width depends on it, so it's read here
+        # too -- single source of truth in the config, both model and loss code point at it.
+        self.quantile_levels = (
+            list(cfg.training.loss.quantile_levels)
+            if cfg.training.loss.get('type') == 'quantile' else None
+        )
+        if self.quantile_levels is not None:
+            if 0.5 not in self.quantile_levels:
+                raise ValueError(
+                    "training.loss.quantile_levels must include 0.5 -- it is used as the "
+                    "point/median estimate everywhere downstream (RMSE, plotting, test, "
+                    "impute) that still expects a single prediction per keypoint."
+                )
+        self.n_quantiles = len(self.quantile_levels) if self.quantile_levels is not None else 1
 
         self.in_proj = nn.Linear(input_size, self.d_model).to(device)
 
@@ -434,7 +457,7 @@ class AlternSTTransformer(nn.Module):
                 eps=getattr(cfg.network, "layer_norm_eps", 1e-6)
             ).to(device)
 
-        self.out_proj = nn.Linear(self.d_model, output_size).to(device)
+        self.out_proj = nn.Linear(self.d_model, output_size * self.n_quantiles).to(device)
         self._init_weights()
 
     
@@ -495,4 +518,8 @@ class AlternSTTransformer(nn.Module):
             h = self.final_norm(h)
 
         out_tokens = self.out_proj(h)
+        if self.quantile_levels is not None:
+            # (N_tokens, T, output_size * n_quantiles) -> (N_tokens, T, n_quantiles, output_size)
+            N_tokens, T_out, _ = out_tokens.shape
+            out_tokens = out_tokens.view(N_tokens, T_out, self.n_quantiles, self.output_size)
         return out_tokens

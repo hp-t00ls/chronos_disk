@@ -71,7 +71,6 @@ def create_dataset_summary(dataset_path, file_format='npz'):
                         if split not in h5f: continue
                         for config_name in h5f[split].keys():
                             grp = h5f[split][config_name]
-                            if 'X' not in grp: continue
 
                             if config_name not in config_keypoints and 'keypoints' in grp.attrs:
                                 try:
@@ -79,21 +78,46 @@ def create_dataset_summary(dataset_path, file_format='npz'):
                                 except (TypeError, ValueError):
                                     pass
 
+                            if split.startswith('fulllength_'):
+                                # One X_i/time_i pair per raw source file (create_dataset.py's
+                                # _append_to_h5_partition, is_full_length=True) -- not a single
+                                # stacked 'X' array like the windowed splits below, so counting
+                                # them doubles as this config's file count for this split. Full
+                                # recordings aren't nan-count-filtered (that only applies to the
+                                # windowed chop), so missing_prop is computed for real here
+                                # regardless of variant, rather than the w-0-nans shortcut below.
+                                file_idxs = sorted(int(k.split('_', 1)[1]) for k in grp.keys() if k.startswith('X_'))
+                                if not file_idxs:
+                                    continue
+                                lengths, missing_props = [], []
+                                for i in file_idxs:
+                                    x_i = grp[f'X_{i}']  # shape (K, T_i, C)
+                                    lengths.append(x_i.shape[1])
+                                    missing_props.append(np.mean(np.isnan(x_i[..., 0])))
+                                data_list.append({
+                                    'Split': split, 'Variant': variant, 'Config': config_name,
+                                    'Num_Samples': len(file_idxs), 'Seq_Length': None, 'Num_Features': None,
+                                    'Mean_Length': f"{np.mean(lengths):.2f}",
+                                    'Missing_Proportion': float(np.mean(missing_props)),
+                                })
+                                continue
+
+                            if 'X' not in grp: continue
                             X = grp['X'] # Shape: (N, K, T, C)
                             N, K, T, C = X.shape
                             mean_len = f"{grp['lengths'][:].mean():.2f}" if 'lengths' in grp else f"{T:.2f}"
-                            
+
                             # Compute missing proportion
                             if variant == 'w-0-nans':
                                 missing_prop = 0.0
                             else:
                                 x_coords = X[..., 0]
                                 missing_prop = np.sum(np.isnan(x_coords)) / (N * K * T) if N > 0 else 0.0
-                                
+
                             data_list.append({
                                 'Split': split, 'Variant': variant, 'Config': config_name,
                                 'Num_Samples': N, 'Seq_Length': T, 'Num_Features': C,
-                                'Mean_Length': mean_len, 'Missing_Proportion': missing_prop
+                                'Mean_Length': mean_len, 'Missing_Proportion': missing_prop,
                             })
             except Exception as e:
                 logging.error(f"Error reading {h5_path.name}: {e}")
@@ -973,99 +997,6 @@ class ImputeDataset(FullLengthDataset):
                 f'[WARNING] NOT Updating {i_file[ii][0]} at pos {i_pos[ii][0]}: {i_pos[ii][0] + len_[ii][0]} '
                 f'with vector with {np.sum(m)} NaN and uncertainty {unc}')
 
-class MultiSkeletonIterableDataset(torch.utils.data.IterableDataset):
-    """
-    Wraps multiple existing SupervisedDataset instances (e.g. rat7M, FL2, CLB),
-    each already built via load_datasets() with its own constants.py.
-    Iterates by drawing random samples across all of them until a target
-    row-count (BK) is reached, mirroring Chronos2Dataset._generate_train_batches.
-    """
-    def __init__(self, datasets: list, batch_size: int, divider: int):
-        super().__init__()
-        self.datasets = datasets          # list of SupervisedDataset, already constructed
-        self.batch_size = batch_size      # target BK (row-count), not sample count
-        self.divider = divider            # fixed coordinate-channel width every batch is padded to
-                                           # (the group's max DIVIDER, e.g. when mixing 2D + 3D datasets)
-        # flat index: (dataset_idx, sample_idx) for every sample across every dataset
-        self.flat_index = [
-            (d_idx, s_idx)
-            for d_idx, ds in enumerate(datasets)
-            for s_idx in range(len(ds))
-        ]
-
-    def _draw_one(self):
-        d_idx, s_idx = self.flat_index[np.random.randint(len(self.flat_index))]
-        sample = self.datasets[d_idx][s_idx]   # calls SupervisedDataset.__getitem__ unmodified,
-                                                 # full transform/augmentation pipeline runs as-is
-        return sample
-
-    def _build_batch(self, samples: list):
-        x_rows, mask_rows, group_ids, attention_masks = [], [], [], []
-        max_T = max(s['X'].shape[0] for s in samples)
-        batch_max_divider = self.divider if self.divider is not None else max(s['X'].shape[-1] for s in samples)
-        x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
-        for group_id, s in enumerate(samples):
-            T_i, K_i, C = s['X'].shape
-            x = s['X'].permute(1, 0, 2)               # (K_i, T_i, C)
-            m = s['mask_holes'].permute(1, 0)          # (K_i, T_i)
-            valid = torch.ones(K_i, T_i, dtype=torch.float32)   # NEW: 1 = real frame
-
-            x_supp_i = s['x_supp'].permute(1, 0, 2) if 'x_supp' in s else None
-
-            if T_i < max_T:
-                pad_len = max_T - T_i
-                pad_x = torch.zeros(K_i, pad_len, C)
-                pad_m = torch.zeros(K_i, pad_len, dtype=m.dtype)          # CHANGED: was torch.ones — padding isn't a hole
-                pad_valid = torch.zeros(K_i, pad_len, dtype=torch.float32)  # NEW: 0 = padding
-                # Right-pad: actual data first, padding second
-                x = torch.cat([x, pad_x], dim=1)
-                m = torch.cat([m, pad_m], dim=1)
-                valid = torch.cat([valid, pad_valid], dim=1)              # NEW
-                if x_supp_i is not None:
-                    x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, pad_len, C)], dim=1)
-
-            # Zero-pad coordinate channels up to the group's shared width (mixing 2D + 3D
-            # datasets in one batch) and record which channels are real vs padding.
-            channel_mask = torch.zeros(K_i, batch_max_divider, dtype=torch.float32)
-            channel_mask[:, :C] = 1.0
-            if C < batch_max_divider:
-                pad_c = batch_max_divider - C
-                x = torch.cat([x, torch.zeros(K_i, max_T, pad_c)], dim=-1)
-                if x_supp_i is not None:
-                    x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, max_T, pad_c)], dim=-1)
-
-            x_rows.append(x)
-            mask_rows.append(m)
-            attention_masks.append(valid)                                 # NEW: actually populate it
-            channel_mask_rows.append(channel_mask)
-            group_ids.append(torch.full((K_i,), group_id, dtype=torch.long))
-
-            if x_supp_i is not None:
-                x_supp_rows.append(x_supp_i)
-
-            om = s['original_mask'].permute(1, 0)
-            if T_i < max_T:
-                om = torch.cat([om, torch.zeros(K_i, max_T - T_i, dtype=om.dtype)], dim=1)
-            orig_mask_rows.append(om)
-
-        return {
-            'X': torch.cat(x_rows, dim=0),
-            'mask_holes': torch.cat(mask_rows, dim=0),
-            'group_ids': torch.cat(group_ids, dim=0),
-            'attention_mask': torch.cat(attention_masks, dim=0),   # now correctly populated
-            'channel_mask': torch.cat(channel_mask_rows, dim=0),
-            'x_supp': torch.cat(x_supp_rows, dim=0) if x_supp_rows else None,
-            'original_mask': torch.cat(orig_mask_rows, dim=0),
-        }
-
-    def __iter__(self):
-        while True:
-            samples = []
-            # Draw EXACTLY self.batch_size number of skeletons
-            for _ in range(self.batch_size):
-                samples.append(self._draw_one())
-            yield self._build_batch(samples)
-            
 def chronos_collate_fn(samples, max_divider=None):
     """
     Custom collate function for PyTorch DataLoader.

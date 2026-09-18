@@ -14,7 +14,7 @@ defaults:
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: chronos_disk
+  - network: transformer
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -51,7 +51,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: bogna_60_stride30_300Hz_to_60Hz_flatten_z
+  name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
   # TRM_60_stride30_300Hz_to_60Hz
@@ -64,7 +64,7 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: 
+  alias: #bogna_flatten_freeze_time_attn_to_calms21_task1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
@@ -97,8 +97,10 @@ training: # a priori not to be changed
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
-  load: #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
-  # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
+  load: #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_bogna_60_stride30_300Hz_to_60Hz_flatten_z_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_mars_60_stride30_30Hz_to_30Hz_seq_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
+  #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_CLB_and_TRM_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
@@ -115,7 +117,15 @@ training: # a priori not to be changed
   n_cpus: 8 # TOCHANGE: if no multiprocessing, put 0
   auto_test: true  # if true, automatically test the model after training completes
   loss:
+    # 'l1', 'l2', or 'quantile'. 'quantile' is currently chronos_disk-only: it switches
+    # AlternSTTransformer's output head from one point prediction per keypoint to one
+    # prediction per (keypoint, quantile_levels entry), trained with pinball loss -- the same
+    # move Chronos-2 made from a parametric distribution head to direct quantile regression.
+    # 0.5 (the median) is required in quantile_levels: it is what every existing point-based
+    # consumer downstream (RMSE, plotting, test_fillmissing.py, impute_dataset.py) still sees
+    # as "the" prediction, so training and evaluation don't need to know quantile mode exists.
     type: l1
+    quantile_levels: null # e.g. [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]; only used when type: quantile
     mask: true
     factor: 100
   model_scheduler:
@@ -125,11 +135,58 @@ training: # a priori not to be changed
   print_every: 1
   # print_every modifies the frequency at which the model infers on the validation set and the frequency at which
   # models can be saved (save when validation loss is better than previous one)
+  # How often (in training steps) to take a real FlopCounterMode measurement instead of
+  # reusing/interpolating the last one. A single one-shot measurement drifts on chronos_disk:
+  # group attention is O(N^2) in the batch's flattened keypoint-row count N, which genuinely
+  # varies batch to batch (different skeleton configs land in different batches), so a FLOPs
+  # estimate scaled linearly from one stale measurement gets less accurate the further N drifts
+  # from the row count that was actually measured. Re-measuring periodically recalibrates
+  # against that drift instead of compounding it for the whole run. 0 or null falls back to a
+  # single measurement on step 1, same as before.
+  # Only actually takes effect on a multi-skeleton run (dataset.group with more than one
+  # dataset, or dataset.alias set -- see is_multi_skeleton in main_fillmissing.py): that's the
+  # only case where N can differ between batches at all. A single-dataset run's N is exactly
+  # batch_size * N_keypoints on every batch, so this value is ignored there (no drift to
+  # correct -- re-measuring would just repeat the same number forever).
+  flop_remeasure_every_n_steps: 100
   plot_per_keypoint: true  # if true, creates additional plots for per-keypoint loss/RMSE
   # Only the latest best checkpoint is normally kept -- each improvement deletes the previous one.
-  # Every Nth improvement is additionally copied to model_milestone_epoch*, which is never deleted,
-  # so a long run leaves a trail of earlier models. Each one costs ~7.6 MB. 0 disables milestones.
-  keep_every_n_best: 10
+  # Every Nth time the model improves (not every Nth wall-clock epoch), that checkpoint is
+  # additionally saved to model_milestone_epoch*, which is never deleted, so a long run leaves a
+  # trail of "every Nth improvement" instead of arbitrary wall-clock snapshots. Each one costs
+  # ~7.6 MB. 0 or null disables milestones. With early_stopping on, runs are much shorter (tens
+  # to ~150 epochs) -- lower this if you want more than a couple of milestones out of a short run.
+  keep_every_n_best_epochs: null
+
+  # min_delta-based early stopping (the standard Keras/Lightning EarlyStopping recipe).
+  # Disabled by default -- when enabled=false, training behaves exactly as before (fixed
+  # training.epochs, best checkpoint = raw lowest ave_rmse_eval). When enabled=true, the raw
+  # per-epoch ave_rmse_eval -- RMSE, not the training loss -- is compared directly against the
+  # best value seen so far: an improvement of at least min_delta counts as "new best" (resets
+  # patience and wins the checkpoint slot), anything smaller doesn't. RMSE, not loss, because
+  # min_delta needs to mean the same thing regardless of what loss trained the model -- l1's
+  # mean absolute error and quantile's pinball loss have different scales, so a fixed min_delta
+  # in loss units would set a different relative improvement bar for each; RMSE is computed the
+  # same way no matter what loss got you there. Training stops once `patience` consecutive
+  # eval-epochs pass with no such improvement. best_epoch (the epoch that last counted as a new
+  # best, i.e. before the patience countdown) is written to training_efficiency.json in
+  # outputdir -- that's the convergence-speed number to compare across seeds/variants, not the
+  # epoch training halted at.
+  early_stopping:
+    enabled: true  # TOCHANGE: set true to enable
+    patience: 10  # eval-epochs with no improvement (beyond min_delta) before stopping
+    min_delta: 0.0001  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
+
+  # Precise "did this experiment converge faster" comparison against a previous training run,
+  # instead of eyeballing loss curves. Threshold is the reference run's own best-checkpoint
+  # ave_rmse_eval (RMSE, not loss -- comparable across loss types, e.g. l1 vs quantile). Only
+  # meaningful when both runs saw the same data in the same order (same dataset, same
+  # training.seed, same feed_data.transforms.add_missing.seed) -- if they don't match, you'll
+  # be asked interactively before comparing anyway. Records the epoch THIS run first reaches
+  # the reference RMSE into training_efficiency.json's 'milestone_comparison' key -- omitted
+  # entirely if never reached.
+  milestone:
+    reference_run: null  # TOCHANGE: path (absolute, or relative to the repo root) to a previous training output dir, e.g. results/models/chronos_disk/train/<run_name>
 
   ## if mu_sigma is True, then will change the output of the model from a point prediction (one value per keypoint per timepoint)
   ## to a probabilistic output where for each keypoint and each timepoint, it will output a mean (mu) and a standard
