@@ -407,7 +407,13 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
     else:
         raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder')
 
-    if data_full is None or criterion_seq is None:
+    # quantile mode deliberately passes criterion_seq=None (main_fillmissing.py's criterion
+    # construction: _loss_mixed_k's pinball-loss branch uses quantile_preds directly, not a
+    # criterion object) -- criterion_seq is None alone must not mean "skip loss computation"
+    # when that's the reason it's None, or quantile-loss training can never compute a loss at
+    # all despite data_full being given.
+    _quantile_active = cfg.network.type == 'chronos_disk' and cfg.training.loss.get('type') == 'quantile'
+    if data_full is None or (criterion_seq is None and not _quantile_active):
         return de_out, uncertainty_estimate
     else:
         mask_holes_tensor = torch.repeat_interleave(mask_holes, n_dim, dim=-1).reshape(data_full.shape)
@@ -598,7 +604,11 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
     # padded up to coord_width above whenever model_divider > n_dim, so apply_model's internal
     # mask_holes_tensor = repeat_interleave(mask_holes, ..., dim=-1).reshape(data_full.shape)
     # must expand to that same (already-padded) width or the reshape fails.
-    if data_full is None or criterion_seq is None:
+    # Same criterion_seq=None-means-quantile-mode exception as apply_model's own gate -- see the
+    # comment there. Duplicated (not shared) because this gate decides what to pass INTO
+    # apply_model before it's called, so it can't just delegate to apply_model's own check.
+    _quantile_active = cfg.network.type == 'chronos_disk' and cfg.training.loss.get('type') == 'quantile'
+    if data_full is None or (criterion_seq is None and not _quantile_active):
         ret = apply_model(
             model, input_tensor_with_holes, mask_holes, coord_width, cfg,
             data_full=None, criterion_seq=None, **kwargs
