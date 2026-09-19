@@ -376,10 +376,22 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             mask_holes = data_dict['mask_holes']
             mask_original = data_dict['original_mask']
             
-            # Resolve current active keypoints list from batch data if present
+            # Resolve current active keypoints list from batch data if present. DataLoader's
+            # default collate transposes a per-sample list of strings at batch_size=1 into a
+            # list of 1-tuples (e.g. 'left_back' -> ('left_back',)) -- unwrap that here, at the
+            # source, rather than downstream: everything that consumes current_kps (find_holes,
+            # the fallback-row safety check against dataset_constants.KEYPOINTS a few dozen
+            # lines below, the final h5 stringification) assumes plain keypoint-name strings,
+            # and a stray tuple silently fails any `==`/`in` comparison against one instead of
+            # raising, which is exactly how this went unnoticed: the fallback loop's
+            # `kp not in proba_df['keypoint'].unique()` check never matches a tuple-keyed row
+            # against dataset_constants.KEYPOINTS' plain-string entries, so it fires for every
+            # real keypoint and injects a spurious length=0/proba=1 row alongside the genuine
+            # distribution -- doubling every keypoint's total probability mass once both get
+            # stringified to the same final key at h5-storage time.
             current_kps = dataset_constants.KEYPOINTS
             if 'keypoints' in data_dict:
-                current_kps = data_dict['keypoints']
+                current_kps = [kp[0] if isinstance(kp, (tuple, list)) else kp for kp in data_dict['keypoints']]
             
             # Track configuration
             kp_tuple = tuple(current_kps)

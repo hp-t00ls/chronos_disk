@@ -3,7 +3,6 @@ import os
 import re
 import sys
 import fcntl
-import shutil
 import functools
 import matplotlib
 
@@ -36,6 +35,8 @@ from torch.utils.data import DataLoader
 from torch import optim
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.tensorboard import SummaryWriter
+from torch.utils.flop_counter import FlopCounterMode
+import contextlib
 
 def _acquire_run_dir_lock(outputdir):
     """Fail fast if another training run is already writing to `outputdir`.
@@ -61,7 +62,11 @@ def _acquire_run_dir_lock(outputdir):
 
 def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
     """Warn if any config present in the full (w-all-nans) data is absent from the
-    variant actually used for training (e.g. w-0-nans)."""
+    variant actually used for training (e.g. w-0-nans). w-all-nans has no NaN-count limit, so a
+    config missing from the used variant still has its full candidate-window count sitting in
+    the 'all' file -- read that, rather than just naming the config, so the warning also shows
+    how much data this actually cost (e.g. a config with a handful of candidate windows to begin
+    with reads very differently than one with hundreds, all lost to fragmentary tracking)."""
     import h5py
     if not (os.path.exists(h5_path_all) and os.path.exists(h5_path_used)):
         return
@@ -70,11 +75,154 @@ def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
         used_configs = set(f_used[split_name].keys()) if split_name in f_used else set()
         missing = all_configs - used_configs
         if missing:
+            counts = {
+                c: (f_all[split_name][c]['X'].shape[0] if 'X' in f_all[split_name][c] else '?')
+                for c in missing
+            }
+            detail = ', '.join(f'{c} ({counts[c]} candidate windows)' for c in sorted(missing))
             logging.warning(
-                f"[config coverage] split='{split_name}': configs {sorted(missing)} exist in the "
+                f"[config coverage] split='{split_name}': configs {detail} exist in the "
                 f"full dataset but contribute NO samples to the variant being used for training "
                 f"({os.path.basename(h5_path_used)}). These skeletons/animals will never be trained on."
             )
+
+
+def _check_train_val_config_overlap(h5_path_used):
+    """Warn about configs present in only one of train/val within the variant actually used for
+    training -- distinct from _check_config_coverage above, which only catches a config missing
+    from w-0-nans entirely (relative to w-all-nans) for a single split. train and val are loaded
+    fully independently (see load_datasets), so a config can have samples in one and none in the
+    other -- "partially absent" rather than absent -- and the two directions mean very different
+    things: a train-only config still gets real gradients (see main_fillmissing.py's per-config
+    training_losses report), just no validation signal for it specifically; a val-only config is
+    never trained on at all, so its contribution to eval loss/RMSE is closer to an
+    out-of-distribution generalization probe than an actual validation of what was trained."""
+    import h5py
+    if not os.path.exists(h5_path_used):
+        return
+    with h5py.File(h5_path_used, 'r') as f:
+        train_configs = set(f['train'].keys()) if 'train' in f else set()
+        val_configs = set(f['val'].keys()) if 'val' in f else set()
+
+        def _detail(configs, split):
+            counts = {c: (f[split][c]['X'].shape[0] if 'X' in f[split][c] else '?') for c in configs}
+            return ', '.join(f'{c} ({counts[c]} samples)' for c in sorted(configs))
+
+        train_only = train_configs - val_configs
+        if train_only:
+            logging.warning(
+                f"[config coverage] partially absent: configs {_detail(train_only, 'train')} have "
+                f"train samples but NO val samples in {os.path.basename(h5_path_used)} -- they "
+                f"contribute real gradients during training but are never validated on, so the "
+                f"reported eval loss/RMSE says nothing about how well the model does on these "
+                f"skeletons specifically (see their own training_losses_<config>.txt for the "
+                f"train-side numbers)."
+            )
+
+        val_only = val_configs - train_configs
+        if val_only:
+            logging.warning(
+                f"[config coverage] partially absent: configs {_detail(val_only, 'val')} have val "
+                f"samples but NO train samples in {os.path.basename(h5_path_used)} -- the model "
+                f"never sees these skeletons during training, so their contribution to the "
+                f"reported eval loss/RMSE is closer to an out-of-distribution generalization test "
+                f"than a validation of what was actually trained."
+            )
+
+
+def _cfg_get_path(cfg, dotted_path, default=None):
+    """Read a dotted config path (e.g. 'training.seed') off an OmegaConf node, returning
+    `default` if any segment along the way is missing -- used to compare two runs' configs
+    without assuming either one actually has every field (older saved configs may predate one)."""
+    node = cfg
+    for key in dotted_path.split('.'):
+        if node is None:
+            return default
+        node = node.get(key, None) if hasattr(node, 'get') else getattr(node, key, None)
+    return node if node is not None else default
+
+
+def _resolve_milestone_reference(_cfg, basedir):
+    """
+    Resolves training.milestone.reference_run (a path to a previous training run's output dir,
+    if set) into the RMSE THIS run should try to beat -- for a precise "did this experiment
+    converge faster" comparison instead of an eyeballed loss-curve comparison.
+
+    The threshold is the reference run's own best-checkpoint ave_rmse_eval -- RMSE, not the
+    training loss, because loss magnitudes aren't comparable across loss types (e.g. l1's mean
+    absolute error vs quantile's pinball loss have different scales), while RMSE is computed
+    the same way regardless of what loss actually trained the model.
+
+    This is only a fair comparison if both runs saw the same data in the same order: same
+    dataset, same training.seed (model init + DataLoader shuffle order), same
+    feed_data.transforms.add_missing.seed (which holes got punched into which sample, on which
+    epoch). When any of those differ -- or the reference run's own saved config can't be read
+    at all, so equivalence can't be checked -- this asks interactively before comparing anyway:
+    Enter or 'y' proceeds, anything else (or no attached stdin, e.g. a background/batch job)
+    skips the comparison for this run rather than blocking it indefinitely.
+
+    :return: {'reference_run': <abspath>, 'reference_rmse': float}, or None if the feature is
+        off, the reference run/checkpoint can't be found, or the comparison was declined.
+    """
+    milestone_cfg = _cfg.training.get('milestone', None) or {}
+    reference_run = milestone_cfg.get('reference_run', None)
+    if not reference_run:
+        return None
+
+    reference_run = reference_run if os.path.isabs(reference_run) else os.path.join(basedir, reference_run)
+    if not os.path.isdir(reference_run):
+        logging.error(f'[MILESTONE] training.milestone.reference_run does not exist: {reference_run}. '
+                      f'Skipping milestone comparison.')
+        return None
+
+    ref_config_path = os.path.join(reference_run, '.hydra', 'config.yaml')
+    mismatches = []
+    if not os.path.exists(ref_config_path):
+        mismatches.append(f"reference run's saved config not found at {ref_config_path} -- cannot verify "
+                          f"it used the same dataset/seeds as this run.")
+    else:
+        ref_cfg = OmegaConf.load(ref_config_path)
+        # Everything that affects "which data, in which order, with which holes" this run's
+        # eval loader actually saw -- not an exhaustive config diff, just the fields that make
+        # ave_rmse_eval comparable frame-for-frame between the two runs.
+        for field in ('dataset.name', 'dataset.group', 'dataset.alias',
+                      'training.seed', 'feed_data.transforms.add_missing.seed'):
+            this_val = _cfg_get_path(_cfg, field)
+            ref_val = _cfg_get_path(ref_cfg, field)
+            if this_val != ref_val:
+                mismatches.append(f'{field}: this run={this_val!r} vs reference run={ref_val!r}')
+
+    if mismatches:
+        logging.warning('[MILESTONE] This run and the reference run differ in ways that affect dataset '
+                        'randomness -- comparing convergence speed may not be apples-to-apples:')
+        for m in mismatches:
+            logging.warning(f'[MILESTONE]   {m}')
+        try:
+            answer = input('[MILESTONE] Compare against this reference run anyway? [Y/n]: ').strip().lower()
+        except (EOFError, OSError):
+            logging.warning('[MILESTONE] No interactive input available -- skipping milestone comparison.')
+            return None
+        if answer not in ('', 'y', 'yes'):
+            logging.info('[MILESTONE] Skipping milestone comparison (declined).')
+            return None
+
+    ref_checkpoint = find_checkpoint_file(reference_run)
+    if ref_checkpoint is None:
+        logging.error(f'[MILESTONE] No best checkpoint (model_epoch*) found in {reference_run}. '
+                      f'Skipping milestone comparison.')
+        return None
+
+    ref_data = torch.load(ref_checkpoint, map_location='cpu')
+    if 'ave_rmse_eval' not in ref_data:
+        logging.error(f'[MILESTONE] {ref_checkpoint} has no ave_rmse_eval recorded. '
+                      f'Skipping milestone comparison.')
+        return None
+
+    reference_rmse = float(ref_data['ave_rmse_eval'])
+    logging.info(f'[MILESTONE] Comparing against {reference_run} '
+                f'(best checkpoint ave_rmse_eval={reference_rmse:.6f}).')
+    return {'reference_run': reference_run, 'reference_rmse': reference_rmse}
+
 
 def get_data_paths(basedir, name_or_path):
     """
@@ -117,7 +265,21 @@ def _sanitize_report_name(name):
     return re.sub(r'[^\w.\-]', '_', name)
 
 
-def _report_filename(ds_key):
+def _strip_dataset_prefix(ds_key, dataset_group):
+    """ds_key is dataset_origin, "<dataset_name>__<config_name>" (see dataset_utils.py). When
+    this run trains on a single dataset (dataset_group has exactly one entry), that dataset-name
+    prefix is identical across every file this run writes -- redundant, so callers that turn
+    ds_key into a filename/suffix strip it down to just the config (config_00, not
+    <dataset_name>__config_00). Kept for a real multi-dataset run, where it's the only thing
+    telling two different datasets' same-numbered configs apart."""
+    if dataset_group and len(dataset_group) == 1:
+        prefix = f'{dataset_group[0]}__'
+        if ds_key.startswith(prefix):
+            return ds_key[len(prefix):]
+    return ds_key
+
+
+def _report_filename(ds_key, dataset_group=None):
     """Name of the training_losses file for a given dataset key.
 
     ds_key=None keeps the original, single-dataset filename unchanged (non-multi-skeleton
@@ -127,7 +289,7 @@ def _report_filename(ds_key):
     """
     if ds_key is None:
         return 'training_losses.txt'
-    return f'training_losses__{_sanitize_report_name(ds_key)}.txt'
+    return f'training_losses_{_sanitize_report_name(_strip_dataset_prefix(ds_key, dataset_group))}.txt'
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
@@ -157,6 +319,11 @@ def my_app(_cfg: DictConfig) -> None:
     log_dir = os.path.join(outputdir, 'tensorboard')
     os.makedirs(log_dir, exist_ok=True)
     writer = SummaryWriter(log_dir=log_dir)
+
+    # Resolved once, before any (possibly slow) dataset loading, so an interactive
+    # confirmation prompt -- if the reference run's dataset/seeds don't match this run's --
+    # doesn't leave a background job hanging after minutes of already-done work.
+    milestone_reference = _resolve_milestone_reference(_cfg, basedir)
 
     """ DATA """
     # ── NEW DYNAMIC ANCHOR LOGIC ──
@@ -293,7 +460,8 @@ def my_app(_cfg: DictConfig) -> None:
                 h5_path_used=os.path.join(data_dir, 'dataset_w-0-nans.h5'),
                 split_name='val',
             )
-        
+            _check_train_val_config_overlap(os.path.join(data_dir, 'dataset_w-0-nans.h5'))
+
         # Override the dataset format dynamically based on what we found
         actual_format = _cfg.dataset.get('format', ext)
 
@@ -607,9 +775,21 @@ def my_app(_cfg: DictConfig) -> None:
         criterion_seq = nn.L1Loss(reduction='none')
     elif _cfg.training.loss.type == 'l2':
         criterion_seq = nn.MSELoss(reduction='none')
+    elif _cfg.training.loss.type == 'quantile':
+        # Only chronos_disk's AlternSTTransformer builds a quantile output head (see its
+        # __init__) and only _loss_mixed_k knows how to compute pinball loss from it -- every
+        # other backbone would silently fall through to a criterion_seq that is never actually
+        # used for anything meaningful. Fail here, at startup, rather than however deep into
+        # training the first mismatched loss call would surface it.
+        if 'chronos_disk' not in net_type:
+            raise NotImplementedError(
+                f'[ERROR][MAIN_FILLMISSING] training.loss.type="quantile" is only implemented '
+                f'for network.type="chronos_disk". Given network.type: {_cfg.network.type}'
+            )
+        criterion_seq = None
     else:
         raise NotImplementedError(
-            f'[ERROR][MAIN_FILLMISSING] Loss type should be "l1" or "l2". '
+            f'[ERROR][MAIN_FILLMISSING] Loss type should be "l1", "l2", or "quantile". '
             f'Given: {_cfg.training.loss.type}'
         )
 
@@ -617,12 +797,73 @@ def my_app(_cfg: DictConfig) -> None:
     past_val_rmse = np.inf
     start_epoch = 1
 
+    # Real FlopCounterMode measurement, retaken every training.flop_remeasure_every_n_steps
+    # steps (not just once) -- see that config key for why: group attention's O(N^2) cost in
+    # the batch's flattened keypoint-row count N means a single stale measurement, linearly
+    # scaled for the rest of the run, drifts as N varies batch to batch. Between
+    # re-measurements, total_training_flops_accum still interpolates via linear scaling from
+    # the MOST RECENT real measurement (not the very first), so it self-corrects periodically
+    # instead of compounding drift for the whole run.
+    # data_with_holes's dim 0 is NOT training.batch_size -- chronos_collate_fn (dataset_utils.py)
+    # flattens each of the batch_size samples' keypoints into separate rows first
+    # (x = s['X'].permute(1, 0, 2), one (K_i, T, C) block per sample, all concatenated on dim 0),
+    # so this is sum(K_i) across the batch's samples -- and since different skeleton configs have
+    # different keypoint counts, that total genuinely varies batch to batch depending on which
+    # configs' samples happened to land together, not just on the last batch of an epoch.
+    flops_per_step = None
+    flops_measured_n_rows = None
+    total_steps_run = 0
+    total_training_flops_accum = 0.0
+    # Only worth paying for on a multi-skeleton run (is_multi_skeleton, set above from
+    # dataset.group/alias): that's the only case where a batch's flattened keypoint-row count N
+    # can actually differ between batches (mixed skeletons landing together differently), which
+    # is what the O(N^2) group-attention drift this guards against depends on. A single-dataset
+    # run's N is exactly batch_size * N_keypoints on every single batch -- constant, so
+    # re-measuring would just repeat the same number forever and add nothing but log noise.
+    flop_remeasure_every_n_steps = _cfg.training.get('flop_remeasure_every_n_steps', None) if is_multi_skeleton else None
+    # Real (not interpolated) per-measurement values, collected across the whole run, for the
+    # three averages reported at the end:
+    #   - flops_per_step_measurements: raw FLOPs of each real measurement -> "iteration average"
+    #     (mean FLOPs per training step actually measured).
+    #   - flops_per_sample_measurements: each of those, normalized by that step's own sample
+    #     count (group_ids.max()+1 for chronos_disk, else training.batch_size) -> "batch
+    #     average" (mean FLOPs per training.batch_size sample, independent of how many
+    #     flattened rows that happened to be).
+    flops_per_step_measurements = []
+    flops_per_sample_measurements = []
+
     # Only the current best checkpoint is kept (each improvement deletes the previous one), so a
-    # long run leaves no trace of how the model looked earlier. Every Nth improvement is therefore
-    # also copied to a model_milestone_epoch* file, which the pruning below never matches and so
-    # keeps for good. 0 disables milestones. Counter restarts from 0 when resuming a run.
-    keep_every_n_best = _cfg.training.get('keep_every_n_best', 10)
-    n_best_saves = 0
+    # long run leaves no trace of how the model improved over time. Every Nth new-best event --
+    # not every Nth wall-clock epoch -- that checkpoint is therefore ALSO saved to a
+    # model_milestone_epoch* file, giving a trail of "every Nth improvement" that is never
+    # deleted (see conf_missing.yaml). 0 or null disables milestones.
+    keep_every_n_best_epochs = _cfg.training.get('keep_every_n_best_epochs', 10)
+    n_best_epochs_seen = 0
+
+    # min_delta-based checkpoint selection (see conf_missing.yaml training.early_stopping for
+    # the knobs) -- the standard Keras/Lightning EarlyStopping recipe: compare the raw eval
+    # RMSE directly against the best value seen so far, requiring an improvement of at least
+    # min_delta to count and reset patience. This always runs and drives is_new_best /
+    # model_epoch* selection; early_stopping.enabled only gates whether hitting `patience`
+    # actually stops training.
+    #
+    # Compared on ave_rmse_eval, not ave_loss_eval -- min_delta needs to mean the same thing
+    # regardless of what loss trained the model. Loss magnitudes aren't comparable across loss
+    # types (e.g. l1's mean absolute error vs quantile's pinball loss have different scales), so
+    # a fixed min_delta in loss units would set a different relative improvement bar for each
+    # (exactly the problem RMSE was chosen for in the milestone-comparison feature above).
+    es_cfg = _cfg.training.get('early_stopping', None) or {}
+    es_enabled = bool(es_cfg.get('enabled', False))
+    es_patience = es_cfg.get('patience', 10)
+    es_min_delta = es_cfg.get('min_delta', 0.0)
+    best_val_rmse = np.inf
+    best_epoch = None
+    epochs_since_improvement = 0
+    stop_training = False
+
+    # milestone_reference was resolved earlier (before dataset loading, see above); this just
+    # tracks the first eval epoch THIS run's ave_rmse_eval reaches it, once, if ever.
+    milestone_epoch_reached = None
 
     # ── Step 1: load model weights only, before optimizer exists ─────────────
     w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
@@ -654,6 +895,9 @@ def my_app(_cfg: DictConfig) -> None:
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=_cfg.training.learning_rate
     )
+    # After freeze (Step 2), not at model construction -- freeze_time_attn/freeze_w0 change which
+    # params require_grad, and this needs to reflect the final state for training_efficiency.json.
+    n_params_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     # ── Step 4: build scheduler (needs optimizer) ─────────────────────────────
     lambda1 = lambda ith_epoch: (
@@ -735,7 +979,7 @@ def my_app(_cfg: DictConfig) -> None:
                     pending_history[item] = f.readlines()[:(start_epoch - 1) // loaded_print_every]
 
     def _write_report_row(ds_key, new_row):
-        fname = _report_filename(ds_key)
+        fname = _report_filename(ds_key, dataset_group)
         fh = file_outputs.get(fname)
         if fh is None:
             fh = open(fname, 'w')
@@ -803,12 +1047,42 @@ def my_app(_cfg: DictConfig) -> None:
             if 'batch_dataset_names' in data_dict:
                 extra_kwargs['batch_dataset_names'] = data_dict['batch_dataset_names']
 
-            de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
-                                                                           mask_holes, group_max_divider,
-                                                                           model, _cfg, data_full=data_full,
-                                                                           criterion_seq=criterion_seq,
-                                                                           **extra_kwargs)
-            
+            # flops_per_step is (re-)measured on step 1 and then every flop_remeasure_every_n_steps
+            # steps -- every other step reuses the most recent measurement unmeasured (nullcontext).
+            _measuring_flops = flops_per_step is None or (
+                flop_remeasure_every_n_steps and total_steps_run % flop_remeasure_every_n_steps == 0
+            )
+            _flop_ctx = FlopCounterMode(display=False) if _measuring_flops else contextlib.nullcontext()
+            with _flop_ctx:
+                de_out, _, total_loss, loss_original, list_rmse,loss_per_kp, rmse_per_kp = feed_forward(data_with_holes,
+                                                                               mask_holes, group_max_divider,
+                                                                               model, _cfg, data_full=data_full,
+                                                                               criterion_seq=criterion_seq,
+                                                                               **extra_kwargs)
+                total_loss.backward()
+            if _measuring_flops:
+                flops_per_step = _flop_ctx.get_total_flops()
+                flops_measured_n_rows = data_with_holes.shape[0]
+                # chronos_disk's batch dim is flattened keypoint-rows, not training.batch_size
+                # samples (see the comment above these variables' init) -- group_ids tells us
+                # how many actual samples that really was; every other backbone's rows already
+                # are its samples 1:1.
+                n_samples_this_step = (
+                    int(extra_kwargs['group_ids'].max().item()) + 1
+                    if 'group_ids' in extra_kwargs else _cfg.training.batch_size
+                )
+                flops_per_step_measurements.append(flops_per_step)
+                flops_per_sample_measurements.append(flops_per_step / n_samples_this_step)
+                # Tagged with the step/epoch this specific re-measurement was taken at -- over a
+                # long run this line repeats every flop_remeasure_every_n_steps steps, and
+                # without that tag each occurrence reads as an identical, redundant-looking
+                # repeat rather than a distinct data point in the run's timeline.
+                logging.info(f'[FLOP remeasure @ step {total_steps_run}, epoch {ith_epoch}] '
+                             f'{flops_per_step:,} FLOPs/step (forward+backward, '
+                             f'{flops_measured_n_rows} flattened keypoint-rows across {n_samples_this_step} samples)')
+            total_steps_run += 1
+            total_training_flops_accum += flops_per_step * (data_with_holes.shape[0] / flops_measured_n_rows)
+
             ave_loss_train += total_loss.item()
             ave_rmse_train += list_rmse.mean().item()
 
@@ -828,7 +1102,6 @@ def my_app(_cfg: DictConfig) -> None:
                     if loss_per_kp is not None: ave_loss_per_kp_train += loss_per_kp.detach()
                     if rmse_per_kp is not None: ave_rmse_per_kp_train += rmse_per_kp.detach()
 
-            total_loss.backward()
             clip_grad_norm_(
                 [p for p in model.parameters() if p.requires_grad],
                 25, norm_type=2
@@ -869,6 +1142,38 @@ def my_app(_cfg: DictConfig) -> None:
                 logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / _cfg.training.epochs)} '
                              f'-- Completed: {(ith_epoch - start_epoch) / _cfg.training.epochs * 100:.1f}% \n')
 
+                # min_delta-based checkpoint selection: the "is this the best checkpoint"
+                # criterion, unconditionally. This always runs; early_stopping.enabled only
+                # gates whether patience actually stops training. Compared on ave_rmse_eval, not
+                # ave_loss_eval -- see the comment where es_min_delta is read, above.
+                if ave_rmse_eval < best_val_rmse - es_min_delta:
+                    best_val_rmse = ave_rmse_eval
+                    best_epoch = ith_epoch
+                    epochs_since_improvement = 0
+                    is_new_best = True
+                else:
+                    epochs_since_improvement += 1
+                    is_new_best = False
+                logging.info(f'{"":>11}EvalRMSE {ave_rmse_eval:.6f} '
+                             f'(best {best_val_rmse:.6f} @ epoch {best_epoch}, '
+                             f'{epochs_since_improvement}/{es_patience} eval-epochs since improvement)')
+                if es_enabled and epochs_since_improvement >= es_patience:
+                    logging.info(f'[EARLY STOPPING] Eval RMSE has not improved by at least '
+                                 f'min_delta for {es_patience} eval-epochs (best={best_val_rmse:.6f} '
+                                 f'@ epoch {best_epoch}). Stopping at epoch {ith_epoch}.')
+                    stop_training = True
+
+                # First epoch this run's ave_rmse_eval reaches (or beats) the reference run's
+                # own best -- recorded once, never overwritten by a later (possibly noisier)
+                # epoch that also happens to clear the bar.
+                if milestone_reference is not None and milestone_epoch_reached is None \
+                        and ave_rmse_eval <= milestone_reference['reference_rmse']:
+                    milestone_epoch_reached = ith_epoch
+                    logging.info(f'[MILESTONE] Reached reference RMSE '
+                                 f'{milestone_reference["reference_rmse"]:.6f} at epoch {ith_epoch} '
+                                 f'(this run: {ave_rmse_eval:.6f}). Reference: '
+                                 f'{milestone_reference["reference_run"]}')
+
                 # Format per-keypoint loss and RMSE as space-separated values
                 if isinstance(ave_loss_per_kp, dict):
                     # Keys are (dataset_origin, keypoint_name) tuples (see _loss_mixed_k/
@@ -878,7 +1183,12 @@ def my_app(_cfg: DictConfig) -> None:
                     # columns, instead of only ever persisting the first dataset in
                     # dataset.group and discarding the rest (TensorBoard still gets every
                     # dataset's numbers too, via the per-kp scalars logged below).
-                    ds_names = sorted({ds for ds, kp in ave_loss_per_kp.keys()})
+                    # Union of both dicts, not just eval's -- a config can have train samples but
+                    # zero val samples (or vice versa; see _check_config_coverage), and eval-only
+                    # here would silently drop that config's per-epoch numbers on the floor (never
+                    # written to file or TensorBoard) even though they were genuinely computed.
+                    ds_names = sorted({ds for ds, kp in ave_loss_per_kp.keys()} |
+                                       {ds for ds, kp in ave_loss_per_kp_train.keys()})
                     # Exactly one dataset (single-dataset chronos_disk run, group or not) is
                     # the pre-split shape of this dict -- keep byte-for-byte legacy behavior:
                     # same filename, same dataset_constants.KEYPOINTS column order, no suffix
@@ -891,7 +1201,13 @@ def my_app(_cfg: DictConfig) -> None:
                             kps = list(dataset_constants.KEYPOINTS)
                         else:
                             if ds not in report_columns:
-                                report_columns[ds] = sorted(kp for (d, kp) in ave_loss_per_kp.keys() if d == ds)
+                                # Same union as ds_names above -- a train-only ds has no entries
+                                # in ave_loss_per_kp, so sourcing columns from that dict alone
+                                # would leave kps empty and silently blank out its train numbers.
+                                report_columns[ds] = sorted(
+                                    {kp for (d, kp) in ave_loss_per_kp.keys() if d == ds} |
+                                    {kp for (d, kp) in ave_loss_per_kp_train.keys() if d == ds}
+                                )
                             kps = report_columns[ds]
 
                         loss_per_kp_eval_str  = ' '.join([f'{ave_loss_per_kp.get((ds, kp), 0.0):.6f}' for kp in kps])
@@ -950,8 +1266,15 @@ def my_app(_cfg: DictConfig) -> None:
                             kp_name = dataset_constants.KEYPOINTS[kp_idx]
                             writer.add_scalar(f'RMSE_per_kp_eval/{kp_name}', kp_rmse, global_step=ith_epoch)
 
+                # past_val_rmse tracks the raw best RMSE regardless of is_new_best (used as this
+                # function's return value); is_new_best itself -- which drives the checkpoint save
+                # below -- always comes from the min_delta comparison above, so a lucky
+                # single-epoch RMSE dip can't win the checkpoint slot on its own.
                 if ave_rmse_eval < past_val_rmse:
                     past_val_rmse = ave_rmse_eval
+
+                if is_new_best:
+                    n_best_epochs_seen += 1
                     for item in os.listdir(outputdir):
                         if item.startswith('model_epoch') and not item.endswith('txt'):
                             # overwrite and make the file blank instead - ref: https://stackoverflow.com/a/4914288/3553367
@@ -964,22 +1287,33 @@ def my_app(_cfg: DictConfig) -> None:
                                   'ave_loss_eval': ave_loss_eval,
                                   'ave_rmse_eval': ave_rmse_eval,
                                   'lr': model_scheduler.get_last_lr()[0],
-                                  'print_every': print_every}
+                                  'print_every': print_every,
+                                  'best_epoch': best_epoch}
                     save_checkpoint(model, ith_epoch, optimizer, value_dict, path_model, scheduler=model_scheduler)
 
-                    n_best_saves += 1
-                    if keep_every_n_best and n_best_saves % keep_every_n_best == 0:
-                        # Copy rather than re-serialise: identical bytes, no second pass over the
-                        # model, and no risk of the two files disagreeing.
+                    # Milestones are on their own every-Nth-new-best clock (not every-Nth
+                    # wall-clock epoch) -- a trail of "every Nth improvement", saved directly
+                    # (not copied from path_model, which the block above may have just deleted
+                    # the previous new-best checkpoint file for) so this file survives on its
+                    # own and is never itself overwritten or deleted.
+                    if keep_every_n_best_epochs and n_best_epochs_seen % keep_every_n_best_epochs == 0:
                         milestone_path = os.path.join(outputdir, f'model_milestone_epoch{ith_epoch}')
-                        shutil.copyfile(path_model, milestone_path)
-                        logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)} '
-                                     f'(improvement #{n_best_saves})')
+                        value_dict_milestone = {'ave_loss_train': ave_loss_train,
+                                                 'ave_rmse_train': ave_rmse_train,
+                                                 'ave_loss_eval': ave_loss_eval,
+                                                 'ave_rmse_eval': ave_rmse_eval,
+                                                 'lr': model_scheduler.get_last_lr()[0],
+                                                 'best_epoch': best_epoch}
+                        save_checkpoint(model, ith_epoch, optimizer, value_dict_milestone, milestone_path, scheduler=model_scheduler)
+                        logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
 
         if ith_epoch % 50 == 0 or ith_epoch == start_epoch + _cfg.training.epochs - 1:  # to flush
             for fname in list(file_outputs.keys()):
                 file_outputs[fname].close()
                 file_outputs[fname] = open(fname, 'a')
+
+        if stop_training:
+            break
 
     with torch.no_grad():
         # ave_loss_train, ave_rmse_train, _, _, _ = compute_loss(model, train_loader, dataset_constants.DIVIDER, criterion_seq, _cfg, device)
@@ -988,6 +1322,57 @@ def my_app(_cfg: DictConfig) -> None:
                   'ave_rmse_eval': ave_rmse_eval, 'lr': model_scheduler.get_last_lr()[0]}
         save_checkpoint(model, ith_epoch, optimizer, value_dict,
                         os.path.join(os.path.join(outputdir, f'model_last_epoch{ith_epoch}')), scheduler=model_scheduler)
+
+    # Written every run -- params/FLOPs and best_epoch/best_val_rmse are always meaningful
+    # (min_delta-based checkpoint selection now runs unconditionally, regardless of
+    # early_stopping.enabled: compare best_epoch across seeds/variants for convergence speed).
+    # The patience/stopping fields below are only added when early stopping was actually
+    # enabled for this run, since patience/min_delta/final_epoch-as-a-stopping-point only mean
+    # something in that mode.
+    # Three averages, at three different granularities, all computed from the real (not
+    # interpolated) FlopCounterMode measurements collected in flops_per_step_measurements /
+    # flops_per_sample_measurements across the whole run:
+    #   - flops_per_sample_avg ("batch average"): mean FLOPs per training.batch_size sample --
+    #     normalizes out chronos_disk's varying flattened-row count per batch, so it's
+    #     comparable across runs/configs even when row count isn't.
+    #   - flops_per_step_avg ("iteration average"): mean FLOPs per training step actually
+    #     measured, unnormalized -- reflects this run's own actual batch composition.
+    #   - flops_per_epoch_avg ("full run average"): total accumulated FLOPs (interpolated
+    #     between real measurements, see total_training_flops_accum above) divided by epochs
+    #     actually completed this run -- for comparing total compute budgets across runs with
+    #     different epoch counts (e.g. one early-stopped sooner than the other).
+    epochs_completed = max(1, ith_epoch - start_epoch + 1)
+    training_efficiency = {
+        'n_params_total': total_params,
+        'n_params_trainable': n_params_trainable,
+        'flops_per_step': flops_per_step,
+        'flops_per_step_avg': float(np.mean(flops_per_step_measurements)) if flops_per_step_measurements else None,
+        'flops_per_sample_avg': float(np.mean(flops_per_sample_measurements)) if flops_per_sample_measurements else None,
+        'flops_per_epoch_avg': (total_training_flops_accum / epochs_completed) if flops_per_step is not None else None,
+        'total_steps_run': total_steps_run,
+        'total_training_flops': total_training_flops_accum if flops_per_step is not None else None,
+        'best_epoch': best_epoch,
+        'best_val_rmse': best_val_rmse,
+    }
+    if es_enabled:
+        training_efficiency.update({
+            'stopped_early': stop_training,
+            'final_epoch': ith_epoch,
+            'patience': es_patience,
+            'min_delta': es_min_delta,
+        })
+    # Only written when the milestone was actually reached -- a run that never got there says
+    # nothing meaningful about "epoch reached", so the key is omitted entirely rather than
+    # written as null/None (which would look like a real, comparable data point next to a run
+    # that did reach it).
+    if milestone_reference is not None and milestone_epoch_reached is not None:
+        training_efficiency['milestone_comparison'] = {
+            'reference_run': milestone_reference['reference_run'],
+            'reference_rmse': milestone_reference['reference_rmse'],
+            'epoch_reached': milestone_epoch_reached,
+        }
+    with open(os.path.join(outputdir, 'training_efficiency.json'), 'w') as f:
+        json.dump(training_efficiency, f, indent=2)
 
     for fh in file_outputs.values():
         fh.close()
@@ -1011,9 +1396,9 @@ def my_app(_cfg: DictConfig) -> None:
     # matching pre-split behavior exactly). Multi-skeleton runs get one plot set per dataset,
     # suffixed with that dataset's name, instead of only ever plotting the first one.
     for fname in file_outputs:
-        ds_key = next((ds for ds in report_columns if _report_filename(ds) == fname), None)
+        ds_key = next((ds for ds in report_columns if _report_filename(ds, dataset_group) == fname), None)
         kp_labels = report_columns.get(ds_key, dataset_constants.KEYPOINTS)
-        suffix = f'_{_sanitize_report_name(ds_key)}' if ds_key else ''
+        suffix = f'_{_sanitize_report_name(_strip_dataset_prefix(ds_key, dataset_group))}' if ds_key else ''
 
         df = read_training_losses(fname)
         offset = 0 if df.shape[0] < 100 else 10

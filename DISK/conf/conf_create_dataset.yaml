@@ -4,7 +4,7 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: Bogna_60_stride30_300Hz_to_60Hz_flatten_z
+dataset_name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
 # big_bogna_60_stride30_300Hz_to_60Hz
 format: h5
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
@@ -25,7 +25,7 @@ discard_beginning: 0 # if not used, should be set t 0
 discard_end: 0  # if not used, should be set to 0
 fill_gap: 20  # linear interpolation under the provided length, done before resampling
 
-drop_keypoints: # should be a list with formatting like the input_files entry
+drop_keypoints: ['right_ankle','left_ankle'] # should be a list with formatting like the input_files entry
 # if no name was given to keypoints just add the index of the keypoint as an integer
 
 random_kp: false
@@ -37,7 +37,7 @@ random_kp_seed: 42
 # dimensionality-ablation experiment: pretrain once on a dataset with this set (flatten_axis: z)
 # and once with it left null, then compare downstream 2D transfer -- everything else (species,
 # task, recording setup, dataset size) stays identical, so only dimensionality differs.
-flatten_axis: z
+flatten_axis: 
 
 # sequential: true splits EACH input file along its own timeline into 70/15/15 train/val/test,
 # so every recording (and, for calms21_json, every individual mouse) appears in all three
@@ -45,7 +45,7 @@ flatten_axis: z
 # false assigns each whole file to one split (see compute_partition_groups, which keeps a
 # CalMS21 sequence's two mice together, and both rats of a PAIRS recording together), so a
 # given mouse-session lands in exactly one split.
-sequential: true
+sequential: false
 # type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv
 # NOTE the acquisition rate differs per cohort -- set original_freq to match:
 #   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
@@ -85,6 +85,6 @@ visual_skeleton:
 # Empty/null (default) disables data_salad. Set to a filename under DISK/conf/ (e.g.
 # data_salad.yaml) to enable it and read sources from that file, overriding input_files below --
 # the config no longer just flags data_salad on/off, it also picks which yaml to read.
-data_salad: data_salad.yaml
+data_salad: INH2B_FL2_like_in_paper.yaml
 
 input_files:

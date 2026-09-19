@@ -99,6 +99,22 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
         raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse_mixed_k function] !!!! nan in RMSE !!!!')
     return rmse, rmse_per_kp_dict
 
+def _pinball_loss(quantile_preds, data, quantile_levels):
+    """
+    Standard quantile (pinball) loss, averaged over quantile levels so the result has the same
+    (BK, T, D) shape criterion_seq(de_out, data) would have produced -- everything downstream
+    (masking, per-group/per-keypoint aggregation in _loss_mixed_k) stays unaware this ever ran.
+
+    :param quantile_preds: (BK, T, Q, D) -- one prediction per quantile level
+    :param data: (BK, T, D) -- ground truth, same for every quantile level
+    :param quantile_levels: list of Q floats in (0, 1)
+    :return: (BK, T, D)
+    """
+    errors = data.unsqueeze(2) - quantile_preds  # (BK, T, Q, D)
+    q = torch.tensor(quantile_levels, device=errors.device, dtype=errors.dtype).view(1, 1, -1, 1)
+    pinball = torch.maximum(q * errors, (q - 1) * errors)  # (BK, T, Q, D)
+    return pinball.mean(dim=2)  # (BK, T, D)
+
 def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor, criterion_seq, cfg):
     """
     Computes the loss given data and network output.
@@ -116,6 +132,13 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
         # all ones, no mask
         mask_loss = torch.ones_like(mask_holes_tensor[:, 1:, :])
     n_missing_per_sample = torch.sum(mask_loss[..., -1], dim=(1, 2))
+    # Every sample should carry at least one synthetic hole: dataset_w-0-nans.h5 (what training
+    # always loads) already strips any timestep with real missing data before windows are chopped
+    # out (see create_dataset.py step 3), and a correctly-normalized proba_missing_length table
+    # has no length=0 support for a keypoint with real hole history, so AddMissing's while-loop
+    # always inserts a real hole on its first draw. A zero here means one of those invariants
+    # broke -- most likely a corrupted proba table (see create_proba_missing_files.py's
+    # current_kps handling) -- not something to silently tolerate.
     if not torch.all(n_missing_per_sample != 0):
         logging.info(f'n_missing_per_sample: {n_missing_per_sample}')
         raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss function] at least one sample has no missing value. '
@@ -128,43 +151,49 @@ def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tenso
         if cfg.training.beta_mu_sigma > 0:
             ### from paper "On the Pitfalls of Heteroscedastic Uncertainty Estimation with Probabilistic Neural Networks"
             loss *= torch.mean(uncertainty_estimate.detach(), dim=-1) ** cfg.training.beta_mu_sigma
-        
+
         # Per-keypoint loss: sum over time and dims, mean per keypoint across batch
         # loss shape: (B, T, K, D), mask_loss shape: (B, T, K, D)
         loss_per_kp_sum = torch.sum(loss[:, 1:] * mask_loss[..., 0].unsqueeze(-1), dim=(1, 3))  # (B, T, K) -> (B, K)
         loss_per_kp = torch.mean(loss_per_kp_sum, dim=0)  # (K,)
-        
+
         # sum over time and keypoints
         loss = torch.sum(loss[:, 1:] * mask_loss[..., 0], dim=(1, 2)) / n_missing_per_sample
-        # mean over batch
-        loss_original = torch.mean(loss)
     else:
         # normal loss
         loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])
-        
+
         # Per-keypoint loss: sum over time and dims, mean per keypoint across batch
         # loss shape: (B, T, K, D), mask_loss shape: (B, T, K, D)
         loss_per_kp_sum = torch.sum(loss * mask_loss, dim=(1, 3))  # (B, T, K) -> (B, K)
         loss_per_kp = torch.mean(loss_per_kp_sum, dim=0)  # (K,)
-        
+
         # sum over time, keypoint, 3D dimensions
         loss = torch.sum(loss * mask_loss, dim=(1, 2, 3)) / n_missing_per_sample
-        loss_original = torch.mean(loss)
+
+    # mean over batch
+    loss_original = torch.mean(loss)
 
     # clamping the loss because sometimes one sample give an absurd big loss (in DF3D??)
     loss = torch.clamp(loss, -20, 20)  # at the sample level
 
     # multiply by loss factor
     # mean per batch
-    loss = torch.mean(torch.masked_select(loss, n_missing_per_sample > 0))
+    loss = torch.mean(loss)
     if cfg.training.loss.get('factor'):
        loss *= cfg.training.loss.factor
 
     return loss, loss_original, loss_per_kp
 
 def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None,
-                  channel_mask=None, batch_dataset_names=None):
-    loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
+                  channel_mask=None, batch_dataset_names=None, quantile_preds=None):
+    if cfg.training.loss.type == 'quantile':
+        if quantile_preds is None:
+            raise ValueError("training.loss.type is 'quantile' but apply_model passed no quantile_preds "
+                             "-- only the chronos_disk backbone currently produces them.")
+        loss = _pinball_loss(quantile_preds[:, 1:, :, :], data[:, 1:, :], cfg.training.loss.quantile_levels)  # (BK, T-1, D)
+    else:
+        loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
     if cfg.training.loss.get('mask'):
         mask_loss = mask_holes_tensor[:, 1:, :]
     else:
@@ -337,8 +366,21 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
 
         de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids,
                     attention_mask=attention_mask, **model_kwargs)
-        
-    # we need to handle the hierarchical disk and standalone pk_encoder cases 
+
+        if cfg.training.loss.get('type') == 'quantile':
+            # de_out is (N_tokens, T, Q, D) here (see AlternSTTransformer.forward). Stash the
+            # full quantile tensor as uncertainty_estimate -- the same output slot mu_sigma
+            # already uses for its own per-point uncertainty -- and collapse de_out itself to
+            # the median quantile, so every existing consumer of de_out (RMSE, plotting,
+            # test_fillmissing.py, impute_dataset.py) keeps seeing a single point estimate per
+            # keypoint without needing to know quantile mode exists. AlternSTTransformer's own
+            # __init__ already requires 0.5 in quantile_levels for exactly this reason.
+            quantile_levels = list(cfg.training.loss.quantile_levels)
+            median_idx = quantile_levels.index(0.5)
+            uncertainty_estimate = de_out
+            de_out = de_out[:, :, median_idx, :]
+
+    # we need to handle the hierarchical disk and standalone pk_encoder cases
     # because the output shape is different (they don't have the mask channel)
     elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
         de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
@@ -365,7 +407,13 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
     else:
         raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder')
 
-    if data_full is None or criterion_seq is None:
+    # quantile mode deliberately passes criterion_seq=None (main_fillmissing.py's criterion
+    # construction: _loss_mixed_k's pinball-loss branch uses quantile_preds directly, not a
+    # criterion object) -- criterion_seq is None alone must not mean "skip loss computation"
+    # when that's the reason it's None, or quantile-loss training can never compute a loss at
+    # all despite data_full being given.
+    _quantile_active = cfg.network.type == 'chronos_disk' and cfg.training.loss.get('type') == 'quantile'
+    if data_full is None or (criterion_seq is None and not _quantile_active):
         return de_out, uncertainty_estimate
     else:
         mask_holes_tensor = torch.repeat_interleave(mask_holes, n_dim, dim=-1).reshape(data_full.shape)
@@ -393,7 +441,8 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 attention_mask=kwargs.get('attention_mask', None),
                 batch_kp_names=batch_kp_names,
                 channel_mask=channel_mask,
-                batch_dataset_names=batch_dataset_names
+                batch_dataset_names=batch_dataset_names,
+                quantile_preds=uncertainty_estimate if cfg.training.loss.get('type') == 'quantile' else None
             )
         else:
             n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
@@ -555,7 +604,11 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
     # padded up to coord_width above whenever model_divider > n_dim, so apply_model's internal
     # mask_holes_tensor = repeat_interleave(mask_holes, ..., dim=-1).reshape(data_full.shape)
     # must expand to that same (already-padded) width or the reshape fails.
-    if data_full is None or criterion_seq is None:
+    # Same criterion_seq=None-means-quantile-mode exception as apply_model's own gate -- see the
+    # comment there. Duplicated (not shared) because this gate decides what to pass INTO
+    # apply_model before it's called, so it can't just delegate to apply_model's own check.
+    _quantile_active = cfg.network.type == 'chronos_disk' and cfg.training.loss.get('type') == 'quantile'
+    if data_full is None or (criterion_seq is None and not _quantile_active):
         ret = apply_model(
             model, input_tensor_with_holes, mask_holes, coord_width, cfg,
             data_full=None, criterion_seq=None, **kwargs
