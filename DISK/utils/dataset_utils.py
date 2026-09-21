@@ -312,6 +312,54 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
 
     return train_dataset, val_dataset, test_dataset
 
+def parse_group_keypoints(grp, fallback_keypoints, n_keypoints):
+    """Keypoint names of one h5 config group, forced to length n_keypoints (the tensor's K).
+
+    Shared by ParentDataset (what a loaded dataset calls its keypoints) and read_h5_skeletons (what
+    the file headers say before anything is loaded) so the two cannot disagree."""
+    if 'keypoints' in grp.attrs:
+        raw_kps = grp.attrs['keypoints']
+        if isinstance(raw_kps, str):
+            # keypoints is written as a JSON-encoded list (see json.dumps in create_dataset.py's
+            # _append_to_h5_partition) -- parse it as JSON, not by naively splitting the raw string
+            # on commas (which would mangle it into fragments like '["nose"', ' "left_ear"', ...).
+            names = json.loads(raw_kps)
+        else:
+            names = [k.decode('utf-8') if isinstance(k, bytes) else str(k) for k in raw_kps]
+    else:
+        names = fallback_keypoints
+
+    # SAFETY CLAMP: force the names list to perfectly match the tensor dimension K
+    if len(names) != n_keypoints:
+        names = names[:n_keypoints]
+        while len(names) < n_keypoints:
+            names.append(f'kp_{len(names)}')
+    return names
+
+
+def read_h5_skeletons(h5_path, dataset_constants, splits=('train', 'val')):
+    """Distinct skeletons -- ordered tuples of keypoint names, the key create_dataset.py uses to tell
+    h5 configs apart -- that a run loading `h5_path` would see, read from group attributes and array
+    shapes alone: no dataset objects, no transforms, no sample reads.
+
+    Mirrors load_datasets' selection (only the split groups it loads; empty and zero-sample groups
+    skipped). The file's metadata/config_NN groups are deliberately NOT used: they can outlive the
+    split groups (a stale config_01 sat in INH2B_FL2's metadata with no split referencing it)."""
+    skeletons = set()
+    with h5py.File(h5_path, 'r') as f:
+        for split in splits:
+            if split not in f:
+                continue
+            for config_name in f[split].keys():
+                grp = f[split][config_name]
+                if len(grp.keys()) == 0 or grp['X'].shape[0] == 0:
+                    continue
+                x_shape = grp['X'].shape
+                n_keypoints = x_shape[1] if len(x_shape) > 2 else dataset_constants.N_KEYPOINTS
+                skeletons.add(tuple(parse_group_keypoints(grp, dataset_constants.KEYPOINTS, n_keypoints)))
+    return skeletons
+
+
 class ParentDataset(data.Dataset):
     def __init__(self,
                  file: str,
@@ -391,26 +439,7 @@ class ParentDataset(data.Dataset):
                     if 'lengths' in grp:
                         self.data_dict['lengths'] = grp['lengths'][:]
 
-                # --- NEW: DYNAMIC CONFIG CONSTANTS WITH SAFETY CLAMP ---
-                # (Moved down here so self.n_keypoints is already defined!)
-                if 'keypoints' in grp.attrs:
-                    raw_kps = grp.attrs['keypoints']
-                    if isinstance(raw_kps, str):
-                        # keypoints is written as a JSON-encoded list (see json.dumps in
-                        # create_dataset.py's _append_to_h5_partition) -- parse it as JSON,
-                        # not by naively splitting the raw string on commas (which would
-                        # mangle it into fragments like '["nose"', ' "left_ear"', ...).
-                        self.keypoint_names = json.loads(raw_kps)
-                    else:
-                        self.keypoint_names = [k.decode('utf-8') if isinstance(k, bytes) else str(k) for k in raw_kps]
-                else:
-                    self.keypoint_names = dataset_constants.KEYPOINTS
-                
-                # SAFETY CLAMP: force the names list to perfectly match the tensor dimension K
-                if len(self.keypoint_names) != self.n_keypoints:
-                    self.keypoint_names = self.keypoint_names[:self.n_keypoints]
-                    while len(self.keypoint_names) < self.n_keypoints:
-                        self.keypoint_names.append(f'kp_{len(self.keypoint_names)}')
+                self.keypoint_names = parse_group_keypoints(grp, dataset_constants.KEYPOINTS, self.n_keypoints)
 
         # Common attributes setup...
         # Note: If y and files are in HDF5, they should ideally be handled lazily too, 

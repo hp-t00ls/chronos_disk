@@ -301,6 +301,29 @@ class GroupSelfAttention(nn.Module):
         return hidden_states + self.dropout(attn_out)
 
 
+GROUP_ATTN_MODES = ('multivariate', 'fixed_k', 'univariate')
+# Spelling an earlier version of network.group_attn_mode used for 'multivariate'
+_LEGACY_MULTIVARIATE = 'group_id_mask'
+
+
+def resolve_group_attn_mode(network_cfg) -> str:
+    """network.group_attn_mode: how the group-attention sublayer delimits its groups (see
+    conf/network/chronos_disk.yaml for what each value does).
+
+    Configs saved before this key existed carry the boolean network.use_group_attn instead, so when
+    group_attn_mode is absent False maps to 'fixed_k' and anything else to 'multivariate' --
+    silently defaulting those runs to 'multivariate' would flip every run trained with False into
+    the other mode."""
+    mode = network_cfg.get('group_attn_mode', None)
+    if mode is None:
+        return 'multivariate' if network_cfg.get('use_group_attn', True) else 'fixed_k'
+    if mode == _LEGACY_MULTIVARIATE:
+        return 'multivariate'
+    if mode not in GROUP_ATTN_MODES:
+        raise ValueError(f"network.group_attn_mode must be one of {GROUP_ATTN_MODES}, got {mode!r}")
+    return mode
+
+
 class AlternSTBlock(nn.Module):
     def __init__(
         self,
@@ -313,13 +336,13 @@ class AlternSTBlock(nn.Module):
         layer_norm_eps: float = 1e-6,
         use_rope: bool = False,
         rope_theta: float = 10000,
-        use_group_attn: bool = True,
+        group_attn_mode: str = 'multivariate',
         n_keypoints: int = None,
         device: str = "cpu",
     ):
         super().__init__()
         self.norm_first = norm_first
-        self.use_group_attn = use_group_attn
+        self.group_attn_mode = group_attn_mode
         self.n_keypoints = n_keypoints
 
         self.group_attn = GroupSelfAttention(
@@ -354,21 +377,23 @@ class AlternSTBlock(nn.Module):
 
         # 2. GROUP (SPATIAL) ATTENTION
         x = x.transpose(0, 1)  # (T, BK, D)
-        
-        if self.use_group_attn:
-            # Multi-skeleton mode: Use the heavy block-diagonal mask
+
+        if self.group_attn_mode in ('multivariate', 'univariate'):
+            # Any keypoint count per sample: the block-diagonal mask over all BK rows. 'univariate'
+            # takes the same path, as in Chronos-2: AlternSTTransformer.forward gives it identity
+            # group_ids, so the mask lets every row attend to itself only.
             x = self.group_attn(x, attention_mask=group_time_mask)
-        else:
+        else:  # 'fixed_k'
             # Vanilla DISK mode: Reshape to isolate batches structurally
             K = self.n_keypoints
             B = BK // K
-            
+
             # Reshape (T, B*K, D) -> (T*B, K, D)
             x = x.view(T, B, K, D).reshape(T * B, K, D)
-            
+
             # Apply spatial attention without any cross-batch mask
             x = self.group_attn(x, attention_mask=None)
-            
+
             # Reshape back (T*B, K, D) -> (T, B*K, D)
             x = x.view(T, B, K, D).reshape(T, BK, D)
 
@@ -431,7 +456,7 @@ class AlternSTTransformer(nn.Module):
             self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
             self.register_buffer('time_pos', torch.arange(self.max_seq_len))
 
-        self.use_group_attn = getattr(cfg.network, "use_group_attn", True)   
+        self.group_attn_mode = resolve_group_attn_mode(cfg.network)
 
         self.blocks = nn.ModuleList([
             AlternSTBlock(
@@ -444,8 +469,8 @@ class AlternSTTransformer(nn.Module):
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
                 use_rope=getattr(cfg.network, "use_rope", False),
                 rope_theta=getattr(cfg.network, "rope_theta", 10000),
-                use_group_attn=self.use_group_attn,
-                n_keypoints=self.n_keypoints,  # <-- ADD THIS
+                group_attn_mode=self.group_attn_mode,
+                n_keypoints=self.n_keypoints,
                 device=device,
             )
             for _ in range(cfg.network.num_layers)
@@ -502,11 +527,18 @@ class AlternSTTransformer(nn.Module):
 
         extended_time_mask = self._expand_and_invert_time_attention_mask(attention_mask, h.dtype)
 
-        # Only construct the heavy mask if we are actually in multi-skeleton mode
-        if self.use_group_attn:
+        if self.group_attn_mode == 'univariate':
+            # Chronos-2's univariate mode: its default when no group_ids are given is
+            # torch.arange(batch_size) (chronos2/model.py), i.e. every row is its own group, so the
+            # mask below degenerates to the identity and a row attends to nothing but itself.
+            group_ids = torch.arange(N_tokens, dtype=torch.long, device=x_tokens.device)
+
+        # Only construct the heavy mask in the modes that read it -- 'fixed_k' never does (see
+        # AlternSTBlock.forward)
+        if self.group_attn_mode in ('multivariate', 'univariate'):
             group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
         else:
-            group_time_mask = None 
+            group_time_mask = None
 
         # Pass through the blocks EXACTLY ONCE
         for block in self.blocks:

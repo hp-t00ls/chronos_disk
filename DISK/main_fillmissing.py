@@ -21,12 +21,13 @@ import glob
 from tqdm import tqdm
 import itertools
 import h5py
-from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch, read_h5_skeletons
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
+from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
 
 import torch
@@ -260,6 +261,23 @@ def get_data_paths(basedir, name_or_path):
     return data_dir, data_file, constant_file, ext
 
 
+def dataset_skeletons(basedir, name):
+    """Distinct skeletons a training run on dataset `name` would load, from file headers alone.
+    Training loads dataset_w-0-nans.h5 (not the all-nans file get_data_paths points at), and a
+    legacy npz dataset holds exactly one skeleton."""
+    data_dir, data_file, constant_file, ext = get_data_paths(basedir, name)
+    if os.path.exists(constant_file):
+        constants = read_constant_file(constant_file)
+    elif ext == 'h5' and os.path.exists(data_file):
+        constants = read_constants_from_h5(data_file)
+    else:
+        raise ValueError(f'Neither constants.py nor dataset found for {name}')
+    h5_path = os.path.join(data_dir, 'dataset_w-0-nans.h5')
+    if ext == 'h5' and os.path.exists(h5_path):
+        return read_h5_skeletons(h5_path, constants)
+    return {tuple(constants.KEYPOINTS)}
+
+
 def _sanitize_report_name(name):
     """Filesystem-safe version of a dataset_origin string for use in a filename."""
     return re.sub(r'[^\w.\-]', '_', name)
@@ -327,7 +345,7 @@ def my_app(_cfg: DictConfig) -> None:
 
     """ DATA """
     # ── NEW DYNAMIC ANCHOR LOGIC ──
-    use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
+    group_attn_mode = resolve_group_attn_mode(_cfg.network) if 'chronos_disk' in net_type else None
     
     # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure.
     # dataset.name is a plain scalar string (see conf_missing.yaml); dataset.group, when used for
@@ -353,20 +371,17 @@ def my_app(_cfg: DictConfig) -> None:
         name = _cfg.dataset.name
         dataset_group = [name] if isinstance(name, str) else list(name)
 
-    if len(dataset_group) > 1 and not use_group_attn and 'chronos_disk' not in net_type:
+    if len(dataset_group) > 1 and group_attn_mode is None:
         logging.error(
-            f"Cannot train on multiple datasets ({len(dataset_group)}) without using chronos_disk architecture and "
-            f"use_group_attn. Multi-skeleton training requires the masked attention "
-            f"approach (use_group_attn: True) to prevent tensor shape mismatches."
+            f"Cannot train on multiple datasets ({len(dataset_group)}) without the chronos_disk architecture. "
+            f"Multi-skeleton training needs its group attention (network.group_attn_mode: "
+            f"multivariate or univariate) to prevent tensor shape mismatches."
         )
         sys.exit(1)
         
     primary_dataset_name = dataset_group[0]
     
-    # 2. Determine if we are doing multi-skeleton training
-    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and (len(dataset_group) > 1 or getattr(_cfg.dataset, 'alias', None))
-
-    # 3. Establish the global anchor constants from the primary dataset
+    # 2. Establish the global anchor constants from the primary dataset
     _, primary_data_file, primary_const_file, primary_ext = get_data_paths(basedir, primary_dataset_name)
 
     if os.path.exists(primary_const_file):
@@ -379,6 +394,22 @@ def my_app(_cfg: DictConfig) -> None:
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info("Device: {}".format(device))
     
+    # Multi-skeleton = the data holds at least two distinct skeletons (keypoint-name sets), whether
+    # they come from several datasets in dataset.group or from several keypoint configs inside one
+    # dataset.name (a group of datasets sharing one skeleton is not multi-skeleton; one heterogeneous
+    # dataset is). Read from the h5 headers before anything is loaded -- see read_h5_skeletons -- so
+    # an incompatible combination fails right here instead of after the datasets are built.
+    skeletons = set().union(*(dataset_skeletons(basedir, n) for n in dataset_group))
+    is_multi_skeleton = len(skeletons) > 1
+    # fixed_k reshapes every sample to the one K the model was built with, so it cannot take a
+    # second skeleton.
+    if group_attn_mode == 'fixed_k' and is_multi_skeleton:
+        raise ValueError(
+            f"network.group_attn_mode=fixed_k cannot train on multiple skeletons, but the datasets "
+            f"contain {len(skeletons)} distinct keypoint sets (keypoint counts "
+            f"{sorted(len(s) for s in skeletons)}). Use group_attn_mode: multivariate or univariate."
+        )
+
     train_datasets, val_datasets = [], []
 
     logging.info('Loading datasets...')
@@ -814,10 +845,10 @@ def my_app(_cfg: DictConfig) -> None:
     flops_measured_n_rows = None
     total_steps_run = 0
     total_training_flops_accum = 0.0
-    # Only worth paying for on a multi-skeleton run (is_multi_skeleton, set above from
-    # dataset.group/alias): that's the only case where a batch's flattened keypoint-row count N
+    # Only worth paying for on a multi-skeleton run (is_multi_skeleton: the data holds >= 2
+    # distinct skeletons, see above): that's the only case where a batch's flattened keypoint-row count N
     # can actually differ between batches (mixed skeletons landing together differently), which
-    # is what the O(N^2) group-attention drift this guards against depends on. A single-dataset
+    # is what the O(N^2) group-attention drift this guards against depends on. A single-skeleton
     # run's N is exactly batch_size * N_keypoints on every single batch -- constant, so
     # re-measuring would just repeat the same number forever and add nothing but log noise.
     flop_remeasure_every_n_steps = _cfg.training.get('flop_remeasure_every_n_steps', None) if is_multi_skeleton else None

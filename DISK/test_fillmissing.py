@@ -25,6 +25,7 @@ from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find
     get_checkpoint_model_divider
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
+from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.coordinates_utils import plot_sequence
 from DISK.models.graph import Graph
 
@@ -213,16 +214,16 @@ def evaluate(_cfg: DictConfig) -> None:
 
     # 2. DETERMINE MULTI-SKELETON CAPABILITY
     net_type = model_configs[0].network.type.lower()
-    use_group_attn = model_configs[0].network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
+    group_attn_mode = resolve_group_attn_mode(model_configs[0].network) if 'chronos_disk' in net_type else None
     
     if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
         yaml_dataset_group = list(_cfg.dataset.group)
     else:
         yaml_dataset_group = [_cfg.dataset.name]
 
-    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and (len(yaml_dataset_group) > 1 or getattr(_cfg.dataset, 'alias', None))
-
-    if is_multi_skeleton:
+    # Only a model whose group attention can take several skeletons (multivariate / univariate) is
+    # evaluated on every dataset of dataset.group at once; any other model gets the first one only.
+    if group_attn_mode in ('multivariate', 'univariate'):
         eval_dataset_group = yaml_dataset_group
     else:
         eval_dataset_group = [yaml_dataset_group[0]]
@@ -299,7 +300,7 @@ def evaluate(_cfg: DictConfig) -> None:
     test_ds_list = []
     primary_train_dataset = None  # We need to save the first train set to access its metadata (like PCK thresholds) later
 
-    logging.info(f'Loading datasets for evaluation (Multi-skeleton: {is_multi_skeleton})...')
+    logging.info(f'Loading datasets for evaluation ({len(eval_dataset_group)} dataset(s))...')
     for name in eval_dataset_group:
         
         # Sanitize config to prevent NoneType errors inside transforms.py

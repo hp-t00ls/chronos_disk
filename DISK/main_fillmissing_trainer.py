@@ -29,8 +29,9 @@ from torch import optim
 from torch.utils.data import default_collate
 from transformers import EarlyStoppingCallback, TrainingArguments
 
-from DISK.main_fillmissing import _resolve_milestone_reference, get_data_paths
+from DISK.main_fillmissing import _resolve_milestone_reference, dataset_skeletons, get_data_paths
 from DISK.utils.dataset_utils import chronos_collate_fn, load_datasets
+from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.train_fillmissing import construct_NN_model
 from DISK.utils.transforms import init_transforms
 from DISK.utils.trainer_integration import DatasetEpochCallback, DISKTrainer, build_lambdalr_step_fn
@@ -62,8 +63,8 @@ def my_app(_cfg: DictConfig) -> None:
 
     milestone_reference = _resolve_milestone_reference(_cfg, basedir)
 
-    """ DATA -- resolve dataset_group and is_multi_skeleton exactly like main_fillmissing.py """
-    use_group_attn = _cfg.network.get('use_group_attn', True) if 'chronos_disk' in net_type else False
+    """ DATA -- resolve dataset_group exactly like main_fillmissing.py """
+    group_attn_mode = resolve_group_attn_mode(_cfg.network) if 'chronos_disk' in net_type else None
     if hasattr(_cfg.dataset, 'group') and _cfg.dataset.group:
         dataset_group = list(_cfg.dataset.group)
         if _cfg.dataset.name:
@@ -77,15 +78,12 @@ def my_app(_cfg: DictConfig) -> None:
         name = _cfg.dataset.name
         dataset_group = [name] if isinstance(name, str) else list(name)
 
-    if len(dataset_group) > 1 and not use_group_attn and 'chronos_disk' not in net_type:
+    if len(dataset_group) > 1 and group_attn_mode is None:
         logging.error(
-            f"Cannot train on multiple datasets ({len(dataset_group)}) without chronos_disk + "
-            f"use_group_attn (multi-skeleton training requires masked group attention)."
+            f"Cannot train on multiple datasets ({len(dataset_group)}) without the chronos_disk architecture "
+            f"(multi-skeleton training needs network.group_attn_mode: multivariate or univariate)."
         )
         sys.exit(1)
-
-    is_multi_skeleton = 'chronos_disk' in net_type and use_group_attn and (
-        len(dataset_group) > 1 or getattr(_cfg.dataset, 'alias', None))
 
     primary_dataset_name = dataset_group[0]
     _, primary_data_file, primary_const_file, primary_ext = get_data_paths(basedir, primary_dataset_name)
@@ -95,6 +93,22 @@ def my_app(_cfg: DictConfig) -> None:
         dataset_constants = read_constants_from_h5(primary_data_file)
     else:
         raise ValueError(f'Neither constants.py nor valid dataset found for {primary_dataset_name}')
+
+    # Multi-skeleton = the data holds at least two distinct skeletons (keypoint-name sets), whether
+    # they come from several datasets in dataset.group or from several keypoint configs inside one
+    # dataset.name (a group of datasets sharing one skeleton is not multi-skeleton; one heterogeneous
+    # dataset is). Read from the h5 headers before anything is loaded -- see read_h5_skeletons -- so
+    # an incompatible combination fails right here instead of after the datasets are built.
+    skeletons = set().union(*(dataset_skeletons(basedir, n) for n in dataset_group))
+    is_multi_skeleton = len(skeletons) > 1
+    # fixed_k reshapes every sample to the one K the model was built with, so it cannot take a
+    # second skeleton.
+    if group_attn_mode == 'fixed_k' and is_multi_skeleton:
+        raise ValueError(
+            f"network.group_attn_mode=fixed_k cannot train on multiple skeletons, but the datasets "
+            f"contain {len(skeletons)} distinct keypoint sets (keypoint counts "
+            f"{sorted(len(s) for s in skeletons)}). Use group_attn_mode: multivariate or univariate."
+        )
 
     train_datasets, val_datasets, group_dividers = [], [], []
     for name in dataset_group:
