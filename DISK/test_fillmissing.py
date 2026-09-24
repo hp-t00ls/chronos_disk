@@ -324,9 +324,9 @@ def evaluate(_cfg: DictConfig) -> None:
             with h5py.File(data_file, 'r') as h5f:
                 if 'metadata' in h5f:
                     available_configs = list(h5f['metadata'].keys())
-                    target_config = available_configs[0] if available_configs else 'config_00'
+                    target_config = available_configs[0] if available_configs else 'skeleton_00'
                 else:
-                    target_config = 'config_00'
+                    target_config = 'skeleton_00'
             proba_df, length_proba_df = load_proba_from_h5(data_file, config_name=target_config)
         else:
             indep = _cfg.feed_data.transforms.add_missing.get('indep_keypoints', True)
@@ -527,8 +527,17 @@ def evaluate(_cfg: DictConfig) -> None:
                     # List(number of models) of tensors of size (batch, time, keypoints, 3D) if mu_sigma GRU or transformer model
                     ## TODO: need to scale this in case of original coordinates!!
                     uncertainty_estimates_np = [unc if unc is None else unc.detach().cpu().numpy() for unc in uncertainty_estimates]
-                    uncertainty = [unc if unc is None else np.sum(np.sqrt((unc ** 2) * reshaped_mask_holes), axis=3)
-                                for unc in uncertainty_estimates_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    # This per-point summary (sum of sqrt(unc^2 * mask) over the XYZ axis) is only
+                    # ever read below for a mu_sigma model (its uncertainty_estimate is a per-point
+                    # sigma, shaped like de_out/reshaped_mask_holes); every other model's
+                    # uncertainty[i_model] is discarded in favor of np.nan there regardless of what
+                    # it contains. A quantile model's uncertainty_estimate is the full (Q, D)
+                    # quantile tensor, NOT (D,)-shaped like reshaped_mask_holes expects, so
+                    # computing this for it would just crash on a shape mismatch for a value nothing
+                    # reads -- skip it (pass the raw tensor through unused) for any non-mu_sigma model.
+                    uncertainty = [unc if (unc is None or not model_configs[i_model].training.mu_sigma)
+                                  else np.sum(np.sqrt((unc ** 2) * reshaped_mask_holes), axis=3)
+                                  for i_model, unc in enumerate(uncertainty_estimates_np)]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
 
                     # de_out : model output, pytorch tensor of shape (batch, time, keypoints, n_dim)
                     euclidean_distance = [np.sqrt(np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3))
@@ -884,7 +893,16 @@ def evaluate(_cfg: DictConfig) -> None:
     
         thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
         for i_model in range(n_models):
-            if uncertainty_estimates[i_model] is not None:
+            # This whole uncertainty-vs-error calibration block (correlation plot, thresholding
+            # curve) only makes sense for mu_sigma's scalar per-point uncertainty -- a quantile
+            # model's uncertainty_estimate is also not None (it's the full (Q, D) quantile
+            # tensor), but its 'mean_uncertainty' column is all-NaN by design (see the mu_sigma
+            # check where that column is filled, above): np.unique() on an all-NaN column
+            # collapses to length 1, [10:] on that is empty, and a step of len(empty)//10 == 0
+            # crashes the th_vals slice below. Gate on mu_sigma directly (matching the same
+            # check the plotting code further down already uses) instead of "has some
+            # uncertainty_estimate at all".
+            if model_configs[i_model].training.mu_sigma:
                 # pivot_df only for one method
                 mask = (total_rmse['keypoint'] == 'all') * (total_rmse['method_param'] == model_name[i_model])
                 pcoeff, ppval = pearsonr(total_rmse.loc[mask, 'RMSE'].values, total_rmse.loc[mask, 'mean_uncertainty'])

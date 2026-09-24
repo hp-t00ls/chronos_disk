@@ -20,6 +20,7 @@ from omegaconf import DictConfig, OmegaConf
 import warnings
 from scipy.spatial.distance import pdist
 from DISK.utils.dataset_utils import create_dataset_summary
+from DISK.create_proba_missing_files import write_uniform_proba
 
 CALMS21_KEYPOINTS = ['nose', 'left_ear', 'right_ear', 'neck', 'left_hip', 'right_hip', 'tail_base']
 # MARS's own 7 top-view keypoints, in its own array order. Defined independently of
@@ -1183,7 +1184,7 @@ def create_dataset(_cfg: DictConfig) -> None:
 
             kp_tuple = tuple(keypoints)
             if kp_tuple not in config_registry:
-                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
+                config_registry[kp_tuple] = f"skeleton_{len(config_registry):02d}"
             config_name = config_registry[kp_tuple]
 
             sub_ds = None
@@ -1461,6 +1462,22 @@ def create_dataset(_cfg: DictConfig) -> None:
 
         for dataset_name in generated_dataset_names:                # <-- NEW: loop over every generated folder
             logging.info(f"--- Generating proba files for {dataset_name} ---")
+
+            # No missing value anywhere in the original train windows -> there is no hole
+            # distribution to estimate: create_proba_missing_files would scan every window only to
+            # fall back to a uniform distribution (hours on a large dataset, e.g. s_DANNCE's DANNCE
+            # predictions, which are complete). Write that uniform distribution directly instead.
+            # The missing proportion comes from the _SUMMARY.tsv create_dataset_summary just wrote.
+            dataset_dir = os.path.join(basedir, 'datasets', dataset_name)
+            summary = pd.read_csv(os.path.join(dataset_dir, f'{os.path.basename(dataset_name)}_SUMMARY.tsv'),
+                                  sep='\t', skiprows=1)
+            train_all_nans = summary[(summary['Split'] == 'train') & (summary['Variant'] == 'w-all-nans')]
+            if not train_all_nans.empty and (train_all_nans['Missing_Proportion'].astype(float) == 0).all():
+                logging.info(f"No missing values in the original train data of {dataset_name}: "
+                             f"writing the uniform missing probability, skipping create_proba_missing_files.")
+                write_uniform_proba(dataset_dir, _cfg.length)
+                logging.info(f"Probability missing files generation completed for {dataset_name} (uniform).")
+                continue
 
             cmd = [
                 sys.executable,

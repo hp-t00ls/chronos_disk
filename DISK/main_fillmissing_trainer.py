@@ -3,7 +3,7 @@ Hugging Face `transformers.Trainer`-based training entry point for DISK -- Phase
 
 Supports single- and multi-dataset training, every backbone including chronos_disk (multi-
 skeleton group attention, quantile/pinball loss), and reproduces main_fillmissing.py's
-checkpointing/reporting/FLOP-tracking/milestone-comparison behavior -- see
+checkpointing/reporting/FLOP-tracking behavior -- see
 DISK/utils/trainer_integration.py's module docstring for exactly what's ported vs. simplified
 (a short, disclosed list: no checkpoint resume, no auto_test subprocess, TensorBoard per-kp
 x-axis is global_step not epoch, report files flush every write instead of batching).
@@ -29,13 +29,14 @@ from torch import optim
 from torch.utils.data import default_collate
 from transformers import EarlyStoppingCallback, TrainingArguments
 
-from DISK.main_fillmissing import _resolve_milestone_reference, dataset_skeletons, get_data_paths
+from DISK.main_fillmissing import dataset_skeletons, get_data_paths
+from DISK.utils import run_comparison
 from DISK.utils.dataset_utils import chronos_collate_fn, load_datasets
 from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.train_fillmissing import construct_NN_model
 from DISK.utils.transforms import init_transforms
 from DISK.utils.trainer_integration import DatasetEpochCallback, DISKTrainer, build_lambdalr_step_fn
-from DISK.utils.utils import load_proba_from_h5, read_constant_file, read_constants_from_h5
+from DISK.utils.utils import load_proba_from_h5, read_constant_file, read_constants_from_h5, drop_unused_quantile_levels
 
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
@@ -55,13 +56,14 @@ def my_app(_cfg: DictConfig) -> None:
         )
         sys.exit(1)
 
+    drop_unused_quantile_levels(_cfg)
     logging.info(f'basedir: {basedir}')
     logging.info(f'{_cfg}')
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logging.info(f'Device: {device}')
 
-    milestone_reference = _resolve_milestone_reference(_cfg, basedir)
+    comparison_reference = run_comparison.resolve_reference(_cfg, basedir, outputdir)
 
     """ DATA -- resolve dataset_group exactly like main_fillmissing.py """
     group_attn_mode = resolve_group_attn_mode(_cfg.network) if 'chronos_disk' in net_type else None
@@ -220,7 +222,10 @@ def my_app(_cfg: DictConfig) -> None:
     keep_every_n_best_epochs = _cfg.training.get('keep_every_n_best_epochs', None)
 
     es_cfg = _cfg.training.get('early_stopping', None) or {}
-    callbacks = [DatasetEpochCallback(combined_train_ds, combined_val_ds, start_epoch_offset=0)]
+    # training.fixed_val: the eval set is not reseeded per epoch (stays at epoch 0, fixed holes).
+    fixed_val = _cfg.training.get('fixed_val', True)
+    callbacks = [DatasetEpochCallback(combined_train_ds, None if fixed_val else combined_val_ds,
+                                      start_epoch_offset=0)]
     if bool(es_cfg.get('enabled', False)):
         callbacks.append(EarlyStoppingCallback(
             early_stopping_patience=es_cfg.get('patience', 10),
@@ -264,7 +269,7 @@ def my_app(_cfg: DictConfig) -> None:
         dataset_constants=dataset_constants,
         outputdir=outputdir,
         keep_every_n_best_epochs=keep_every_n_best_epochs,
-        milestone_reference=milestone_reference,
+        comparison_reference=comparison_reference,
         flop_remeasure_every_n_steps=flop_remeasure_every_n_steps,
         is_multi_skeleton=is_multi_skeleton,
         print_every=print_every,

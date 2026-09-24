@@ -142,7 +142,7 @@ def main():
         # AlternSTTransformer path (using your cleaned-up Option B code)
         T = model.max_seq_len
         K = model.n_keypoints
-        C = model.in_proj.in_features
+        C = model.input_size   # in_proj.in_features; the patch embedding has no such layer
 
     else:
         raise ValueError(f"Cannot infer input shape for model type: {cfg.network.type}")

@@ -1,0 +1,356 @@
+"""
+Comparing a training run against a reference run -- shared by the training loops (end of run,
+training.comparison in conf_missing.yaml) and DISK/compare_runs.py (any two runs, any time).
+
+Binned learning-curve comparison: the epochs both runs have in common (1 up to the shorter run's
+last epoch) are cut into `bins` equal slices (or, if `bins` is a list, at those fractions of the
+shared epochs). Both runs have the same number of evals (N) in a slice, since its edges are the
+same epochs for both; in each slice, each run's eval RMSE is summarised by its median over those N evals, and
+each run's cumulative training FLOPs at the end of the slice is reported next to it (cost stays
+visible). Equal epochs mean equal data seen only if both runs define an epoch the same way
+(dataset, samples_per_epoch, batch_size) -- a mismatch is warned about. Eval holes are fixed (the
+val set stays at epoch 0), so both runs are scored on identical holes when they share the same
+val set (checked by milestone.check_equivalence).
+
+Results go to a TSV in the run dir, one per (reference_run, bins) --
+comparison_vs_<reference>_<bins>bins.tsv, one row per bin, with the notable bins ("first better",
+"better from here to the end", "reached reference final level") in its comment column. Recomputing
+an existing one asks before replacing it (default No), unless assume_yes.
+"""
+import glob
+import json
+import logging
+import os
+import re
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
+from DISK.utils import milestone
+from DISK.utils.utils import read_constant_file, read_constants_from_h5
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+
+# chronos_disk runs launched before this logged train/eval RMSE per COORDINATE (divided by the
+# number of missing coordinates, not keypoints) -- sqrt(D) smaller than the per-keypoint
+# Euclidean RMSE every other model type and the test script use (see _rmse_mixed_k).
+CHRONOS_RMSE_FIX = datetime(2026, 9, 24, 18, 45)
+
+DEFAULT_BINS = 10
+
+X_LABELS = {'flops': 'training FLOPs', 'step': 'training steps', 'samples': 'samples seen', 'epoch': 'epoch'}
+
+
+def _launch_time(run_dir):
+    """Start time of the run's last launch (its last config dump line in main_fillmissing.log)."""
+    last = None
+    log = os.path.join(run_dir, 'main_fillmissing.log')
+    if os.path.exists(log):
+        with open(log, errors='ignore') as f:
+            for line in f:
+                if "- {'network':" in line:
+                    last = line
+    return datetime.strptime(last[1:20], '%Y-%m-%d %H:%M:%S') if last else None
+
+
+def legacy_rmse_scale(run_dir):
+    """Factor turning run_dir's logged eval RMSE into per-keypoint Euclidean RMSE: sqrt(D) for a
+    chronos_disk run launched before CHRONOS_RMSE_FIX, 1 otherwise. None if it can't be recovered
+    exactly (a pre-fix run over datasets of different dimensionality)."""
+    # Imported here: main_fillmissing imports this module.
+    from DISK.main_fillmissing import get_data_paths
+    cfg = milestone.load_run_config(run_dir)
+    launched = _launch_time(run_dir)
+    if cfg is None or cfg.network.type != 'chronos_disk' or launched is None or launched >= CHRONOS_RMSE_FIX:
+        return 1.0
+    names = list(cfg.dataset.group) if cfg.dataset.get('group') else [cfg.dataset.name]
+    dividers = set()
+    for name in names:
+        _, data_file, constant_file, _ = get_data_paths(REPO_ROOT, name)
+        consts = read_constant_file(constant_file) if os.path.exists(constant_file) else read_constants_from_h5(data_file)
+        dividers.add(consts.DIVIDER)
+    return float(np.sqrt(dividers.pop())) if len(dividers) == 1 else None
+
+
+def run_stats(run_dir):
+    """(steps_per_epoch, mean FLOPs/step). From train_perfs.json when the run has finished;
+    otherwise from main_fillmissing.log, which a still-training run already has. hydra appends
+    every launch in the same output dir to one log, so only the LAST launch (starting at its
+    config dump line) is read. Either value is None if not found."""
+    eff_path = os.path.join(run_dir, 'train_perfs.json')
+    if os.path.exists(eff_path):
+        with open(eff_path) as f:
+            eff = json.load(f)
+        curve = milestone.read_eval_rmse_curve(run_dir)
+        if eff.get('total_steps_run') and eff.get('flops_per_step_avg') and curve is not None:
+            final_epoch = eff.get('final_epoch') or int(curve[0][-1])
+            return eff['total_steps_run'] / final_epoch, float(eff['flops_per_step_avg'])
+    log = os.path.join(run_dir, 'main_fillmissing.log')
+    if not os.path.exists(log):
+        return None, None
+    steps_per_epoch, flops = None, []
+    step_re, flop_re = re.compile(r'Step \d+/(\d+)'), re.compile(r'\] ([\d,]+) FLOPs/step')
+    with open(log, errors='ignore') as f:
+        for line in f:
+            if "- {'network':" in line:  # a new launch starts: forget the previous one
+                steps_per_epoch, flops = None, []
+                continue
+            m = step_re.search(line)
+            if m:
+                steps_per_epoch = int(m.group(1))
+            m = flop_re.search(line)
+            if m:
+                flops.append(int(m.group(1).replace(',', '')))
+    return steps_per_epoch, (float(np.mean(flops)) if flops else None)
+
+
+def load_curve(run_dir, x):
+    """(x values, eval RMSE on the per-keypoint scale) of every evaluated epoch of run_dir, x in
+    epoch/step/samples/flops. Raises ValueError if the run has no curve or x can't be computed."""
+    curve = milestone.read_eval_rmse_curve(run_dir)
+    if curve is None:
+        raise ValueError(f'No eval-RMSE history (training_losses*.txt) in {run_dir}')
+    epochs, rmse = curve
+    scale = legacy_rmse_scale(run_dir)
+    if scale is None:
+        logging.warning(f'{run_dir} is a chronos_disk run from before the RMSE fix over datasets of mixed '
+                        f'dimensionality -- its eval RMSE (per coordinate) cannot be converted to per keypoint.')
+    elif scale != 1.0:
+        logging.info(f'{os.path.basename(run_dir)} logged per-coordinate eval RMSE (chronos_disk before the '
+                     f'RMSE fix): multiplied by {scale:.3f} to put it on the per-keypoint scale.')
+        rmse = rmse * scale
+    if x == 'epoch':
+        return epochs.astype(float), rmse
+    steps_per_epoch, flops_per_step = run_stats(run_dir)
+    if steps_per_epoch is None:
+        raise ValueError(f'Could not find steps per epoch in {run_dir} (train_perfs.json or main_fillmissing.log)')
+    steps = epochs * steps_per_epoch
+    if x == 'step':
+        return steps.astype(float), rmse
+    if x == 'samples':
+        return steps * float(milestone.load_run_config(run_dir).training.batch_size), rmse
+    if flops_per_step is None:
+        raise ValueError(f'No FLOPs/step measurement for {run_dir} -- use x=step')
+    return steps * flops_per_step, rmse
+
+
+def _epoch_definition_mismatches(run_dir, reference_dir):
+    """Config fields that change what one epoch is (how much data it covers) and differ."""
+    run_cfg, ref_cfg = milestone.load_run_config(run_dir), milestone.load_run_config(reference_dir)
+    if run_cfg is None or ref_cfg is None:
+        return []
+    fields = ('dataset.name', 'dataset.group', 'training.batch_size', 'training.samples_per_epoch',
+              'training.dataset_sampling_alpha')
+    return [f'{f}: run={milestone._cfg_get_path(run_cfg, f)!r} vs reference={milestone._cfg_get_path(ref_cfg, f)!r}'
+            for f in fields if milestone._cfg_get_path(run_cfg, f) != milestone._cfg_get_path(ref_cfg, f)]
+
+
+def bin_edges(bins):
+    """Bin edges as fractions of the shared epochs, from 0 to 1: `bins` equal slices if it is an
+    int, else the given fractions (strictly between 0 and 1, increasing) with 0 and 1 added."""
+    if isinstance(bins, int):
+        return [round(k / bins, 6) for k in range(bins + 1)]
+    inner = sorted(float(f) for f in bins)
+    if not inner or inner[0] <= 0 or inner[-1] >= 1 or len(set(inner)) != len(inner):
+        raise ValueError(f'bin edges must be distinct fractions strictly between 0 and 1, got {list(bins)}')
+    return [0.0] + inner + [1.0]
+
+
+def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
+    """Binned median eval RMSE of run_dir vs reference_dir over their shared epochs (see module
+    docstring). Returns {'reference_run', 'bin_edges', 'rows',
+    'first_better_bin', 'better_from_bin', 'reference_final_rmse', 'reached_reference_final_bin'}
+    -- rows one dict per bin; first_better_bin is the first bin where this run's median is below the
+    reference's, better_from_bin the bin from which it stays below until the last bin;
+    reference_final_rmse is the reference's median in the last bin (its level at the end of the
+    shared epochs) and reached_reference_final_bin the first bin where this run's median is at or
+    below it (None if never)."""
+    for m in _epoch_definition_mismatches(run_dir, reference_dir):
+        logging.warning(f'[COMPARISON] Epochs are not the same amount of data in both runs -- {m}')
+    ep_run, r_run = load_curve(run_dir, 'epoch')
+    ep_ref, r_ref = load_curve(reference_dir, 'epoch')
+
+    def cumulative_flops(run):
+        try:
+            return load_curve(run, 'flops')[0]
+        except ValueError:
+            return None
+    fl_run, fl_ref = cumulative_flops(run_dir), cumulative_flops(reference_dir)
+
+    fractions = bin_edges(bins)
+    edges = np.array(fractions) * min(ep_run.max(), ep_ref.max())
+    n_bins = len(edges) - 1
+    rows = []
+    for i in range(n_bins):
+        lo, hi = edges[i], edges[i + 1]
+        sel_run, sel_ref = (ep_run > lo) & (ep_run <= hi), (ep_ref > lo) & (ep_ref <= hi)
+        med_run = float(np.median(r_run[sel_run])) if sel_run.any() else None
+        med_ref = float(np.median(r_ref[sel_ref])) if sel_ref.any() else None
+        rows.append({'bin': i + 1, 'fraction_end': fractions[i + 1], 'epoch_end': float(hi),
+                     'n_evals_run': int(sel_run.sum()), 'n_evals_reference': int(sel_ref.sum()),
+                     'total_flops_run': float(fl_run[sel_run][-1]) if fl_run is not None and sel_run.any() else None,
+                     'total_flops_reference': float(fl_ref[sel_ref][-1]) if fl_ref is not None and sel_ref.any() else None,
+                     'median_eval_rmse_run': med_run, 'median_eval_rmse_reference': med_ref,
+                     'rel_diff': (med_run / med_ref - 1) if med_run is not None and med_ref is not None else None})
+        fl_r, fl_f = rows[-1]['total_flops_run'], rows[-1]['total_flops_reference']
+        rows[-1]['rel_diff_flops'] = (fl_r / fl_f - 1) if fl_r is not None and fl_f else None
+    better = [r['rel_diff'] is not None and r['rel_diff'] < 0 for r in rows]
+    first_better = next((r['bin'] for r, b in zip(rows, better) if b), None)
+    better_from = None
+    for i in range(n_bins - 1, -1, -1):
+        if not better[i]:
+            break
+        better_from = rows[i]['bin']
+    ref_final = rows[-1]['median_eval_rmse_reference']
+    reached = next((r['bin'] for r in rows if ref_final is not None and r['median_eval_rmse_run'] is not None
+                    and r['median_eval_rmse_run'] <= ref_final), None)
+    notes = {i: [] for i in range(1, n_bins + 1)}
+    if first_better is not None:
+        notes[first_better].append('first better than reference')
+    if better_from is not None:
+        notes[better_from].append('better from here to the end')
+    if reached is not None:
+        notes[reached].append(f'reached reference final level ({ref_final:.6f})')
+    for r in rows:
+        r['comment'] = '; '.join(notes[r['bin']])
+    return {'reference_run': os.path.abspath(reference_dir), 'bin_edges': fractions, 'rows': rows,
+            'first_better_bin': first_better, 'better_from_bin': better_from,
+            'reference_final_rmse': ref_final, 'reached_reference_final_bin': reached}
+
+
+def format_table(entry, run_name='run'):
+    """Human-readable table of a binned_comparison entry."""
+    fmt = lambda v: '-' if v is None else f'{v:.6f}'
+    fmt_fl = lambda v: '-' if v is None else f'{v:.3g}'
+    n_bins = len(entry['rows'])
+    equal = entry['bin_edges'] == bin_edges(n_bins)
+    lines = [f"Median eval RMSE per bin ({n_bins} equal bins of the shared epochs)" if equal else
+             f"Median eval RMSE per bin ({n_bins} bins of the shared epochs, edges at fractions {entry['bin_edges'][1:-1]})",
+             f"  run:       {run_name}",
+             f"  reference: {os.path.basename(entry['reference_run'])}",
+             f"  n: number of evals (epochs) inside the bin, i.e. the N of each median",
+             f"  flops_run / flops_ref: cumulative training FLOPs of each run at the end of the bin",
+             f"  run / reference: median eval RMSE inside the bin",
+             f"  rmse vs ref / flops vs ref: run relative to reference (negative = lower eval RMSE / fewer FLOPs)",
+             f"{'bin':>4} {'epoch':>6} {'n':>4} {'flops_run':>10} {'flops_ref':>10} "
+             f"{'run':>10} {'reference':>10} {'rmse vs ref':>11} {'flops vs ref':>12}  comment"]
+    for r in entry['rows']:
+        rel = '-' if r['rel_diff'] is None else f"{100 * r['rel_diff']:+.1f}%"
+        rel_fl = '-' if r.get('rel_diff_flops') is None else f"{100 * r['rel_diff_flops']:+.1f}%"
+        n = r['n_evals_run'] if r['n_evals_run'] == r['n_evals_reference'] else f"{r['n_evals_run']}/{r['n_evals_reference']}"
+        lines.append(f"{r['bin']:>4} {r['epoch_end']:>6.0f} {n:>4} {fmt_fl(r['total_flops_run']):>10} "
+                     f"{fmt_fl(r['total_flops_reference']):>10} {fmt(r['median_eval_rmse_run']):>10} "
+                     f"{fmt(r['median_eval_rmse_reference']):>10} {rel:>11} {rel_fl:>12}  {r['comment']}")
+    reached = entry['reached_reference_final_bin']
+    lines.append(f"reached the reference's final level ({fmt(entry['reference_final_rmse'])}, its last-bin median) "
+                 f"in bin {reached}, i.e. within the first {100 * entry['rows'][reached - 1]['fraction_end']:.0f}% "
+                 f"of the shared epochs"
+                 if reached else "never reached the reference's final level within the shared epochs")
+    lines.append(f"first better in bin: {entry['first_better_bin']} | better from bin {entry['better_from_bin']} "
+                 f"to the end" if entry['better_from_bin'] else
+                 f"first better in bin: {entry['first_better_bin']} | not better at the end of the shared epochs")
+    return '\n'.join(lines)
+
+
+def save_table(run_dir, entry, assume_yes=False):
+    """Writes the entry's rows as a TSV next to the run and returns its path -- or None if a TSV for
+    the same reference and bins already exists and replacing it was declined (asked, default No,
+    unless assume_yes)."""
+    edges = entry['bin_edges']
+    tag = f'{len(edges) - 1}bins' if edges == bin_edges(len(edges) - 1) else \
+        'edges_' + '-'.join(f'{f:g}' for f in edges[1:-1])
+    name = f"comparison_vs_{os.path.basename(entry['reference_run'])}_{tag}.tsv"
+    path = os.path.join(run_dir, name)
+    if os.path.exists(path) and not milestone._confirm_replace(f'{path}', assume_yes, tag='[COMPARISON]'):
+        return None
+    pd.DataFrame(entry['rows']).to_csv(path, sep='\t', index=False)
+    return path
+
+
+def resolve_reference(_cfg, basedir, outputdir):
+    """training.comparison.reference_run as an absolute path, after the same-val-set check (asks
+    Y/n on a mismatch, before any slow dataset loading). None if unset, missing or declined."""
+    comparison_cfg = _cfg.training.get('comparison', None) or {}
+    reference_run = comparison_cfg.get('reference_run', None)
+    if not reference_run:
+        return None
+    reference_run = reference_run if os.path.isabs(reference_run) else os.path.join(basedir, reference_run)
+    if not os.path.isdir(reference_run):
+        logging.error(f'[COMPARISON] training.comparison.reference_run does not exist: {reference_run}. Skipping.')
+        return None
+    mismatches = milestone.check_equivalence(outputdir, reference_run)
+    if mismatches:
+        logging.warning('[COMPARISON] This run and the reference run do not share the same val set -- '
+                        'their eval curves are not scored on identical holes:')
+        for m in mismatches:
+            logging.warning(f'[COMPARISON]   {m}')
+        try:
+            answer = input('[COMPARISON] Compare against this reference run anyway? [Y/n]: ').strip().lower()
+        except (EOFError, OSError):
+            logging.warning('[COMPARISON] No interactive input available -- skipping the comparison.')
+            return None
+        if answer not in ('', 'y', 'yes'):
+            logging.info('[COMPARISON] Skipping the comparison (declined).')
+            return None
+    logging.info(f'[COMPARISON] Will compare against {reference_run} at the end of training.')
+    return reference_run
+
+
+def write_end_of_run(_cfg, outputdir, reference_run):
+    """End-of-training hook: binned comparison against reference_run (if any), logged and saved as
+    a TSV in outputdir. Needs this run's train_perfs.json already written. Never blocks on input."""
+    if reference_run is None:
+        return
+    comparison_cfg = _cfg.training.get('comparison', None) or {}
+    try:
+        bins = comparison_cfg.get('bins', None)
+        bins = DEFAULT_BINS if bins is None else (int(bins) if isinstance(bins, int) else list(bins))
+        entry = binned_comparison(outputdir, reference_run, bins=bins)
+    except ValueError as e:
+        logging.error(f'[COMPARISON] Could not compare against {reference_run}: {e}')
+        return
+    for line in format_table(entry, os.path.basename(outputdir)).split('\n'):
+        logging.info(f'[COMPARISON] {line}')
+    logging.info(f'[COMPARISON] table saved to {save_table(outputdir, entry, assume_yes=True)}')
+
+
+# ---- final quality: paired test comparison --------------------------------------------------
+
+def default_test_dir(run_dir):
+    run_dir = os.path.abspath(run_dir)
+    return os.path.join(os.path.dirname(os.path.dirname(run_dir)), 'test', f'test_{os.path.basename(run_dir)}')
+
+
+def load_test_rows(test_dir, run_dir):
+    """Per-window test RMSE of run_dir's model: one row per (repeat, id_sample)."""
+    files = sorted(glob.glob(os.path.join(test_dir, 'total_metrics_repeat-*.tsv')))
+    if not files:
+        raise ValueError(f'No total_metrics_repeat-*.tsv in {test_dir} -- run the test script first.')
+    dfs = []
+    for f in files:
+        df = pd.read_csv(f, sep='\t')
+        df['repeat'] = int(re.search(r'repeat-(\d+)', f).group(1))
+        dfs.append(df)
+    df = pd.concat(dfs)
+    df = df[df['id_hole'] == -1]
+    # A test dir can hold several models (test_fillmissing's `checkpoints` list): keep this run's.
+    if df['method_param'].nunique() > 1:
+        df = df[df['method_param'].astype(str).str.endswith(os.path.basename(os.path.abspath(run_dir)))]
+    return df.set_index(['repeat', 'id_sample'])[['RMSE', 'length_hole']]
+
+
+def paired_test_difference(rows_ref, rows_run, n_boot=5000, seed=0):
+    """Test RMSE of run vs reference, paired over windows, with a bootstrap 95% CI over windows
+    (holes of one window are not independent, so windows are the unit)."""
+    both = rows_ref.join(rows_run, lsuffix='_ref', rsuffix='_run', how='inner')
+    if len(both) == 0:
+        raise ValueError('The two test results share no (repeat, id_sample) rows.')
+    same_holes = float(np.mean(both['length_hole_ref'] == both['length_hole_run']))
+    per_window = both.groupby(level='id_sample')[['RMSE_ref', 'RMSE_run']].mean()
+    ref, run = per_window['RMSE_ref'].to_numpy(), per_window['RMSE_run'].to_numpy()
+    idx = np.random.default_rng(seed).integers(0, len(ref), size=(n_boot, len(ref)))
+    rel = run[idx].mean(axis=1) / ref[idx].mean(axis=1) - 1
+    return {'n_windows': len(ref), 'n_rows': len(both), 'same_holes': same_holes,
+            'rmse_reference': ref.mean(), 'rmse_run': run.mean(), 'rel_diff': run.mean() / ref.mean() - 1,
+            'ci': (np.percentile(rel, 2.5), np.percentile(rel, 97.5))}

@@ -134,7 +134,7 @@ def create_dataset_summary(dataset_path, file_format='npz'):
     # Config is only informative when the dataset actually mixes keypoint sets (e.g. data_salad).
     # For a single-config dataset it's the same value on every row, so drop it from what's
     # printed/written -- note this is display-only: the underlying h5 group is still named
-    # 'config_00' (load_proba_from_h5 and friends default to that name), this doesn't rename it.
+    # 'skeleton_00' (load_proba_from_h5 and friends default to that name), this doesn't rename it.
     single_config = df['Config'].nunique() <= 1
     display_cols = [c for c in cols_to_use if not (single_config and c == 'Config')]
 
@@ -183,28 +183,52 @@ def _warn_skipped_configs(suffix, split_name, skipped_configs):
         f"from this dataset: {names}"
     )
 
-def close_h5_handles(dataset):
+def _leaf_datasets(dataset):
+    """The actual datasets under `dataset`, however deeply ConcatDatasets are nested: a
+    dataset.group run is a ConcatDataset of one ConcatDataset per group entry (h5 files give one
+    dataset per skeleton config), so a single level of unwrapping misses them."""
     if dataset is None:
-        return
-    ds_list = dataset.datasets if hasattr(dataset, 'datasets') else [dataset]
-    for ds in ds_list:
+        return []
+    if hasattr(dataset, 'datasets'):
+        return [leaf for ds in dataset.datasets for leaf in _leaf_datasets(ds)]
+    return [dataset]
+
+def close_h5_handles(dataset):
+    for ds in _leaf_datasets(dataset):
         if hasattr(ds, 'close'):
             ds.close()
 
 def set_dataset_epoch(dataset, epoch):
     """
-    Tell every ParentDataset backing `dataset` (which may be a single dataset or a
-    ConcatDataset of several, e.g. one per entry in dataset.group) which epoch of *this*
-    training run is starting, so seeded transforms draw the epoch-specific-but-reproducible
-    holes described in ParentDataset.set_epoch. No-op for datasets that don't support it
-    (nothing seeded, or a dataset_type without ParentDataset underneath).
+    Tell every ParentDataset backing `dataset` (a single dataset, or ConcatDatasets of them nested
+    at any depth, e.g. one per entry in dataset.group) which epoch of *this* training run is
+    starting, so seeded transforms draw the epoch-specific-but-reproducible holes described in
+    ParentDataset.set_epoch. No-op for datasets that don't support it (nothing seeded, or a
+    dataset_type without ParentDataset underneath).
     """
-    if dataset is None:
-        return
-    ds_list = dataset.datasets if hasattr(dataset, 'datasets') else [dataset]
-    for ds in ds_list:
+    for ds in _leaf_datasets(dataset):
         if hasattr(ds, 'set_epoch'):
             ds.set_epoch(epoch)
+
+class CappedPerDatasetSampler(data.Sampler):
+    """
+    Sampler over a ConcatDataset (laid out as consecutive blocks of `dataset_sizes`) that takes a
+    FIXED random subset of at most `cap` indices from each block, drawn once from `seed` and
+    yielded in index order every epoch -- for validation, so one huge dataset in a dataset.group
+    doesn't dominate eval cost and eval runs on the exact same windows each time (its curve stays
+    comparable across epochs). Datasets smaller than the cap are used whole.
+    """
+    def __init__(self, dataset_sizes, cap, seed=0):
+        generator = torch.Generator().manual_seed(seed)
+        offsets = np.cumsum([0] + list(dataset_sizes)[:-1]).tolist()
+        self.indices = torch.cat([offset + torch.randperm(n, generator=generator)[:min(n, cap)]
+                                  for offset, n in zip(offsets, dataset_sizes)]).sort().values.tolist()
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __iter__(self):
+        return iter(self.indices)
 
 def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised',
                    root_path='', file_format=None, return_per_config=False, **kwargs):
@@ -343,8 +367,8 @@ def read_h5_skeletons(h5_path, dataset_constants, splits=('train', 'val')):
     shapes alone: no dataset objects, no transforms, no sample reads.
 
     Mirrors load_datasets' selection (only the split groups it loads; empty and zero-sample groups
-    skipped). The file's metadata/config_NN groups are deliberately NOT used: they can outlive the
-    split groups (a stale config_01 sat in INH2B_FL2's metadata with no split referencing it)."""
+    skipped). The file's metadata/skeleton_NN groups are deliberately NOT used: they can outlive
+    the split groups (a stale skeleton_01 sat in INH2B_FL2's metadata with no split referencing it)."""
     skeletons = set()
     with h5py.File(h5_path, 'r') as f:
         for split in splits:

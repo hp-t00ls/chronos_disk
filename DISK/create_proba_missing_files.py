@@ -51,7 +51,7 @@ def store_proba_in_h5_metadata(
     
     Args:
         h5_path: Path to the h5 file
-        config_name: Name of the configuration (e.g., 'config_00')
+        config_name: Name of the configuration (e.g., 'skeleton_00')
         proba_missing_df: DataFrame with columns ['keypoint', 'proba']
         proba_missing_length_df: DataFrame with columns ['keypoint', 'length', 'proba']
         keypoints: List of keypoint names for this config
@@ -144,7 +144,7 @@ def load_proba_from_h5_metadata(
     
     Args:
         h5_path: Path to the h5 file
-        config_name: Name of the configuration (e.g., 'config_00')
+        config_name: Name of the configuration (e.g., 'skeleton_00')
     
     Returns:
         Tuple of (proba_missing_df, proba_missing_length_df) or (None, None) if not found
@@ -222,6 +222,38 @@ def create_uniform_proba(min_len, max_len, keypoints):
     return pd.concat(dfs).reset_index().drop('index', axis=1), df_proba_init
 
 
+def write_uniform_proba(outputdir, seq_length):
+    """
+    Store the uniform hole distribution (what create_proba_missing_files falls back to when the
+    original data has no missing values) without scanning the dataset: with nothing missing,
+    there is nothing to estimate, and the full two-pass scan only produces empty diagnostics.
+    h5 datasets get it in every nan-variant file's metadata, per config (its own keypoints);
+    npz datasets get proba_missing.csv / proba_missing_length.csv, the names training reads.
+    """
+    h5_paths = [os.path.join(outputdir, f'dataset_w-{n}-nans.h5') for n in ['0', '1', 'all']]
+    h5_paths = [p for p in h5_paths if os.path.exists(p)]
+    if not h5_paths:
+        keypoints = read_constant_file(os.path.join(outputdir, 'constants.py')).KEYPOINTS
+        proba_df, df_init_proba = create_uniform_proba(1, seq_length - 1, list(keypoints))
+        df_init_proba.to_csv(os.path.join(outputdir, 'proba_missing.csv'), index=False)
+        proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length']).to_csv(
+            os.path.join(outputdir, 'proba_missing_length.csv'), index=False)
+        return
+
+    config_registry = {}
+    with h5py.File(os.path.join(outputdir, 'dataset_w-all-nans.h5'), 'r') as h5f:
+        for split in ('train', 'val', 'test'):
+            for config_name, grp in h5f.get(split, {}).items():
+                if 'keypoints' in grp.attrs:
+                    config_registry.setdefault(config_name, json.loads(grp.attrs['keypoints']))
+    for config_name, keypoints in config_registry.items():
+        proba_df, df_init_proba = create_uniform_proba(1, seq_length - 1, list(keypoints))
+        proba_sorted = proba_df[['keypoint', 'length', 'proba']].sort_values(['keypoint', 'length'])
+        for h5_path in h5_paths:
+            store_proba_in_h5_metadata(h5_path, config_name, df_init_proba, proba_sorted, list(keypoints),
+                                       config_attributes={'indep_keypoints': True, 'merge_keypoints': False})
+
+
 @hydra.main(version_base=None, config_path="conf", config_name="conf_proba_missing_files")
 def create_proba_missing_files(_cfg: DictConfig) -> None:
     """Check if the artificial missing coordinates match the original coordinates"""
@@ -265,13 +297,13 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
     split_name = 'train'
     
     # Track configurations for multi-config support. Maps config_tuple (keypoints) -> config_name
-    # (the real h5 group name, e.g. 'config_00' or, for a data_salad-sourced dataset,
-    # 'CP1A_FL2_config_00'). Pre-populated directly from the dataset's own h5 file rather than
+    # (the real h5 group name, e.g. 'skeleton_00' or, for a data_salad-sourced dataset,
+    # 'CP1A_FL2_skeleton_00'). Pre-populated directly from the dataset's own h5 file rather than
     # reconstructed from per-sample keypoints during the loop below: that reconstruction used to
-    # match create_dataset.py's naming exactly (bare config_NN, first-seen order) because both
+    # match create_dataset.py's naming exactly (bare skeleton_NN, first-seen order) because both
     # scripts built names the same way independently, but data_salad-sourced datasets now get
     # source-prefixed names from create_dataset.py while this script had no way to know that --
-    # it kept assigning bare config_NN, so proba metadata got written under names
+    # it kept assigning bare skeleton_NN, so proba metadata got written under names
     # load_proba_from_h5 could never find at training time. Reading the names straight from the
     # h5 sidesteps needing the two scripts' naming schemes to agree at all.
     config_registry = {}
@@ -396,7 +428,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
             # Track configuration
             kp_tuple = tuple(current_kps)
             if kp_tuple not in config_registry and initial:
-                config_registry[kp_tuple] = f"config_{len(config_registry):02d}"
+                config_registry[kp_tuple] = f"skeleton_{len(config_registry):02d}"
 
             for b in range(mask_holes.shape[0]):
                 if torch.any(mask_original[b] == 0):

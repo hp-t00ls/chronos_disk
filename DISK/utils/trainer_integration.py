@@ -42,7 +42,8 @@ from DISK.main_fillmissing import _report_filename
 from DISK.utils.dataset_utils import set_dataset_epoch
 from DISK.utils.train_fillmissing import feed_forward
 from DISK.utils.train_fillmissing import compute_loss as run_full_eval_loop
-from DISK.utils.utils import save_checkpoint
+from DISK.utils import run_comparison
+from DISK.utils.utils import save_checkpoint, loss_tag
 
 # Fields chronos_collate_fn attaches to a batch dict beyond X/x_supp/mask_holes, passed through
 # to feed_forward untouched when present (absent entirely for non-chronos_disk backbones).
@@ -52,23 +53,26 @@ _EXTRA_KWARG_KEYS = ('group_ids', 'attention_mask', 'channel_mask', 'batch_kp_na
 class DISKTrainer(Trainer):
     """Trainer subclass that routes loss/eval through DISK's existing feed_forward/compute_loss
     helpers instead of reimplementing them, and reproduces main_fillmissing.py's bespoke
-    checkpointing/reporting/FLOP-tracking/milestone-comparison behavior via method overrides
+    checkpointing/reporting/FLOP-tracking behavior via method overrides
     (see module docstring for exactly what is and isn't ported)."""
 
     def __init__(self, *args, n_dim, disk_cfg, criterion_seq,
                  dataset_group=None, dataset_constants=None, outputdir=None,
-                 keep_every_n_best_epochs=None, milestone_reference=None,
+                 keep_every_n_best_epochs=None, comparison_reference=None,
                  flop_remeasure_every_n_steps=None, is_multi_skeleton=False,
                  print_every=1, **kwargs):
         super().__init__(*args, **kwargs)
         self.n_dim = n_dim
         self.disk_cfg = disk_cfg
+        # Loss tags carry the objective's name (see loss_tag): different objectives' loss values
+        # are not on one scale, so TensorBoard must not overlay them. RMSE tags stay shared.
+        self._loss_tb = f'Loss_{loss_tag(disk_cfg)}'
         self.criterion_seq = criterion_seq
         self.dataset_group = dataset_group or []
         self.dataset_constants = dataset_constants
         self.outputdir = outputdir or self.args.output_dir
         self.keep_every_n_best_epochs = keep_every_n_best_epochs
-        self.milestone_reference = milestone_reference
+        self.comparison_reference = comparison_reference
         self.flop_remeasure_every_n_steps = flop_remeasure_every_n_steps
         self.is_multi_skeleton = is_multi_skeleton
         self.print_every = print_every
@@ -80,7 +84,6 @@ class DISKTrainer(Trainer):
         self.best_val_rmse = float('inf')
         self.best_epoch = None
         self.n_best_epochs_seen = 0
-        self.milestone_epoch_reached = None
 
         # FLOP tracking (main_fillmissing.py:813-833, 1050-1084)
         self._flops_per_step = None
@@ -89,6 +92,12 @@ class DISKTrainer(Trainer):
         self._total_training_flops_accum = 0.0
         self._flops_per_step_measurements = []
         self._flops_per_sample_measurements = []
+        # One entry per completed epoch: the FLOPs accumulated (total_training_flops_accum's own
+        # delta) during that epoch, so flops_per_epoch_avg has a std alongside its mean -- see
+        # main_fillmissing.py's mirror of this (flops_per_epoch_totals) for the full rationale.
+        self._flops_per_epoch_totals = []
+        self._epoch_flops_start = 0.0
+        self._flops_accum_epoch = None
 
         # Per-epoch train-side accumulators (main_fillmissing.py:1015, 1086-1103), reset on
         # each new epoch inside compute_loss (no separate on_epoch_begin coordination needed).
@@ -178,6 +187,17 @@ class DISKTrainer(Trainer):
     # --------------------------------------------------------------------------- FLOP tracking --
 
     def training_step(self, model, inputs, num_items_in_batch=None):
+        # Epoch-boundary detection for _flops_per_epoch_totals, same self.state.epoch-truncation
+        # trick compute_loss uses for its own train accumulators: self.state.epoch is a fractional
+        # epoch progress that ticks over an integer exactly at each epoch boundary.
+        current_epoch_int = int(self.state.epoch or 0)
+        if self._flops_accum_epoch is None:
+            self._flops_accum_epoch = current_epoch_int
+        elif current_epoch_int != self._flops_accum_epoch:
+            self._flops_per_epoch_totals.append(self._total_training_flops_accum - self._epoch_flops_start)
+            self._epoch_flops_start = self._total_training_flops_accum
+            self._flops_accum_epoch = current_epoch_int
+
         measuring = (self._flops_per_step is None) or (
             self.flop_remeasure_every_n_steps
             and self._total_steps_run % self.flop_remeasure_every_n_steps == 0)
@@ -242,15 +262,7 @@ class DISKTrainer(Trainer):
             is_new_best = True
         logging.info(f'{"":>11}EvalRMSE {ave_rmse_eval:.6f} (best {self.best_val_rmse:.6f} @ epoch {self.best_epoch})')
 
-        if self.milestone_reference is not None and self.milestone_epoch_reached is None \
-                and ave_rmse_eval <= self.milestone_reference['reference_rmse']:
-            self.milestone_epoch_reached = ith_epoch
-            logging.info(
-                f'[MILESTONE] Reached reference RMSE {self.milestone_reference["reference_rmse"]:.6f} '
-                f'at epoch {ith_epoch} (this run: {ave_rmse_eval:.6f}). '
-                f'Reference: {self.milestone_reference["reference_run"]}')
-
-        tb_log = {'Loss/train': ave_loss_train, 'Loss/eval': ave_loss_eval,
+        tb_log = {f'{self._loss_tb}/train': ave_loss_train, f'{self._loss_tb}/eval': ave_loss_eval,
                   'RMSE/train': ave_rmse_train, 'RMSE/eval': ave_rmse_eval, 'LearningRate': lr}
 
         if isinstance(ave_loss_per_kp, dict):
@@ -283,7 +295,7 @@ class DISKTrainer(Trainer):
                 for kp in kps:
                     tag = kp if single_dataset else f'{ds}/{kp}'
                     if (ds, kp) in ave_loss_per_kp:
-                        tb_log[f'Loss_per_kp_eval/{tag}'] = ave_loss_per_kp[(ds, kp)]
+                        tb_log[f'{self._loss_tb}_per_kp_eval/{tag}'] = ave_loss_per_kp[(ds, kp)]
                     if (ds, kp) in ave_rmse_per_kp:
                         tb_log[f'RMSE_per_kp_eval/{tag}'] = ave_rmse_per_kp[(ds, kp)]
         else:
@@ -298,7 +310,7 @@ class DISKTrainer(Trainer):
 
             if ave_loss_per_kp is not None and self.dataset_constants is not None:
                 for kp_idx, kp_name in enumerate(self.dataset_constants.KEYPOINTS):
-                    tb_log[f'Loss_per_kp_eval/{kp_name}'] = ave_loss_per_kp[kp_idx].item()
+                    tb_log[f'{self._loss_tb}_per_kp_eval/{kp_name}'] = ave_loss_per_kp[kp_idx].item()
                     tb_log[f'RMSE_per_kp_eval/{kp_name}'] = ave_rmse_per_kp[kp_idx].item()
 
         self.log(tb_log)
@@ -332,6 +344,13 @@ class DISKTrainer(Trainer):
 
     def _finalize(self):
         ith_epoch = int(self.state.epoch or 0)
+        # training_step's epoch-boundary check only flushes a completed epoch's total once the
+        # *next* epoch starts -- there is no "epoch N+1 begins" event after the last epoch, so
+        # its total is still sitting unflushed in the running accumulator. Flush it here.
+        if self._flops_accum_epoch is not None:
+            self._flops_per_epoch_totals.append(self._total_training_flops_accum - self._epoch_flops_start)
+            self._epoch_flops_start = self._total_training_flops_accum
+            self._flops_accum_epoch = None  # guard against _finalize somehow running twice
         with torch.no_grad():
             eval_dataloader = self.get_eval_dataloader()
             ave_loss_eval, ave_rmse_eval, _, _, _ = run_full_eval_loop(
@@ -347,13 +366,16 @@ class DISKTrainer(Trainer):
         n_params_total = sum(p.numel() for p in self.model.parameters())
         n_params_trainable = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         epochs_completed = max(1, ith_epoch)
-        training_efficiency = {
+        train_perfs = {
             'n_params_total': n_params_total,
             'n_params_trainable': n_params_trainable,
             'flops_per_step': self._flops_per_step,
             'flops_per_step_avg': float(np.mean(self._flops_per_step_measurements)) if self._flops_per_step_measurements else None,
+            'flops_per_step_std': float(np.std(self._flops_per_step_measurements)) if self._flops_per_step_measurements else None,
             'flops_per_sample_avg': float(np.mean(self._flops_per_sample_measurements)) if self._flops_per_sample_measurements else None,
+            'flops_per_sample_std': float(np.std(self._flops_per_sample_measurements)) if self._flops_per_sample_measurements else None,
             'flops_per_epoch_avg': (self._total_training_flops_accum / epochs_completed) if self._flops_per_step is not None else None,
+            'flops_per_epoch_std': float(np.std(self._flops_per_epoch_totals)) if self._flops_per_epoch_totals else None,
             'total_steps_run': self._total_steps_run,
             'total_training_flops': self._total_training_flops_accum if self._flops_per_step is not None else None,
             'best_epoch': self.best_epoch,
@@ -361,20 +383,16 @@ class DISKTrainer(Trainer):
         }
         es_cfg = self.disk_cfg.training.get('early_stopping', None) or {}
         if bool(es_cfg.get('enabled', False)):
-            training_efficiency.update({
+            train_perfs.update({
                 'stopped_early': ith_epoch < self.disk_cfg.training.epochs,
                 'final_epoch': ith_epoch,
                 'patience': es_cfg.get('patience', 10),
                 'min_delta': es_cfg.get('min_delta', 0.0),
             })
-        if self.milestone_reference is not None and self.milestone_epoch_reached is not None:
-            training_efficiency['milestone_comparison'] = {
-                'reference_run': self.milestone_reference['reference_run'],
-                'reference_rmse': self.milestone_reference['reference_rmse'],
-                'epoch_reached': self.milestone_epoch_reached,
-            }
-        with open(os.path.join(self.outputdir, 'training_efficiency.json'), 'w') as f:
-            json.dump(training_efficiency, f, indent=2)
+        with open(os.path.join(self.outputdir, 'train_perfs.json'), 'w') as f:
+            json.dump(train_perfs, f, indent=2)
+        # After train_perfs.json: the comparison reads this run's FLOPs/steps back from it.
+        run_comparison.write_end_of_run(self.disk_cfg, self.outputdir, self.comparison_reference)
 
         for fh in self._file_outputs.values():
             fh.close()
@@ -405,6 +423,8 @@ class DatasetEpochCallback(TrainerCallback):
         # expected, no off-by-one.
         phase_epoch = int(state.epoch) - self.start_epoch_offset
         set_dataset_epoch(self.train_dataset, phase_epoch)
+        # eval_dataset is None under training.fixed_val (see main_fillmissing_trainer.py), so it
+        # stays at epoch 0: fixed eval holes, as in main_fillmissing.py's epoch loop.
         set_dataset_epoch(self.eval_dataset, phase_epoch)
 
 

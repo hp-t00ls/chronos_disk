@@ -67,8 +67,8 @@ def load_constants(dataset_path):
 
 def list_dataset_configs(dataset_path, root_path=None):
     """
-    Returns the list of config names available in a dataset's train split (e.g. ['config_00',
-    'config_01', ...] for a multi-skeleton h5 dataset like data_salad). For a legacy npz dataset
+    Returns the list of config names available in a dataset's train split (e.g. ['skeleton_00',
+    'skeleton_01', ...] for a multi-skeleton h5 dataset like data_salad). For a legacy npz dataset
     or an h5 dataset with a single config, returns [None] -- a single implicit "config", meaning
     extract_points' legacy pooled path (config_name=None) is safe to use as-is.
     """

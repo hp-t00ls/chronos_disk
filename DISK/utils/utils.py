@@ -10,6 +10,7 @@ import json
 import pandas as pd
 from pathlib import Path as PathlibPath
 from types import SimpleNamespace
+from omegaconf import OmegaConf
 import h5py
 
 
@@ -130,6 +131,66 @@ def read_training_losses(path):
     return pd.read_csv(path, sep=' ', header=None, skipinitialspace=True, names=range(n_columns))
 
 
+def tensorboard_smooth(values, weight=0.6):
+    """
+    TensorBoard's scalar "Smoothing" slider, reproduced value for value: an exponential moving
+    average with the Adam-style bias correction, so the first points are not dragged towards 0.
+
+        last_t     = weight * last_{t-1} + (1 - weight) * x_t      (last_0 = 0)
+        smoothed_t = last_t / (1 - weight ** t)                    (t counts the finite points seen)
+
+    Ported from the smoothing code in the TensorBoard 2.20 web bundle (the scalar card's Angular
+    code; the older vz-line-chart `resmoothDataset` is the same computation). Its edge cases are
+    kept as they are: the weight is clamped to [0, 1] (NaN counts as 0); a non-finite value comes
+    out unchanged and does not advance the average; a series whose points all equal the first one
+    comes out unchanged; weight == 1 skips the correction, so the output is 0.0 throughout.
+    Smoothing runs over the points in the order given, not by step number.
+
+    :param values: 1-D sequence of floats, in step order
+    :param weight: the slider value in [0, 1]; TensorBoard's default is 0.6
+    :return: np.ndarray of the same length
+    """
+    values = np.asarray(values, dtype=float)
+    weight = 0.0 if not math.isfinite(weight) else min(max(weight, 0.0), 1.0)
+    if len(values) == 0 or np.all(values == values[0]):
+        return values.copy()
+    smoothed = np.empty_like(values)
+    last, n_seen = 0.0, 0
+    for i, x in enumerate(values):
+        if not math.isfinite(x):
+            smoothed[i] = x
+            continue
+        last = last * weight + (1 - weight) * x
+        n_seen += 1
+        smoothed[i] = last / (1.0 if weight == 1 else 1 - weight ** n_seen)
+    return smoothed
+
+
+def loss_tag(cfg):
+    """
+    Name of the objective a run trains on -- 'l1', 'l2', 'quantile', or 'mu_sigma' (which replaces
+    the configured loss.type with its own NLL-style loss) -- used to keep TensorBoard's loss tags
+    of different objectives apart: their values are not on a common scale (pinball loss averaged
+    over the quantile levels is ~5x smaller than L1 at the same RMSE), so overlaying them on one
+    chart is meaningless. RMSE is computed the same way for every loss and keeps a shared tag.
+    """
+    if cfg.training.get('mu_sigma'):
+        return 'mu_sigma'
+    return cfg.training.loss.type
+
+
+def drop_unused_quantile_levels(cfg):
+    """
+    training.loss.quantile_levels only means something when training.loss.type == 'quantile'
+    (the output head's width and the pinball loss are its only readers). For any other loss it is
+    set to None, so the config a run logs and uses carries the levels only when they are the ones
+    in use -- the yaml can keep a preferred grid without every l1 run appearing to have one.
+    """
+    loss_cfg = cfg.training.loss
+    if loss_cfg.get('type') != 'quantile' and loss_cfg.get('quantile_levels') is not None:
+        loss_cfg.quantile_levels = None
+
+
 def plot_training(df, offset=10, print_every=1, plot_per_keypoint=False, keypoints=None):
     x = np.arange(df.shape[0]) * print_every
     
@@ -242,6 +303,12 @@ def widen_and_load_chronos_checkpoint(model, state_dict, old_divider, new_divide
     output rows map 1:1 to coordinate channels with no mask row to shift.
     """
     sd = dict(state_dict)
+    if 'in_proj.weight' not in sd:
+        raise ValueError(
+            "widen_and_load_chronos_checkpoint only widens the in_proj/out_proj pair; this checkpoint has "
+            "none (a network.patch_size model, whose input_patch_embedding/output_patch_embedding layouts "
+            "mix the coordinate channels with the patch and quantile axes). Train it at the target width."
+        )
     in_w = sd.pop('in_proj.weight')
     out_w = sd.pop('out_proj.weight')
     out_b = sd.pop('out_proj.bias')
@@ -437,13 +504,22 @@ def find_checkpoint_file(load_dir):
 def get_checkpoint_model_divider(model_path, device='cpu'):
     """
     Return the coordinate-channel width a chronos_disk checkpoint was trained with, read
-    straight from its weights: out_proj maps d_model -> that width.
+    straight from its weights: out_proj maps d_model -> that width -- EXCEPT in quantile mode,
+    where out_proj maps d_model -> output_size * n_quantiles (see AlternSTTransformer), so
+    out_proj.weight.shape[0] alone is n_quantiles times too wide. n_quantiles can't be recovered
+    from the weights (many (divider, n_quantiles) pairs give the same product), so for a
+    quantile checkpoint this also reads training.loss.quantile_levels off THAT CHECKPOINT'S OWN
+    saved .hydra/config.yaml (not whatever config a caller may have in scope, e.g. a new run's
+    config while resuming/fine-tuning -- may not describe this exact checkpoint) and divides it
+    back out.
 
-    The weights are authoritative where the training config is not. A model fine-tuned from a
-    3D group onto a 2D dataset keeps the wider width its weights were built with, while its
-    own config.yaml lists only the 2D dataset -- so rebuilding it from the config's group max
+    The weights are otherwise authoritative where the training config is not. A model fine-tuned
+    from a 3D group onto a 2D dataset keeps the wider width its weights were built with, while
+    its own config.yaml lists only the 2D dataset -- so rebuilding it from the config's group max
     DIVIDER would give the wrong width. Returns None when the checkpoint has no out_proj (not
-    a chronos_disk model) or cannot be read.
+    a chronos_disk model, or a network.patch_size one, whose output_patch_embedding folds the
+    width into the patch and quantile axes -- callers then use the training group's max DIVIDER)
+    or cannot be read.
     """
     try:
         data = torch.load(model_path, map_location=torch.device(device))
@@ -453,9 +529,32 @@ def get_checkpoint_model_divider(model_path, device='cpu'):
     state_dict = data.get('model_state_dict', data) if isinstance(data, dict) else None
     if not isinstance(state_dict, dict) or 'out_proj.weight' not in state_dict:
         return None
-    return int(state_dict['out_proj.weight'].shape[0])
+    width = int(state_dict['out_proj.weight'].shape[0])
 
-def load_proba_from_h5(h5_path: str, config_name: str = 'config_00'):
+    cfg_path = os.path.join(os.path.dirname(model_path), '.hydra', 'config.yaml')
+    if not os.path.exists(cfg_path):
+        return width
+    try:
+        cfg = OmegaConf.load(cfg_path)
+        loss_cfg = cfg.training.loss
+        quantile_levels = loss_cfg.get('quantile_levels', None) if loss_cfg.get('type') == 'quantile' else None
+    except Exception as e:
+        logging.warning(f'Could not read {cfg_path} to check for quantile mode: {e}. '
+                        f'Returning out_proj\'s raw width ({width}), which is wrong if this '
+                        f'checkpoint is in quantile mode.')
+        return width
+    if not quantile_levels:
+        return width
+
+    n_quantiles = len(quantile_levels)
+    if width % n_quantiles != 0:
+        logging.warning(f'{model_path}: out_proj width {width} is not evenly divisible by its '
+                        f'{n_quantiles} quantile levels ({cfg_path}) -- cannot reliably recover '
+                        f'the coordinate divider. Returning the raw (wrong) width {width}.')
+        return width
+    return width // n_quantiles
+
+def load_proba_from_h5(h5_path: str, config_name: str = 'skeleton_00'):
     """
     Reads 'proba_missing' and 'proba_missing_length' from HDF5 metadata 
     and returns them as pandas DataFrames.

@@ -4,18 +4,18 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+dataset_name: s_DANNCE_RAT_60_stride30_50Hz
 # big_bogna_60_stride30_300Hz_to_60Hz
 format: h5
 # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
 
 # frequencies (in Hz):
 # original frequency of your data
-original_freq: 300
+original_freq: 50
 # subsampling_freq <= original_freq
 # equal if no subsampling desired
 # otherwise lower
-subsampling_freq: 60
+subsampling_freq: 50
 
 length: 60 # in number of timepoints at susampling_freq
 # a good rule of thumb is to put stride to length or length/2
@@ -49,7 +49,7 @@ sequential: false
 # type_file should be one of the following: mat_dannce, mat_qualisys, simple_csv, dlc_csv, npy, df3d_pkl, dlc_h5, sleap_h5, calms21_json, pairs_csv, mars_json, rodent3d_csv, sdannce_mat, mabe_npy, crim13_csv
 # NOTE the acquisition rate differs per cohort -- set original_freq to match:
 #   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
-file_type: mat_qualisys
+file_type: sdannce_mat
 #mat_dannce
 #mat_dannce
 
@@ -85,6 +85,6 @@ visual_skeleton:
 # Empty/null (default) disables data_salad. Set to a filename under DISK/conf/ (e.g.
 # data_salad.yaml) to enable it and read sources from that file, overriding input_files below --
 # the config no longer just flags data_salad on/off, it also picks which yaml to read.
-data_salad: INH2B_FL2_like_in_paper.yaml
+data_salad: s_DANNCE_RAT.yaml
 
 input_files:

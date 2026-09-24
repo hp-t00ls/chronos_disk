@@ -532,7 +532,6 @@ class Normalize(Transform):
         return reconstructed
 
 
-
 class Swap2Kp(Transform):
     """
     The idea is to swap 2 keypoints randomly for a random time, to train/test DISK to be robust to swaps.

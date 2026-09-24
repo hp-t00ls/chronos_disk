@@ -1,11 +1,12 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torch.nn.init import xavier_uniform_
 from omegaconf import DictConfig
 from DISK.models.transformer_utils import EncoderLayer, Normalization, LearnablePositionalEncoding, \
     FixedPositionalEncoding
 from DISK.models.distribution_head import NormalOutput
-from DISK.models.transformer_utils import ChronosRMSNorm, ChronosMHA, ChronosFeedForward
+from DISK.models.transformer_utils import ChronosRMSNorm, ChronosMHA, ChronosFeedForward, _get_activation_fn
 from einops import rearrange
 
 class InputEncoding(nn.Module):
@@ -402,6 +403,28 @@ class AlternSTBlock(nn.Module):
         # 3. FEED FORWARD
         x = self.ffn(x)
         return x
+class ResidualBlock(nn.Module):
+    """
+    Chronos-2's ResidualBlock (chronos2/layers.py), the layer it uses for both its input and its
+    output patch embedding: a one-hidden-layer MLP with a linear skip connection,
+    out = dropout(W_out act(W_hidden x)) + W_res x. Submodule names match Chronos-2's, so a
+    state_dict of one loads into the other.
+    """
+    def __init__(self, in_dim: int, h_dim: int, out_dim: int, activation: str, dropout_p: float = 0.0):
+        super().__init__()
+        self.dropout = nn.Dropout(dropout_p)
+        self.hidden_layer = nn.Linear(in_dim, h_dim)
+        self.act = _get_activation_fn(activation)
+        self.output_layer = nn.Linear(h_dim, out_dim)
+        self.residual_layer = nn.Linear(in_dim, out_dim)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        hid = self.act(self.hidden_layer(x))
+        out = self.dropout(self.output_layer(hid))
+        res = self.residual_layer(x)
+        return out + res
+
+
 class AlternSTTransformer(nn.Module):
     """
     Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
@@ -412,6 +435,14 @@ class AlternSTTransformer(nn.Module):
     distribution head to direct quantile regression: out_proj then projects to
     output_size * len(quantile_levels), and forward() reshapes the last axis into
     (n_quantiles, output_size) instead of collapsing straight to output_size.
+
+    cfg.network.patch_size (null = off, the default) switches the per-timestep in_proj / out_proj
+    pair for Chronos-2's patch embedding: the sequence is cut into patches of patch_size
+    timesteps, each patch becomes ONE token through input_patch_embedding (a ResidualBlock over
+    [time encoding, values, observed mask]), the transformer blocks run over the patch tokens,
+    and output_patch_embedding (a ResidualBlock) decodes every token back into patch_size
+    timesteps. forward() still takes and returns per-timestep tensors, so nothing outside the
+    model changes. See _patchify for the details and where DISK's masks differ from Chronos-2's.
     """
     def __init__(
         self,
@@ -445,16 +476,43 @@ class AlternSTTransformer(nn.Module):
                     "impute) that still expects a single prediction per keypoint."
                 )
         self.n_quantiles = len(self.quantile_levels) if self.quantile_levels is not None else 1
+        self.input_size = input_size
 
-        self.in_proj = nn.Linear(input_size, self.d_model).to(device)
+        # Chronos-2's patch embedding (input_patch_size == output_patch_size == input_patch_stride
+        # = patch_size: the patches tile the sequence, so every timestep is decoded exactly once).
+        patch_size = getattr(cfg.network, "patch_size", None)
+        self.patch_size = None if patch_size is None else int(patch_size)
+        if self.patch_size is not None and self.patch_size < 1:
+            raise ValueError(f"network.patch_size must be null or >= 1, got {patch_size}")
+
+        if self.patch_size is None:
+            self.max_tokens = max_seq_len
+            self.in_proj = nn.Linear(input_size, self.d_model).to(device)
+        else:
+            self.max_tokens = -(-max_seq_len // self.patch_size)   # ceil: the sequence is left-padded to a multiple of patch_size
+            # Chronos-2 scales its [-C, ..., -1] time indices by its context length
+            # (time_encoding_scale defaults to it); the model's context here is the sequence length.
+            # A persistent buffer, so it is saved in the checkpoint and restored on load: with
+            # time_encoding_scale null it is derived from the sequence length of whatever dataset
+            # the model was built for, and test / impute rebuild the model from the dataset they
+            # evaluate, which can be a different length than the one it was trained on.
+            time_encoding_scale = getattr(cfg.network, "time_encoding_scale", None)
+            self.register_buffer('time_encoding_scale',
+                                 torch.tensor(float(time_encoding_scale if time_encoding_scale else max_seq_len)))
+            embed_kwargs = dict(activation=cfg.network.activation, dropout_p=getattr(cfg.network, "dropout", 0.0))
+            # Input per patch: [time encoding | one block of patch_size values per coordinate | observed
+            # mask], every block patch_size wide -- Chronos-2's 3 * patch_size for one coordinate.
+            self.input_patch_embedding = ResidualBlock(
+                in_dim=self.patch_size * (2 + output_size), h_dim=cfg.network.dim_ff, out_dim=self.d_model,
+                **embed_kwargs).to(device)
 
         self.use_rope = getattr(cfg.network, "use_rope", False)
 
         # Only initialize absolute embeddings if RoPE is OFF
         if not self.use_rope:
             self.max_seq_len = max_seq_len
-            self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model).to(device)
-            self.register_buffer('time_pos', torch.arange(self.max_seq_len))
+            self.time_emb = nn.Embedding(num_embeddings=self.max_tokens, embedding_dim=self.d_model).to(device)
+            self.register_buffer('time_pos', torch.arange(self.max_tokens))
 
         self.group_attn_mode = resolve_group_attn_mode(cfg.network)
 
@@ -482,10 +540,70 @@ class AlternSTTransformer(nn.Module):
                 eps=getattr(cfg.network, "layer_norm_eps", 1e-6)
             ).to(device)
 
-        self.out_proj = nn.Linear(self.d_model, output_size * self.n_quantiles).to(device)
+        if self.patch_size is None:
+            self.out_proj = nn.Linear(self.d_model, output_size * self.n_quantiles).to(device)
+        else:
+            # Chronos-2's output patch embedding: one token -> n_quantiles x patch_size x output_size values
+            self.output_patch_embedding = ResidualBlock(
+                in_dim=self.d_model, h_dim=cfg.network.dim_ff,
+                out_dim=self.n_quantiles * self.patch_size * output_size, **embed_kwargs).to(device)
         self._init_weights()
 
-    
+    @property
+    def input_embedding(self) -> nn.Module:
+        """The layer that turns the input into d_model tokens: in_proj, or the patch embedding."""
+        return self.in_proj if self.patch_size is None else self.input_patch_embedding
+
+    @property
+    def output_head(self) -> nn.Module:
+        """The layer that turns d_model tokens into predictions: out_proj, or the patch embedding."""
+        return self.out_proj if self.patch_size is None else self.output_patch_embedding
+
+    def _patchify(self, x_tokens: torch.Tensor, missing_mask_tokens, attention_mask: torch.Tensor):
+        """
+        Chronos-2's _prepare_patched_context, for DISK's tokens: (N_tokens, T, .) -> one feature
+        vector per patch of patch_size timesteps.
+
+        - Left-padding to a multiple of patch_size, as Chronos-2's Patch does: the padded steps are
+          not observed and not attended to. Returned as `pad` so forward() can drop them again.
+        - Per patch the features are [time encoding | values | observed mask], concatenated in that
+          order, each block patch_size wide (values: one block per coordinate channel). The time
+          encoding is Chronos-2's: every step gets its index counted back from the end of the
+          (padded) sequence, [-T', ..., -1], divided by time_encoding_scale.
+        - Chronos-2 zeroes every value whose mask is 0. Here the mask is 1 where a value is observed:
+          a real frame (attention_mask) that is not a hole (missing_mask_tokens, 1 = hole).
+          Padded frames are 0, and the hole values are zeroed, so nothing hidden can leak in.
+        - Where DISK differs from Chronos-2: Chronos-2 attends to a patch that has at least one
+          OBSERVED value. Imputation must also predict a patch whose values are all holes, so a patch
+          here is attended to when it holds at least one REAL frame, observed or not.
+        Returns (features (N, n_patches, patch_size * (2 + output_size)), patch_valid (N, n_patches), pad).
+        """
+        N, T, _ = x_tokens.shape
+        P, D = self.patch_size, self.output_size
+        if missing_mask_tokens is None:
+            if self.input_size <= D:
+                raise ValueError("patch_size needs the hole mask, but neither missing_mask_tokens nor a "
+                                 "mask channel in x_tokens was given")
+            missing_mask_tokens = x_tokens[..., D]
+        valid = attention_mask.to(x_tokens.dtype)
+        observed = valid * (1.0 - missing_mask_tokens.to(x_tokens.dtype))
+        coords = torch.nan_to_num(x_tokens[..., :D], nan=0.0)
+
+        n_patches = -(-T // P)
+        pad = n_patches * P - T
+        coords = F.pad(coords, (0, 0, pad, 0))
+        observed = F.pad(observed, (pad, 0))
+        valid = F.pad(valid, (pad, 0))
+        coords = torch.where(observed.unsqueeze(-1) > 0, coords, torch.zeros_like(coords))
+
+        time_enc = torch.arange(-n_patches * P, 0, device=x_tokens.device, dtype=torch.float32)
+        time_enc = (time_enc / self.time_encoding_scale).view(1, n_patches, P).expand(N, -1, -1).to(coords.dtype)
+        coords = coords.view(N, n_patches, P, D).transpose(2, 3).reshape(N, n_patches, D * P)
+        features = torch.cat([time_enc, coords, observed.view(N, n_patches, P)], dim=-1)
+        patch_valid = valid.view(N, n_patches, P).sum(dim=-1) > 0
+        return features, patch_valid, pad
+
+
     def _init_weights(self) -> None:
         for p in self.parameters():
             if p.dim() > 1:
@@ -514,11 +632,19 @@ class AlternSTTransformer(nn.Module):
         # x_tokens: (N_tokens, T, C)
         N_tokens, T, C = x_tokens.shape
 
-        h = torch.nan_to_num(x_tokens, nan=0.0)
-        h = self.in_proj(h)
+        if self.patch_size is None:
+            h = torch.nan_to_num(x_tokens, nan=0.0)
+            h = self.in_proj(h)
+        else:
+            if attention_mask is None:
+                attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=x_tokens.dtype)
+            features, attention_mask, pad = self._patchify(x_tokens, missing_mask_tokens, attention_mask)
+            h = self.input_patch_embedding(features)
+            attention_mask = attention_mask.to(h.dtype)
+        T = h.shape[1]   # from here on, the number of tokens the blocks see: T timesteps, or n_patches patches
 
         if not self.use_rope:
-            assert T <= self.max_seq_len, f"T={T} exceeds max_seq_len={self.max_seq_len}"
+            assert T <= self.max_tokens, f"T={T} exceeds max_tokens={self.max_tokens}"
             t_emb = self.time_emb(self.time_pos[:T]).unsqueeze(0)
             h = h + t_emb
 
@@ -548,6 +674,15 @@ class AlternSTTransformer(nn.Module):
 
         if self.norm_first:
             h = self.final_norm(h)
+
+        if self.patch_size is not None:
+            # Chronos-2's "b n (q p) -> b q (n p)", with the output_size coordinates innermost:
+            # (N, n_patches, Q * P * D) -> (N, n_patches * P, Q, D), then the left padding is dropped
+            out = self.output_patch_embedding(h)
+            out = out.view(N_tokens, T, self.n_quantiles, self.patch_size, self.output_size)
+            out = out.transpose(2, 3).reshape(N_tokens, T * self.patch_size, self.n_quantiles, self.output_size)
+            out = out[:, pad:]
+            return out if self.quantile_levels is not None else out.squeeze(2)
 
         out_tokens = self.out_proj(h)
         if self.quantile_levels is not None:

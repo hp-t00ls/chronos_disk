@@ -14,7 +14,7 @@ defaults:
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: transformer
+  - network: chronos_disk 
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -25,7 +25,7 @@ hydra:
     # dataset.name is a plain string -- use it directly for a single-dataset run. For a
     # dataset.group (multi-dataset) run, set dataset.alias to a descriptive label and switch
     # this to ${dataset.alias} instead, since dataset.group is a list.
-    dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     #
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
@@ -51,7 +51,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
+  name: 
   # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
   # TRM_60_stride30_300Hz_to_60Hz
@@ -64,10 +64,24 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: #bogna_flatten_freeze_time_attn_to_calms21_task1
+  alias: rat_FM
+  # small_FM
+  #bogna_flatten_freeze_time_attn_to_calms21_task1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
+    - PAIRS_60_stride30_30Hz
+    - rat7M_60_stride30_30Hz_like_in_paper
+    - rodent3D_60_stride30_30Hz
+    - s_DANNCE_RAT_60_stride30_50Hz
+  # small_FM group:
+  #   - PAIRS_60_stride30_30Hz
+  #   - bogna_60_stride30_300Hz_to_60Hz
+  #   - rodent3D_60_stride30_30Hz
+  #   - rat7M_60_stride30_30Hz_to_30Hz_like_in_paper
+  #   - s_DANNCE_MOUSE_60_stride30_50Hz
+    # - INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper
+    # - INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
     #- CalMS21_task_1_stride30_length60_30Hz_to_30Hz
     #- big_bogna_60_stride30_300Hz_to_60Hz
     #- FL2_Zoo_drop_ankles_60_stride30_300Hz_to_60Hz
@@ -125,7 +139,12 @@ training: # a priori not to be changed
     # consumer downstream (RMSE, plotting, test_fillmissing.py, impute_dataset.py) still sees
     # as "the" prediction, so training and evaluation don't need to know quantile mode exists.
     type: l1
-    quantile_levels: null # e.g. [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]; only used when type: quantile
+    # Chronos-2's 21-quantile grid (0.01, 0.05, 0.1, 0.15, ..., 0.9, 0.95, 0.99): a richer picture of the
+    # predictive distribution than the 9-level 0.1..0.9 grid of earlier pretrained models, and the extreme
+    # levels (0.01, 0.99) cover rare events. Only used when type: quantile; must contain 0.5.
+    quantile_levels: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9] #[0.01, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 0.99] #[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9] #
+    # The 9-quantile grid commonly used by existing pretrained models (a narrower output head; no extreme levels):
+    # quantile_levels: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
     mask: true
     factor: 100
   model_scheduler:
@@ -158,6 +177,25 @@ training: # a priori not to be changed
   # to ~150 epochs) -- lower this if you want more than a couple of milestones out of a short run.
   keep_every_n_best_epochs: null
 
+  # Dataset balancing for a dataset.group (temperature sampling, as in XLM-R / mT5). Each epoch
+  # draws samples_per_epoch train windows with replacement, dataset i being picked with
+  # probability proportional to n_i ** dataset_sampling_alpha (n_i = its number of windows):
+  # 1 = proportional to size (a huge dataset like s_DANNCE_RAT, 6.5M windows, swamps the rest),
+  # 0 = every dataset equally often (tiny datasets get repeated a lot), 0.3 = common middle
+  # ground. null alpha = plain shuffled pass over everything (no balancing).
+  # samples_per_epoch null = the total number of train windows.
+  dataset_sampling_alpha: 0.3
+  samples_per_epoch: 400000
+  # Val: one FIXED random subset of at most this many windows per dataset, identical every
+  # epoch so eval curves stay comparable. null = the whole val set.
+  max_val_samples_per_dataset: 25000
+  # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
+  # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
+  # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every
+  # epoch like train holes (the behaviour of runs trained before this flag existed). Holes are
+  # only reproducible with feed_data.transforms.add_missing.seed set.
+  fixed_val: true
+
   # min_delta-based early stopping (the standard Keras/Lightning EarlyStopping recipe).
   # Disabled by default -- when enabled=false, training behaves exactly as before (fixed
   # training.epochs, best checkpoint = raw lowest ave_rmse_eval). When enabled=true, the raw
@@ -169,24 +207,28 @@ training: # a priori not to be changed
   # in loss units would set a different relative improvement bar for each; RMSE is computed the
   # same way no matter what loss got you there. Training stops once `patience` consecutive
   # eval-epochs pass with no such improvement. best_epoch (the epoch that last counted as a new
-  # best, i.e. before the patience countdown) is written to training_efficiency.json in
+  # best, i.e. before the patience countdown) is written to train_perfs.json in
   # outputdir -- that's the convergence-speed number to compare across seeds/variants, not the
   # epoch training halted at.
   early_stopping:
-    enabled: true  # TOCHANGE: set true to enable
-    patience: 10  # eval-epochs with no improvement (beyond min_delta) before stopping
-    min_delta: 0.0001  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
+    enabled: false  # TOCHANGE: set true to enable
+    patience: 20  # eval-epochs with no improvement (beyond min_delta) before stopping
+    min_delta: 0  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
 
-  # Precise "did this experiment converge faster" comparison against a previous training run,
-  # instead of eyeballing loss curves. Threshold is the reference run's own best-checkpoint
-  # ave_rmse_eval (RMSE, not loss -- comparable across loss types, e.g. l1 vs quantile). Only
-  # meaningful when both runs saw the same data in the same order (same dataset, same
-  # training.seed, same feed_data.transforms.add_missing.seed) -- if they don't match, you'll
-  # be asked interactively before comparing anyway. Records the epoch THIS run first reaches
-  # the reference RMSE into training_efficiency.json's 'milestone_comparison' key -- omitted
-  # entirely if never reached.
-  milestone:
-    reference_run: null  # TOCHANGE: path (absolute, or relative to the repo root) to a previous training output dir, e.g. results/models/chronos_disk/train/<run_name>
+  # Compare this run against a reference run at the end of training. The epochs both runs have in
+  # common are cut into `bins` equal slices (same N evals per slice for both runs); each slice
+  # reports both runs' median eval RMSE and cumulative FLOPs -> which slice this run first beats the
+  # reference in, where it reaches the reference's final level, and from which slice on it stays
+  # better. Epochs must mean the same data in both runs (dataset, samples_per_epoch, batch_size),
+  # else a warning is logged. Logged, and saved as comparison_vs_<ref>_<bins>bins.tsv in the run
+  # dir (spreadsheet-ready; notable bins marked in its comment column). Eval holes are fixed (the val set stays
+  # at epoch 0), so both runs are scored on identical holes if they share the same val set
+  # (dataset/group, max_val_samples_per_dataset, training.seed, add_missing.seed) -- if not, you
+  # are asked Y/n at launch. Same comparison any time, for any two runs, plus the paired test
+  # difference: `python -m DISK.compare_runs <reference_run> <run>`.
+  comparison:
+    reference_run: null  # path to a previous run's output dir (absolute or relative to the repo root); null = off
+    bins: 10
 
   ## if mu_sigma is True, then will change the output of the model from a point prediction (one value per keypoint per timepoint)
   ## to a probabilistic output where for each keypoint and each timepoint, it will output a mean (mu) and a standard

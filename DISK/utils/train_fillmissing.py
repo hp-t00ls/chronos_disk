@@ -37,7 +37,8 @@ def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     # Mask and sum over batch, time, and dimensions: (K,)
     # mask_holes_tensor shape: (B, T, K, D)
     rmse_per_kp = torch.sum(sq_err * mask_holes_tensor, dim=(0, 1, 3))
-    n_missing_per_kp = torch.sum(mask_holes_tensor, dim=(0, 1, 3))
+    # Missing keypoints, not coordinates (channel 0 only) -- per-keypoint Euclidean RMSE, like _rmse.
+    n_missing_per_kp = torch.sum(mask_holes_tensor[..., 0], dim=(0, 1))
     
     # Avoid division by zero
     rmse_per_kp = torch.sqrt(torch.clamp(rmse_per_kp / torch.clamp(n_missing_per_kp, min=1e-8), min=0))
@@ -58,7 +59,11 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
 
     # Per-row partial sums, reused for both the per-group RMSE and the per-keypoint dict below.
     row_sq_err = torch.sum(sq_err_time, dim=1)                            # (BK,)
-    row_n_missing = torch.sum(mask_holes_tensor[:, 1:, :], dim=(1, 2))    # (BK,)
+    # Count missing KEYPOINTS (channel 0 only -- always a real coordinate, even when zero-padded
+    # channels are masked out), not coordinates: the squared error above is summed over x/y(/z),
+    # so this gives the per-keypoint Euclidean RMSE, the same convention as _rmse and the test
+    # script. Counting every coordinate made chronos_disk's RMSE sqrt(D) too small.
+    row_n_missing = torch.sum(mask_holes_tensor[:, 1:, 0], dim=1)         # (BK,)
 
     # Vectorized per-group aggregation via scatter_add: mathematically identical to looping
     # `for g in range(n_groups)` and summing rows where group_ids == g, but as two kernels
