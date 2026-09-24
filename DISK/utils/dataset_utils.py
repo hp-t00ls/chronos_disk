@@ -210,19 +210,45 @@ def set_dataset_epoch(dataset, epoch):
         if hasattr(ds, 'set_epoch'):
             ds.set_epoch(epoch)
 
-class CappedPerDatasetSampler(data.Sampler):
+def dataset_shares(sizes, alpha):
+    """Share of the draws each dataset gets under temperature sampling: proportional to
+    n_i ** alpha (alpha=1: proportional to size, 0: equal; None is treated as 1)."""
+    w = np.array(sizes, dtype=float) ** (1.0 if alpha is None else alpha)
+    return w / w.sum()
+
+
+def balanced_pass(sizes, alpha):
+    """Number of draws in one "balanced pass" over datasets of the given sizes: K times the power
+    mean of order alpha of their sizes. alpha=1 (or None) or a single dataset: sum(sizes), one
+    plain pass over every window; alpha -> 0: K times the geometric mean."""
+    sizes = np.array(sizes, dtype=float)
+    if alpha is None or alpha == 1 or len(sizes) == 1:
+        return int(sizes.sum())
+    if alpha == 0:
+        return int(round(len(sizes) * np.exp(np.log(sizes).mean())))
+    return int(round(len(sizes) * np.mean(sizes ** alpha) ** (1.0 / alpha)))
+
+
+def allocate_budget(budget, shares, capacities):
+    """Split `budget` items across datasets in proportion to `shares`, each capped at its capacity.
+    What a capped dataset can't take is NOT given to the others -- that would hand it to the
+    biggest dataset and undo the balance -- so the total can come out below `budget`."""
+    return [int(min(round(budget * sh), cap)) for sh, cap in zip(shares, capacities)]
+
+
+class FixedSubsetSampler(data.Sampler):
     """
     Sampler over a ConcatDataset (laid out as consecutive blocks of `dataset_sizes`) that takes a
-    FIXED random subset of at most `cap` indices from each block, drawn once from `seed` and
-    yielded in index order every epoch -- for validation, so one huge dataset in a dataset.group
-    doesn't dominate eval cost and eval runs on the exact same windows each time (its curve stays
-    comparable across epochs). Datasets smaller than the cap are used whole.
+    FIXED random subset of `counts[i]` indices from block i, drawn once from `seed` and yielded in
+    index order every epoch -- for validation: eval runs on the exact same windows each time (its
+    curve stays comparable across epochs), and a huge dataset in a dataset.group doesn't dominate
+    eval cost or the eval metric.
     """
-    def __init__(self, dataset_sizes, cap, seed=0):
+    def __init__(self, dataset_sizes, counts, seed=0):
         generator = torch.Generator().manual_seed(seed)
         offsets = np.cumsum([0] + list(dataset_sizes)[:-1]).tolist()
-        self.indices = torch.cat([offset + torch.randperm(n, generator=generator)[:min(n, cap)]
-                                  for offset, n in zip(offsets, dataset_sizes)]).sort().values.tolist()
+        self.indices = torch.cat([offset + torch.randperm(n, generator=generator)[:min(n, c)]
+                                  for offset, n, c in zip(offsets, dataset_sizes, counts)]).sort().values.tolist()
 
     def __len__(self):
         return len(self.indices)

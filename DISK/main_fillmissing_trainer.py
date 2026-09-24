@@ -29,7 +29,7 @@ from torch import optim
 from torch.utils.data import default_collate
 from transformers import EarlyStoppingCallback, TrainingArguments
 
-from DISK.main_fillmissing import dataset_skeletons, get_data_paths
+from DISK.main_fillmissing import dataset_skeletons, get_data_paths, _acquire_run_dir_lock, _refuse_finished_run_dir
 from DISK.utils import run_comparison
 from DISK.utils.dataset_utils import chronos_collate_fn, load_datasets
 from DISK.models.transformer import resolve_group_attn_mode
@@ -49,6 +49,9 @@ def my_app(_cfg: DictConfig) -> None:
     outputdir = os.getcwd()
     basedir = hydra.utils.get_original_cwd()
     net_type = _cfg.network.type.lower()
+    # Same guards as main_fillmissing.py: no concurrent run, and no relaunch over a finished run.
+    _run_lock = _acquire_run_dir_lock(outputdir)
+    _refuse_finished_run_dir(_cfg, outputdir, basedir)
 
     if _cfg.training.load:
         logging.error(

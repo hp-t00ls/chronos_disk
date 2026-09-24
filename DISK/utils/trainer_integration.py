@@ -366,7 +366,7 @@ class DISKTrainer(Trainer):
         n_params_total = sum(p.numel() for p in self.model.parameters())
         n_params_trainable = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
         epochs_completed = max(1, ith_epoch)
-        train_perfs = {
+        training_perfs = {
             'n_params_total': n_params_total,
             'n_params_trainable': n_params_trainable,
             'flops_per_step': self._flops_per_step,
@@ -383,15 +383,15 @@ class DISKTrainer(Trainer):
         }
         es_cfg = self.disk_cfg.training.get('early_stopping', None) or {}
         if bool(es_cfg.get('enabled', False)):
-            train_perfs.update({
+            training_perfs.update({
                 'stopped_early': ith_epoch < self.disk_cfg.training.epochs,
                 'final_epoch': ith_epoch,
                 'patience': es_cfg.get('patience', 10),
                 'min_delta': es_cfg.get('min_delta', 0.0),
             })
-        with open(os.path.join(self.outputdir, 'train_perfs.json'), 'w') as f:
-            json.dump(train_perfs, f, indent=2)
-        # After train_perfs.json: the comparison reads this run's FLOPs/steps back from it.
+        with open(os.path.join(self.outputdir, 'training_perfs.json'), 'w') as f:
+            json.dump(training_perfs, f, indent=2)
+        # After training_perfs.json: the comparison reads this run's FLOPs/steps back from it.
         run_comparison.write_end_of_run(self.disk_cfg, self.outputdir, self.comparison_reference)
 
         for fh in self._file_outputs.values():

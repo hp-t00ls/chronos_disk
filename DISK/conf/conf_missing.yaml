@@ -14,7 +14,7 @@ defaults:
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: chronos_disk 
+  - network: transformer 
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -25,7 +25,7 @@ hydra:
     # dataset.name is a plain string -- use it directly for a single-dataset run. For a
     # dataset.group (multi-dataset) run, set dataset.alias to a descriptive label and switch
     # this to ${dataset.alias} instead, since dataset.group is a list.
-    dir: results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/fixed_val_${network.type}_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     #
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
@@ -51,7 +51,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: 
+  name: INH2B_60_stride30_300Hz_to_60Hz
   # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
   # TRM_60_stride30_300Hz_to_60Hz
@@ -64,16 +64,16 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: rat_FM
+  alias: #rat_FM
   # small_FM
   #bogna_flatten_freeze_time_attn_to_calms21_task1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
   #CLB_FL2_and_Rat7M_60_stride30_300Hz_to_60Hz_like_in_paper_combined
   group:
-    - PAIRS_60_stride30_30Hz
-    - rat7M_60_stride30_30Hz_like_in_paper
-    - rodent3D_60_stride30_30Hz
-    - s_DANNCE_RAT_60_stride30_50Hz
+    #- PAIRS_60_stride30_30Hz
+    #- rat7M_60_stride30_30Hz_like_in_paper
+    #- rodent3D_60_stride30_30Hz
+    #- s_DANNCE_RAT_60_stride30_50Hz
   # small_FM group:
   #   - PAIRS_60_stride30_30Hz
   #   - bogna_60_stride30_300Hz_to_60Hz
@@ -177,18 +177,25 @@ training: # a priori not to be changed
   # to ~150 epochs) -- lower this if you want more than a couple of milestones out of a short run.
   keep_every_n_best_epochs: null
 
-  # Dataset balancing for a dataset.group (temperature sampling, as in XLM-R / mT5). Each epoch
-  # draws samples_per_epoch train windows with replacement, dataset i being picked with
-  # probability proportional to n_i ** dataset_sampling_alpha (n_i = its number of windows):
-  # 1 = proportional to size (a huge dataset like s_DANNCE_RAT, 6.5M windows, swamps the rest),
-  # 0 = every dataset equally often (tiny datasets get repeated a lot), 0.3 = common middle
-  # ground. null alpha = plain shuffled pass over everything (no balancing).
-  # samples_per_epoch null = the total number of train windows.
-  dataset_sampling_alpha: 0.3
-  samples_per_epoch: 400000
-  # Val: one FIXED random subset of at most this many windows per dataset, identical every
-  # epoch so eval curves stay comparable. null = the whole val set.
-  max_val_samples_per_dataset: 25000
+  # Epoch and val sizing, relative to the data (logged at startup). enabled: false (default) =
+  # one plain shuffled pass over every train window per epoch and the whole val set -- the usual
+  # behaviour; turn it on for a dataset.group whose datasets differ a lot in size (e.g. rat_FM).
+  sampling:
+    enabled: false
+    # Balancing across the datasets of a group (temperature sampling, as in XLM-R / mT5; no effect
+    # with a single dataset): dataset i is drawn with probability ~ n_i ** alpha (n_i = its train
+    # windows), with replacement. 1 = proportional to size, 0 = every dataset equally often (tiny
+    # ones repeated a lot), 0.3 = common middle ground.
+    alpha: 0.3
+    # Train windows per epoch, as a fraction of one "balanced pass" = K x the power mean (order
+    # alpha) of the K train sizes: one pass over every window for a single dataset; with alpha < 1
+    # big datasets are only partly seen per epoch and small ones repeated (rat_FM: ~1.2M draws).
+    # < 1 = shorter epochs (more frequent evals).
+    epoch_fraction: 1.0
+    # Val windows, as a fraction of one balanced pass (NOT of the epoch: changing epoch_fraction
+    # keeps the same val set), split with the training shares; a dataset with fewer val windows
+    # than its share uses all of them. Drawn once (training.seed), identical every eval.
+    val_fraction: 0.2
   # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
   # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
   # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every
@@ -207,7 +214,7 @@ training: # a priori not to be changed
   # in loss units would set a different relative improvement bar for each; RMSE is computed the
   # same way no matter what loss got you there. Training stops once `patience` consecutive
   # eval-epochs pass with no such improvement. best_epoch (the epoch that last counted as a new
-  # best, i.e. before the patience countdown) is written to train_perfs.json in
+  # best, i.e. before the patience countdown) is written to training_perfs.json in
   # outputdir -- that's the convergence-speed number to compare across seeds/variants, not the
   # epoch training halted at.
   early_stopping:
@@ -219,16 +226,16 @@ training: # a priori not to be changed
   # common are cut into `bins` equal slices (same N evals per slice for both runs); each slice
   # reports both runs' median eval RMSE and cumulative FLOPs -> which slice this run first beats the
   # reference in, where it reaches the reference's final level, and from which slice on it stays
-  # better. Epochs must mean the same data in both runs (dataset, samples_per_epoch, batch_size),
-  # else a warning is logged. Logged, and saved as comparison_vs_<ref>_<bins>bins.tsv in the run
+  # better. If the two runs' epochs are not the same number of train windows (sampling settings,
+  # batch_size, ...), slices are cut on samples seen instead, so each row compares equal data. Logged, and saved as comparison_vs_<ref>_<bins>bins.tsv in the run
   # dir (spreadsheet-ready; notable bins marked in its comment column). Eval holes are fixed (the val set stays
   # at epoch 0), so both runs are scored on identical holes if they share the same val set
-  # (dataset/group, max_val_samples_per_dataset, training.seed, add_missing.seed) -- if not, you
+  # (dataset/group, training.sampling val settings, training.seed, add_missing.seed) -- if not, you
   # are asked Y/n at launch. Same comparison any time, for any two runs, plus the paired test
   # difference: `python -m DISK.compare_runs <reference_run> <run>`.
   comparison:
     reference_run: null  # path to a previous run's output dir (absolute or relative to the repo root); null = off
-    bins: 10
+    bins: 20
 
   ## if mu_sigma is True, then will change the output of the model from a point prediction (one value per keypoint per timepoint)
   ## to a probabilistic output where for each keypoint and each timepoint, it will output a mean (mu) and a standard

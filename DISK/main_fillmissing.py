@@ -23,7 +23,7 @@ import itertools
 import h5py
 from DISK.utils import run_comparison
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch, read_h5_skeletons, \
-    CappedPerDatasetSampler
+    FixedSubsetSampler, dataset_shares, balanced_pass, allocate_budget
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses, loss_tag, drop_unused_quantile_levels
@@ -61,6 +61,28 @@ def _acquire_run_dir_lock(outputdir):
     lock_file.write(f'pid={os.getpid()} started={time.strftime("%Y-%m-%d %H:%M:%S")}\n')
     lock_file.flush()
     return lock_file
+
+
+def _refuse_finished_run_dir(_cfg, outputdir, basedir):
+    """Fail fast if `outputdir` already holds a trained run (a checkpoint or a training_losses
+    file). The lock above only stops two runs writing at the same time; a new launch into a
+    FINISHED run's directory would empty its training_losses*.txt at the first eval and delete
+    its best model_epoch* checkpoint at the first new best. Only allowed when resuming that very
+    run (training.load points at outputdir)."""
+    load = _cfg.training.get('load', None)
+    if load and os.path.realpath(os.path.join(basedir, load)) == os.path.realpath(outputdir):
+        return
+    existing = sorted(f for f in os.listdir(outputdir)
+                      if f.startswith(('model_epoch', 'model_last_epoch')) or
+                      (f.startswith('training_losses') and f.endswith('.txt')))
+    if existing:
+        logging.error(
+            f"{outputdir} already contains a trained run ({', '.join(existing[:4])}"
+            f"{', ...' if len(existing) > 4 else ''}). Starting here would empty its training_losses "
+            f"and delete its best checkpoint. Give this run its own directory (a different "
+            f"dataset.alias or hydra.run.dir=<path>), delete the old run's directory to replace it, "
+            f"or resume it with training.load=<this directory>.")
+        sys.exit(1)
 
 
 def _check_config_coverage(h5_path_all, h5_path_used, split_name='train'):
@@ -230,6 +252,7 @@ def my_app(_cfg: DictConfig) -> None:
     # hydra.run.dir is templated only on (network.type, dataset.alias, training.epochs), so two
     # launches agreeing on those three share a directory and trample each other. Refuse the second.
     _run_lock = _acquire_run_dir_lock(outputdir)
+    _refuse_finished_run_dir(_cfg, outputdir, basedir)
 
     # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
     torch.autograd.set_detect_anomaly(False)
@@ -521,29 +544,54 @@ def my_app(_cfg: DictConfig) -> None:
     # phase-epochs (both start their DataLoader fresh, so both start this generator at draw 0).
     shuffle_generator = torch.Generator().manual_seed(_cfg.training.seed) if _cfg.training.seed else None
 
-    # Dataset balancing (training.dataset_sampling_alpha / samples_per_epoch): temperature
-    # sampling -- every window of dataset i gets weight n_i ** (alpha - 1), so dataset i as a
-    # whole is drawn with probability proportional to n_i ** alpha. null alpha keeps the plain
-    # shuffled loader. Val keeps a fixed per-dataset subset (see CappedPerDatasetSampler).
-    alpha = _cfg.training.get('dataset_sampling_alpha', None)
-    val_cap = _cfg.training.get('max_val_samples_per_dataset', None)
-    train_sampler = val_sampler = None
+    # Epoch and val sizes, relative to the data (training.sampling: alpha, epoch_fraction,
+    # val_fraction -- see conf_missing.yaml). One "balanced pass" = K x the power mean (order alpha)
+    # of the K train sizes: one plain pass over every window for a single dataset or alpha=1, fewer
+    # draws when a big dataset is down-weighted. Temperature sampling (every window of dataset i
+    # weighted n_i ** (alpha - 1), so dataset i is drawn with probability ~ n_i ** alpha) only
+    # applies to several datasets: with one there is nothing to balance.
+    # training.sampling.enabled false (default): one plain pass per epoch and the whole val set.
+    sampling_cfg = _cfg.training.get('sampling', None) or {}
+    sampling_on = bool(sampling_cfg.get('enabled', False))
+    alpha = sampling_cfg.get('alpha', None) if sampling_on else None
+    epoch_fraction = float(sampling_cfg.get('epoch_fraction', 1.0) or 1.0) if sampling_on else 1.0
+    val_fraction = sampling_cfg.get('val_fraction', None) if sampling_on else None
     train_sizes = [len(d) for d in train_datasets]
-    if alpha is not None:
-        n_per_epoch = _cfg.training.get('samples_per_epoch', None) or sum(train_sizes)
+    balancing = alpha is not None and len(train_datasets) > 1
+    if sampling_on and alpha is not None and not balancing:
+        logging.info('[sampling] training.sampling.alpha not used: a single dataset has nothing to balance '
+                     '(epoch_fraction and val_fraction still apply).')
+    elif not sampling_on:
+        logging.info('[sampling] training.sampling.enabled is false: one plain pass per epoch, whole val set.')
+    shares = dataset_shares(train_sizes, alpha if balancing else 1.0)
+    one_pass = balanced_pass(train_sizes, alpha if balancing else 1.0)
+    n_per_epoch = max(1, int(round(epoch_fraction * one_pass)))
+    train_sampler = val_sampler = None
+    if balancing:
         weights = torch.cat([torch.full((n,), float(n) ** (alpha - 1), dtype=torch.float64) for n in train_sizes])
         train_sampler = torch.utils.data.WeightedRandomSampler(weights, n_per_epoch, replacement=True,
                                                                generator=shuffle_generator or torch.Generator())
-        shares = np.array(train_sizes, dtype=float) ** alpha
-        shares /= shares.sum()
-        per_ds = ', '.join(f'{n}: {size} windows, {100 * s:.1f}% of draws (each window ~{s * n_per_epoch / size:.2f}x/epoch)'
-                           for n, size, s in zip(train_names, train_sizes, shares))
-        logging.info(f'[dataset balancing] alpha={alpha}, {n_per_epoch} train windows per epoch: {per_ds}')
-    if val_cap:
-        val_sampler = CappedPerDatasetSampler([len(d) for d in val_datasets], val_cap, seed=_cfg.training.seed or 0)
-    per_ds = ', '.join(f'{n}: {len(d)}' + (f' -> {min(len(d), val_cap)}' if val_cap else '')
-                       for n, d in zip(val_names, val_datasets))
-    logging.info(f'[dataset sizes] val windows per epoch (cap={val_cap}): {per_ds}')
+    elif n_per_epoch != sum(train_sizes):
+        train_sampler = torch.utils.data.RandomSampler(combined_train_ds, replacement=False, num_samples=n_per_epoch,
+                                                       generator=shuffle_generator or torch.Generator())
+    per_ds = ', '.join(f'{n}: {size} windows, {100 * sh:.1f}% of draws (each window ~{sh * n_per_epoch / size:.2f}x/epoch)'
+                       for n, size, sh in zip(train_names, train_sizes, shares))
+    logging.info(f'[epoch] {n_per_epoch} train windows per epoch = epoch_fraction {epoch_fraction} x one '
+                 f'balanced pass ({one_pass}, alpha={alpha if balancing else None}): {per_ds}')
+
+    # Val: a fixed random subset per dataset (FixedSubsetSampler), val_fraction x one balanced pass
+    # in total, split with the same shares as training (a dataset with fewer val windows than its
+    # share uses all of them; the rest is not redistributed). Independent of epoch_fraction, so
+    # runs that only differ in epoch length keep the exact same val set. null = the whole val set.
+    val_sizes = [len(d) for d in val_datasets]
+    if val_fraction is not None:
+        share_of = dict(zip(train_names, shares))
+        val_counts = allocate_budget(float(val_fraction) * one_pass, [share_of.get(n, 0.0) for n in val_names], val_sizes)
+        val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=_cfg.training.seed or 0)
+    else:
+        val_counts = val_sizes
+    per_ds = ', '.join(f'{n}: {c} of {size}' for n, c, size in zip(val_names, val_counts, val_sizes))
+    logging.info(f'[val] {sum(val_counts)} val windows (val_fraction={val_fraction}): {per_ds}')
 
     train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size,
                               shuffle=train_sampler is None, sampler=train_sampler,
@@ -848,7 +896,7 @@ def my_app(_cfg: DictConfig) -> None:
         lr=_cfg.training.learning_rate
     )
     # After freeze (Step 2), not at model construction -- freeze_time_attn/freeze_w0 change which
-    # params require_grad, and this needs to reflect the final state for train_perfs.json.
+    # params require_grad, and this needs to reflect the final state for training_perfs.json.
     n_params_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     # ── Step 4: build scheduler (needs optimizer) ─────────────────────────────
@@ -1293,7 +1341,7 @@ def my_app(_cfg: DictConfig) -> None:
     #     actually completed this run -- for comparing total compute budgets across runs with
     #     different epoch counts (e.g. one early-stopped sooner than the other).
     epochs_completed = max(1, ith_epoch - start_epoch + 1)
-    train_perfs = {
+    training_perfs = {
         'n_params_total': total_params,
         'n_params_trainable': n_params_trainable,
         'flops_per_step': flops_per_step,
@@ -1309,15 +1357,15 @@ def my_app(_cfg: DictConfig) -> None:
         'best_val_rmse': best_val_rmse,
     }
     if es_enabled:
-        train_perfs.update({
+        training_perfs.update({
             'stopped_early': stop_training,
             'final_epoch': ith_epoch,
             'patience': es_patience,
             'min_delta': es_min_delta,
         })
-    with open(os.path.join(outputdir, 'train_perfs.json'), 'w') as f:
-        json.dump(train_perfs, f, indent=2)
-    # After train_perfs.json: the comparison reads this run's FLOPs/steps back from it.
+    with open(os.path.join(outputdir, 'training_perfs.json'), 'w') as f:
+        json.dump(training_perfs, f, indent=2)
+    # After training_perfs.json: the comparison reads this run's FLOPs/steps back from it.
     run_comparison.write_end_of_run(_cfg, outputdir, comparison_reference)
 
     for fh in file_outputs.values():

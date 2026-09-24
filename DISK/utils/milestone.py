@@ -17,9 +17,9 @@ from DISK.utils.utils import find_checkpoint_file, read_training_losses
 # Fields that determine "which data, in which order, with which holes" a run's eval loader
 # actually saw -- not an exhaustive config diff, just what makes two runs' eval-RMSE curves
 # comparable frame-for-frame.
+# The val subset (training.sampling) is compared separately, see _val_sampling.
 _EQUIVALENCE_FIELDS = ('dataset.name', 'dataset.group', 'dataset.alias',
-                       'training.seed', 'feed_data.transforms.add_missing.seed',
-                       'training.max_val_samples_per_dataset')
+                       'training.seed', 'feed_data.transforms.add_missing.seed')
 
 
 def _cfg_get_path(cfg, dotted_path, default=None):
@@ -48,6 +48,15 @@ def load_run_config(run_dir):
         return None
 
 
+def _val_sampling(cfg):
+    """The settings that determine which val windows a run scores, normalised so that "sampling
+    off" and a run from before training.sampling existed both mean "the whole val set" (None)."""
+    sampling = _cfg_get_path(cfg, 'training.sampling')
+    if sampling is None or not sampling.get('enabled', False) or sampling.get('val_fraction', None) is None:
+        return None
+    return {'alpha': sampling.get('alpha', None), 'val_fraction': sampling.get('val_fraction')}
+
+
 def check_equivalence(run_dir, reference_dir):
     """Mismatches (human-readable strings) between run_dir's and reference_dir's config, in the
     fields that affect eval-RMSE comparability (see _EQUIVALENCE_FIELDS). A config that can't be
@@ -65,6 +74,9 @@ def check_equivalence(run_dir, reference_dir):
         ref_val = _cfg_get_path(ref_cfg, field)
         if this_val != ref_val:
             mismatches.append(f'{field}: this run={this_val!r} vs reference run={ref_val!r}')
+    if _val_sampling(run_cfg) != _val_sampling(ref_cfg):
+        mismatches.append(f'val set (training.sampling): this run={_val_sampling(run_cfg)!r} vs '
+                          f'reference run={_val_sampling(ref_cfg)!r} (None = whole val set)')
     return mismatches
 
 
