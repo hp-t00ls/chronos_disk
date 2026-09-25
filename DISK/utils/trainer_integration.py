@@ -3,7 +3,7 @@ Hugging Face `transformers.Trainer` integration for DISK -- Phase 0+1+2+3.
 
 The loss/model/eval numerics are NOT reimplemented here: DISKTrainer.compute_loss calls
 feed_forward() directly (it already returns a ready-to-backprop scalar loss via
-apply_model -> _loss/_loss_mixed_k), and DISKTrainer.evaluate() calls train_fillmissing's
+apply_model -> _loss), and DISKTrainer.evaluate() calls train_fillmissing's
 compute_loss() (the full-DataLoader eval helper -- aliased on import to avoid confusion with
 Trainer.compute_loss, an unrelated per-batch method) directly. Only the orchestration layer
 (loop, scheduling, dataset reseeding, checkpointing, reporting, FLOP measurement) is new code,

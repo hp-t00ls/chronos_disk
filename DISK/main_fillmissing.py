@@ -776,7 +776,7 @@ def my_app(_cfg: DictConfig) -> None:
         criterion_seq = nn.MSELoss(reduction='none')
     elif _cfg.training.loss.type == 'quantile':
         # Only chronos_disk's AlternSTTransformer builds a quantile output head (see its
-        # __init__) and only _loss_mixed_k knows how to compute pinball loss from it -- every
+        # __init__) and only _loss knows how to compute pinball loss from it -- every
         # other backbone would silently fall through to a criterion_seq that is never actually
         # used for anything meaningful. Fail here, at startup, rather than however deep into
         # training the first mismatched loss call would surface it.
@@ -1173,8 +1173,8 @@ def my_app(_cfg: DictConfig) -> None:
 
                 # Format per-keypoint loss and RMSE as space-separated values
                 if isinstance(ave_loss_per_kp, dict):
-                    # Keys are (dataset_origin, keypoint_name) tuples (see _loss_mixed_k/
-                    # _rmse_mixed_k) -- this branch fires for every chronos_disk run, not just
+                    # Keys are (dataset_origin, keypoint_name) tuples (see _loss/
+                    # _rmse) -- this branch fires for every chronos_disk run, not just
                     # multi-skeleton ones (apply_model dispatches on cfg.network.type alone).
                     # Write one row to one file PER dataset, each keeping its own keypoint
                     # columns, instead of only ever persisting the first dataset in

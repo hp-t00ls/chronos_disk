@@ -13,17 +13,18 @@ from DISK.models.transformer import TransformerModel
 from DISK.models.transformer import PKEncoder, HierarchicalDISK, PKEncoderStandalone
 from DISK.models.transformer import AlternSTTransformer
 
-def _rmse(data, de_out, mask_holes_tensor, n_missing_per_sample):
-    rmse = torch.sum(torch.sum(((de_out - data) ** 2) * mask_holes_tensor, dim=3)[:, 1:, :], dim=(1, 2))
-    rmse = torch.sqrt(torch.masked_select(rmse, n_missing_per_sample > 0) / \
-                      torch.masked_select(n_missing_per_sample, n_missing_per_sample > 0))
-    # np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3)
-    # mean_rmse = np.sqrt(np.mean(rmse[i_model][slice_]))
+def _require_missing(group_n_missing, where):
+    """Every window must carry at least one missing keypoint. dataset_w-0-nans.h5 (what training
+    always loads) has any timestep with real missing data stripped before windows are chopped out
+    (see create_dataset.py), and a correctly normalised proba_missing_length table always lets
+    AddMissing insert a hole on its first draw. A window without one means one of those invariants
+    broke -- most likely a corrupted proba table (see create_proba_missing_files.py's current_kps
+    handling) -- so fail loudly instead of quietly scoring/averaging over fewer windows."""
+    if not bool((group_n_missing > 0).all()):
+        raise ValueError(f'[ERROR][TRAIN_FILLMISSING][{where}] at least one sample has no missing value. '
+                         f'It is usually caused by a problem in the gap making (see transforms code and '
+                         f'proba_missing files). n_missing per sample: {group_n_missing.tolist()}')
 
-    if torch.any(torch.isnan(rmse)):
-        raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse function] !!!! nan in RMSE !!!!')
-
-    return rmse
 
 def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     """Compute RMSE per keypoint.
@@ -45,8 +46,10 @@ def _rmse_per_keypoint(data, de_out, mask_holes_tensor, n_missing_per_sample):
     
     return rmse_per_kp
 
-def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None, batch_dataset_names=None):
+def _rmse(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None, batch_dataset_names=None):
     """
+    The RMSE, for every architecture: per-keypoint Euclidean RMSE over the missing keypoints, one
+    value per window (group).
     data, de_out, mask_holes_tensor: (BK, T, D)
     group_ids: (BK,) -- which skeleton instance each row belongs to
     batch_dataset_names: (BK,) optional -- which dataset/config each row came from. When given,
@@ -73,8 +76,8 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
         0, group_ids, row_sq_err)
     group_n_missing = torch.zeros(n_groups, device=data.device, dtype=row_n_missing.dtype).scatter_add_(
         0, group_ids, row_n_missing)
-    valid_groups = group_n_missing > 0
-    rmse = torch.sqrt(group_sq_err[valid_groups] / group_n_missing[valid_groups])
+    _require_missing(group_n_missing, '_rmse')
+    rmse = torch.sqrt(group_sq_err / group_n_missing)
 
     # NEW: Dictionary aggregation for multi-skeleton
     rmse_per_kp_dict = None
@@ -101,14 +104,14 @@ def _rmse_mixed_k(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=Non
                 rmse_per_kp_dict[k] = (sq_err_dict[k] / n_missing_dict[k]) ** 0.5
 
     if torch.any(torch.isnan(rmse)):
-        raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse_mixed_k function] !!!! nan in RMSE !!!!')
+        raise ValueError('[ERROR][TRAIN_FILMISSING][_rmse function] !!!! nan in RMSE !!!!')
     return rmse, rmse_per_kp_dict
 
 def _pinball_loss(quantile_preds, data, quantile_levels):
     """
     Standard quantile (pinball) loss, averaged over quantile levels so the result has the same
     (BK, T, D) shape criterion_seq(de_out, data) would have produced -- everything downstream
-    (masking, per-group/per-keypoint aggregation in _loss_mixed_k) stays unaware this ever ran.
+    (masking, per-group/per-keypoint aggregation in _loss) stays unaware this ever ran.
 
     :param quantile_preds: (BK, T, Q, D) -- one prediction per quantile level
     :param data: (BK, T, D) -- ground truth, same for every quantile level
@@ -120,161 +123,101 @@ def _pinball_loss(quantile_preds, data, quantile_levels):
     pinball = torch.maximum(q * errors, (q - 1) * errors)  # (BK, T, Q, D)
     return pinball.mean(dim=2)  # (BK, T, D)
 
-def _loss(data, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor, criterion_seq, cfg):
+def _to_rows(x):
+    """(B, T, K, C) -> (B*K, T, C): one row per (window, keypoint), window-major (row = b*K + k).
+    The layout _rmse and _loss work on; chronos_disk already uses it, other models are reshaped
+    to it in apply_model."""
+    B, T, K, C = x.shape
+    return x.transpose(1, 2).reshape(B * K, T, C)
+
+
+def _loss(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None,
+          channel_mask=None, quantile_preds=None, nll=None):
     """
-    Computes the loss given data and network output.
+    The loss, for every architecture. data, de_out, mask_holes_tensor: (R, T, C) -- one row per
+    (window, keypoint); group_ids (R,): the window each row belongs to (a window can have any
+    number of rows, so groups may mix skeletons of different sizes and dimensionality).
 
-    :params data:
-    :return: (loss, loss_original, loss_per_kp)
-             where loss_per_kp is shape (K,) with mean loss per keypoint over batch
+    Element-wise loss: nll (R, T, 1, already per keypoint) if given, else the pinball loss of
+    quantile_preds (training.loss.type quantile), else criterion_seq (l1 / l2). It is masked to the
+    missing timepoints (training.loss.mask), the real coordinate channels (channel_mask -- channel 0
+    is always real) and the valid frames (attention_mask), then normalised per KEYPOINT, like _rmse:
+    a window's loss = sum over its missing keypoints and their coordinates / number of missing
+    keypoints. A 3D keypoint therefore carries D=3 coordinates' worth of error, a 2D one 2.
+
+    Returns (loss, loss_original, row_loss_sum, row_n_missing): loss is clamped per window and
+    scaled by training.loss.factor (what backward() sees); loss_original is the plain mean over
+    windows, no clamp, no factor; the per-row sums are for the per-keypoint reports.
     """
-
-    # if training mask_loss
-    if cfg.training.loss.get('mask'):
-        # copy mask with holes
-        mask_loss = mask_holes_tensor[:, 1:, :]
-    else:
-        # all ones, no mask
-        mask_loss = torch.ones_like(mask_holes_tensor[:, 1:, :])
-    n_missing_per_sample = torch.sum(mask_loss[..., -1], dim=(1, 2))
-    # Every sample should carry at least one synthetic hole: dataset_w-0-nans.h5 (what training
-    # always loads) already strips any timestep with real missing data before windows are chopped
-    # out (see create_dataset.py step 3), and a correctly-normalized proba_missing_length table
-    # has no length=0 support for a keypoint with real hole history, so AddMissing's while-loop
-    # always inserts a real hole on its first draw. A zero here means one of those invariants
-    # broke -- most likely a corrupted proba table (see create_proba_missing_files.py's
-    # current_kps handling) -- not something to silently tolerate.
-    if not torch.all(n_missing_per_sample != 0):
-        logging.info(f'n_missing_per_sample: {n_missing_per_sample}')
-        raise ValueError('[ERROR][TRAIN_FILLMISSING][_loss function] at least one sample has no missing value. '
-                         'It is usually caused by a problem in the gap making (see transforms code and proba_missing files).')
-
-    # if mu_sigma
-    if cfg.training.get('mu_sigma'):
-        # NLL loss
-        loss = - out_distribution.log_prob(data)
-        if cfg.training.beta_mu_sigma > 0:
-            ### from paper "On the Pitfalls of Heteroscedastic Uncertainty Estimation with Probabilistic Neural Networks"
-            loss *= torch.mean(uncertainty_estimate.detach(), dim=-1) ** cfg.training.beta_mu_sigma
-
-        # Per-keypoint loss: sum over time and dims, mean per keypoint across batch
-        # loss shape: (B, T, K, D), mask_loss shape: (B, T, K, D)
-        loss_per_kp_sum = torch.sum(loss[:, 1:] * mask_loss[..., 0].unsqueeze(-1), dim=(1, 3))  # (B, T, K) -> (B, K)
-        loss_per_kp = torch.mean(loss_per_kp_sum, dim=0)  # (K,)
-
-        # sum over time and keypoints
-        loss = torch.sum(loss[:, 1:] * mask_loss[..., 0], dim=(1, 2)) / n_missing_per_sample
-    else:
-        # normal loss
-        loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])
-
-        # Per-keypoint loss: sum over time and dims, mean per keypoint across batch
-        # loss shape: (B, T, K, D), mask_loss shape: (B, T, K, D)
-        loss_per_kp_sum = torch.sum(loss * mask_loss, dim=(1, 3))  # (B, T, K) -> (B, K)
-        loss_per_kp = torch.mean(loss_per_kp_sum, dim=0)  # (K,)
-
-        # sum over time, keypoint, 3D dimensions
-        loss = torch.sum(loss * mask_loss, dim=(1, 2, 3)) / n_missing_per_sample
-
-    # mean over batch
-    loss_original = torch.mean(loss)
-
-    # clamping the loss because sometimes one sample give an absurd big loss (in DF3D??)
-    loss = torch.clamp(loss, -20, 20)  # at the sample level
-
-    # multiply by loss factor
-    # mean per batch
-    loss = torch.mean(loss)
-    if cfg.training.loss.get('factor'):
-       loss *= cfg.training.loss.factor
-
-    return loss, loss_original, loss_per_kp
-
-def _loss_mixed_k(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None, batch_kp_names=None,
-                  channel_mask=None, batch_dataset_names=None, quantile_preds=None):
-    if cfg.training.loss.type == 'quantile':
+    if nll is not None:
+        loss = nll[:, 1:]
+    elif cfg.training.loss.type == 'quantile':
         if quantile_preds is None:
             raise ValueError("training.loss.type is 'quantile' but apply_model passed no quantile_preds "
                              "-- only the chronos_disk backbone currently produces them.")
-        loss = _pinball_loss(quantile_preds[:, 1:, :, :], data[:, 1:, :], cfg.training.loss.quantile_levels)  # (BK, T-1, D)
+        loss = _pinball_loss(quantile_preds[:, 1:, :, :], data[:, 1:, :], cfg.training.loss.quantile_levels)  # (R, T-1, D)
     else:
-        loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (BK, T-1, D)
+        loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (R, T-1, D)
     if cfg.training.loss.get('mask'):
         mask_loss = mask_holes_tensor[:, 1:, :]
     else:
         # Every timepoint counts here, but zero-padded coordinate channels still must not.
         # mask_holes_tensor already has them zeroed (apply_model folds channel_mask in), and
-        # ones_like would wipe that out -- so re-apply channel_mask to keep the denominator
-        # below counting real channels only.
+        # ones_like would wipe that out -- so re-apply channel_mask.
         mask_loss = torch.ones_like(mask_holes_tensor[:, 1:, :])
         if channel_mask is not None:
             mask_loss = mask_loss * channel_mask.unsqueeze(1).to(mask_loss.dtype)
-
     if attention_mask is not None:
-        valid_frames = attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
-        mask_loss = mask_loss * valid_frames
+        mask_loss = mask_loss * attention_mask[:, 1:].unsqueeze(-1).to(mask_loss.dtype)
+    if nll is not None:
+        mask_loss = mask_loss[..., :1]
 
-    # Per-row partial sums, shared by the per-group loss and the per-keypoint dict below.
-    # Normalize by every (row, timepoint, channel) entry the numerator sums over, NOT by
-    # channel 0 alone. mask_loss already has zero-padded channels zeroed out, so this sum is
-    # exactly n_missing_timepoints * n_real_channels for each group whatever its own DIVIDER
-    # -- no need to track the group's dimensionality separately. Dividing by channel 0 alone
-    # would leave group_loss proportional to that dimensionality, so a 3D skeleton would carry
-    # 1.5x the weight of a 2D one at identical per-coordinate error once a group mixes 2D and
-    # 3D datasets. This matches how _rmse_mixed_k already normalizes.
-    row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2))   # (BK,)
-    row_n_missing = torch.sum(mask_loss, dim=(1, 2))         # (BK,)
+    row_loss_sum = torch.sum(loss * mask_loss, dim=(1, 2))   # (R,)
+    row_n_missing = torch.sum(mask_loss[..., 0], dim=1)      # (R,) missing keypoint-timepoints
 
-    # Vectorized per-group aggregation via scatter_add: mathematically identical to looping
-    # `for g in range(n_groups)` and summing rows where group_ids == g, but as two kernels
-    # instead of ~5 per group, and with a single fused emptiness check instead of a host sync
-    # per group (`if n_missing == 0`). Autograd flows through scatter_add_ normally.
+    # scatter_add: per-window sums as two kernels; autograd flows through it normally.
     n_groups = int(group_ids.max().item()) + 1
     group_loss_sum = torch.zeros(n_groups, device=loss.device, dtype=row_loss_sum.dtype).scatter_add_(
         0, group_ids, row_loss_sum)
     group_n_missing = torch.zeros(n_groups, device=loss.device, dtype=row_n_missing.dtype).scatter_add_(
         0, group_ids, row_n_missing)
-    # A sample can legitimately draw zero synthetic holes from add_missing -- more likely for a
-    # sparsely-represented config or a low per-keypoint hole probability, not necessarily a sign
-    # anything is broken. It has nothing to reconstruct either way, so exclude it from this
-    # batch's loss average instead of crashing the whole step, matching how _rmse_mixed_k already
-    # handles the identical case (see its valid_groups above).
-    valid_groups = group_n_missing > 0
-    per_group_losses = torch.clamp(group_loss_sum[valid_groups] / group_n_missing[valid_groups], -20, 20)
+    _require_missing(group_n_missing, '_loss')
+    per_group = group_loss_sum / group_n_missing
 
-    loss_original = torch.mean(per_group_losses)
-
-    # NEW: Dictionary aggregation for multi-skeleton
-    loss_per_kp_dict = None
-    if batch_kp_names is not None:
-        # Move both tensors to host ONCE (2 syncs total) rather than calling .item() per row --
-        # at 224 rows per batch that was ~450 GPU->CPU synchronizations every single step.
-        row_loss_sum_host = row_loss_sum.detach().tolist()
-        row_n_missing_host = row_n_missing.detach().tolist()
-
-        loss_sum_dict = {}
-        n_missing_dict = {}
-        # ZIP safely maps the names to the exact length of the batch rows. Key on
-        # (dataset_name, keypoint_name) when dataset origin is available so same-named
-        # keypoints from different datasets don't collide into one entry.
-        row_keys = zip(batch_dataset_names, batch_kp_names) if batch_dataset_names is not None \
-            else batch_kp_names
-        for key, loss_val, n_miss in zip(row_keys, row_loss_sum_host, row_n_missing_host):
-            loss_sum_dict[key] = loss_sum_dict.get(key, 0.0) + loss_val
-            n_missing_dict[key] = n_missing_dict.get(key, 0) + n_miss
-            
-        loss_per_kp_dict = {}
-        for k in loss_sum_dict:
-            if n_missing_dict[k] > 0:
-                val = loss_sum_dict[k] / n_missing_dict[k]
-                if cfg.training.loss.get('factor'):
-                    val *= cfg.training.loss.factor
-                loss_per_kp_dict[k] = val
-
-    final_loss = loss_original
+    loss_original = torch.mean(per_group)
+    # clamping because sometimes one sample gives an absurdly big loss (in DF3D??)
+    final_loss = torch.mean(torch.clamp(per_group, -20, 20))
     if cfg.training.loss.get('factor'):
         final_loss = final_loss * cfg.training.loss.factor
-    return final_loss, loss_original, loss_per_kp_dict
+    return final_loss, loss_original, row_loss_sum, row_n_missing
+
+
+def _per_keypoint_loss(row_loss_sum, row_n_missing, batch_kp_names, batch_dataset_names, cfg):
+    """chronos_disk's per-keypoint loss report: dict keyed by keypoint name (or (dataset, keypoint)
+    when batch_dataset_names is given) of the loss per missing keypoint, scaled by training.loss.factor."""
+    # Move both tensors to host ONCE (2 syncs total) rather than calling .item() per row --
+    # at 224 rows per batch that was ~450 GPU->CPU synchronizations every single step.
+    row_loss_sum_host = row_loss_sum.detach().tolist()
+    row_n_missing_host = row_n_missing.detach().tolist()
+
+    loss_sum_dict = {}
+    n_missing_dict = {}
+    # ZIP safely maps the names to the exact length of the batch rows. Key on
+    # (dataset_name, keypoint_name) when dataset origin is available so same-named
+    # keypoints from different datasets don't collide into one entry.
+    row_keys = zip(batch_dataset_names, batch_kp_names) if batch_dataset_names is not None else batch_kp_names
+    for key, loss_val, n_miss in zip(row_keys, row_loss_sum_host, row_n_missing_host):
+        loss_sum_dict[key] = loss_sum_dict.get(key, 0.0) + loss_val
+        n_missing_dict[key] = n_missing_dict.get(key, 0) + n_miss
+
+    loss_per_kp_dict = {}
+    for k in loss_sum_dict:
+        if n_missing_dict[k] > 0:
+            val = loss_sum_dict[k] / n_missing_dict[k]
+            if cfg.training.loss.get('factor'):
+                val *= cfg.training.loss.factor
+            loss_per_kp_dict[k] = val
+    return loss_per_kp_dict
 
 def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full=None, criterion_seq=None, **kwargs):
@@ -413,7 +356,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder')
 
     # quantile mode deliberately passes criterion_seq=None (main_fillmissing.py's criterion
-    # construction: _loss_mixed_k's pinball-loss branch uses quantile_preds directly, not a
+    # construction: _loss's pinball-loss branch uses quantile_preds directly, not a
     # criterion object) -- criterion_seq is None alone must not mean "skip loss computation"
     # when that's the reason it's None, or quantile-loss training can never compute a loss at
     # all despite data_full being given.
@@ -437,26 +380,37 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             if channel_mask is not None:
                 mask_holes_tensor = mask_holes_tensor * channel_mask.unsqueeze(1).to(mask_holes_tensor.dtype)
 
-            rmse, rmse_per_kp = _rmse_mixed_k(
+            rmse, rmse_per_kp = _rmse(
                 data_full, de_out, mask_holes_tensor, group_ids_local, batch_kp_names=batch_kp_names,
                 batch_dataset_names=batch_dataset_names
             )
-            loss, loss_original, loss_per_kp = _loss_mixed_k(
+            loss, loss_original, row_loss_sum, row_n_missing = _loss(
                 data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg,
                 attention_mask=kwargs.get('attention_mask', None),
-                batch_kp_names=batch_kp_names,
                 channel_mask=channel_mask,
-                batch_dataset_names=batch_dataset_names,
                 quantile_preds=uncertainty_estimate if cfg.training.loss.get('type') == 'quantile' else None
             )
+            loss_per_kp = _per_keypoint_loss(row_loss_sum, row_n_missing, batch_kp_names, batch_dataset_names, cfg) \
+                if batch_kp_names is not None else None
         else:
-            n_missing_per_sample = torch.sum(mask_holes, dim=(1, 2))
+            # Same _rmse / _loss as chronos_disk: reshape (B, T, K, D) to one row per (window, keypoint).
+            B, T, K, D = data_full.shape
+            group_ids = torch.arange(B, device=data_full.device).repeat_interleave(K)
+            rows_data, rows_out, rows_mask = _to_rows(data_full), _to_rows(de_out), _to_rows(mask_holes_tensor)
 
-            rmse = _rmse(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
-            rmse_per_kp = _rmse_per_keypoint(data_full, de_out, mask_holes_tensor, n_missing_per_sample)
+            rmse, _ = _rmse(rows_data, rows_out, rows_mask, group_ids)
+            rmse_per_kp = _rmse_per_keypoint(data_full, de_out, mask_holes_tensor, torch.sum(mask_holes, dim=(1, 2)))
 
-            loss, loss_original, loss_per_kp = _loss(data_full, de_out, out_distribution, uncertainty_estimate, mask_holes_tensor,
-                                        criterion_seq, cfg)
+            nll = None
+            if cfg.training.get('mu_sigma'):
+                # NLL, one value per keypoint (its coordinates are the distribution's event dims)
+                nll = - out_distribution.log_prob(data_full)   # (B, T, K)
+                if cfg.training.beta_mu_sigma > 0:
+                    ### from paper "On the Pitfalls of Heteroscedastic Uncertainty Estimation with Probabilistic Neural Networks"
+                    nll = nll * torch.mean(uncertainty_estimate.detach(), dim=-1) ** cfg.training.beta_mu_sigma
+                nll = nll.transpose(1, 2).reshape(B * K, T, 1)
+            loss, loss_original, row_loss_sum, _ = _loss(rows_data, rows_out, rows_mask, group_ids, criterion_seq, cfg, nll=nll)
+            loss_per_kp = torch.mean(row_loss_sum.view(B, K), dim=0)   # (K,): per keypoint, batch mean
 
         return de_out, uncertainty_estimate, loss, loss_original, rmse, loss_per_kp, rmse_per_kp
 

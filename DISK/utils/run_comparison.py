@@ -34,7 +34,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 # chronos_disk runs launched before this logged train/eval RMSE per COORDINATE (divided by the
 # number of missing coordinates, not keypoints) -- sqrt(D) smaller than the per-keypoint
-# Euclidean RMSE every other model type and the test script use (see _rmse_mixed_k).
+# Euclidean RMSE every other model type and the test script use (see _rmse).
 CHRONOS_RMSE_FIX = datetime(2026, 9, 24, 18, 45)
 
 DEFAULT_BINS = 10

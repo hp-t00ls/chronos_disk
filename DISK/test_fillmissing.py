@@ -24,12 +24,24 @@ from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find
     load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct, get_group_max_divider, \
     get_checkpoint_model_divider
 from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
-from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list
+from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list, _rmse, _to_rows
 from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.coordinates_utils import plot_sequence
 from DISK.models.graph import Graph
 
 import torch
+
+
+def window_rmse(output, full_data, mask_holes):
+    """Per-window RMSE (batch,) from the SAME implementation training and eval use (_rmse): the
+    per-keypoint Euclidean RMSE over the window's missing keypoints. output, full_data, mask_holes:
+    numpy (batch, time, keypoints, coordinates), the mask repeated on every coordinate. The
+    per-hole rows of the results keep their own pooling (one hole at a time) -- same squared error
+    per keypoint, finer breakdown."""
+    tensors = [_to_rows(torch.from_numpy(np.ascontiguousarray(a))) for a in (full_data, output, mask_holes)]
+    B, K = full_data.shape[0], full_data.shape[2]
+    rmse, _ = _rmse(*tensors, torch.arange(B).repeat_interleave(K))
+    return rmse.numpy()
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
@@ -545,12 +557,15 @@ def evaluate(_cfg: DictConfig) -> None:
                     pck = [euc <= pck_final_threshold for euc in euclidean_distance]
                     rmse = [np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3)
                                         for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    # Whole-window RMSE, one per sample and model: the shared training/eval implementation.
+                    window_rmse_models = [window_rmse(out, full_data_np, reshaped_mask_holes) for out in x_outputs_np]
 
                     if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
                         linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, ds_keypoints,
                                                             dataset_constants.DIVIDER)
                         rmse_linear_interp = np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
                                                     axis=3)  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                        window_rmse_linear = window_rmse(linear_interp_data, full_data_np, reshaped_mask_holes)
                         euclidean_distance_linear_interp = np.sqrt(np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
                                                     axis=3))  # sum on the XYZ dimension, output shape (batch, time, keypoint)
                         pck_linear_interpolation = euclidean_distance_linear_interp <= pck_final_threshold
@@ -643,7 +658,7 @@ def evaluate(_cfg: DictConfig) -> None:
                             total_rmse['keypoint'].append('all')
                             total_rmse['method'].append('linear_interp')
                             total_rmse['method_param'].append('linear_interp')
-                            total_rmse['RMSE'].append(np.sqrt(np.sum(rmse_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch]))
+                            total_rmse['RMSE'].append(window_rmse_linear[i_sample_in_batch])
                             total_rmse['MPJPE'].append(np.sum(euclidean_distance_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch])
                             total_rmse[pck_name].append(
                                 np.sum(pck_linear_interpolation[i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) /
@@ -663,7 +678,7 @@ def evaluate(_cfg: DictConfig) -> None:
                             total_rmse['keypoint'].append('all')
                             total_rmse['method'].append(model_configs[i_model].network.type)
                             total_rmse['method_param'].append(model_name[i_model])
-                            total_rmse['RMSE'].append(np.sqrt(np.sum(rmse[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]))
+                            total_rmse['RMSE'].append(window_rmse_models[i_model][i_sample_in_batch])
                             total_rmse['MPJPE'].append(np.sum(euclidean_distance[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch])
                             total_rmse[pck_name].append(
                                 np.sum(pck[i_model][i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) / n_missing[
@@ -694,9 +709,9 @@ def evaluate(_cfg: DictConfig) -> None:
                             title = '(swap) ' if swap_bool else ''
                             title += f'RMSE & MPJPE'
                             title += ' -  '.join(
-                                [f'{i_model}: {np.sqrt(np.mean(rmse[i_model][i])):.3f} & {np.mean(euclidean_distance[i_model][i]):.3f}' for i_model in range(n_models)])
+                                [f'{i_model}: {window_rmse_models[i_model][i]:.3f} & {np.mean(euclidean_distance[i_model][i]):.3f}' for i_model in range(n_models)])
                             if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                                title += f'; linear: {np.sqrt(np.mean(rmse_linear_interp[i])):.3f} & {np.mean(euclidean_distance_linear_interp[i]):.3f}'
+                                title += f'; linear: {window_rmse_linear[i]:.3f} & {np.mean(euclidean_distance_linear_interp[i]):.3f}'
                             def make_xyz_plot():
                                 fig, axes = plt.subplots(len(ds_keypoints), dataset_constants.DIVIDER,
                                                         figsize=(max(dataset_constants.SEQ_LENGTH // 10,
