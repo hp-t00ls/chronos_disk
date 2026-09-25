@@ -168,15 +168,21 @@ def tensorboard_smooth(values, weight=0.6):
 
 def loss_tag(cfg):
     """
-    Name of the objective a run trains on -- 'l1', 'l2', 'quantile', or 'mu_sigma' (which replaces
-    the configured loss.type with its own NLL-style loss) -- used to keep TensorBoard's loss tags
-    of different objectives apart: their values are not on a common scale (pinball loss averaged
-    over the quantile levels is ~5x smaller than L1 at the same RMSE), so overlaying them on one
-    chart is meaningless. RMSE is computed the same way for every loss and keeps a shared tag.
+    Name of the objective a run trains on -- 'l1', 'l2', 'quantile_<n>q_<lowest>-<highest>' (the
+    pinball loss is averaged over the quantile levels, so its value depends on the grid), or
+    'mu_sigma' (which replaces the configured loss.type with its own NLL-style loss) -- used to
+    keep TensorBoard's loss tags of different objectives apart: their values are not on a common
+    scale (pinball loss averaged over the quantile levels is ~5x smaller than L1 at the same RMSE,
+    and a 9-level and a 21-level grid differ from each other too), so overlaying them on one chart
+    is meaningless. RMSE is computed the same way for every loss and keeps a shared tag.
     """
     if cfg.training.get('mu_sigma'):
         return 'mu_sigma'
-    return cfg.training.loss.type
+    loss_type = cfg.training.loss.type
+    if loss_type == 'quantile':
+        levels = list(cfg.training.loss.quantile_levels)
+        return f'quantile_{len(levels)}q_{min(levels):g}-{max(levels):g}'
+    return loss_type
 
 
 def drop_unused_quantile_levels(cfg):
