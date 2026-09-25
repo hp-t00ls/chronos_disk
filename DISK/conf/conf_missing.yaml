@@ -225,7 +225,7 @@ training: # a priori not to be changed
   # Compare this run against a reference run at the end of training. The epochs both runs have in
   # common are cut into `bins` equal slices (same N evals per slice for both runs); each slice
   # reports both runs' median eval RMSE and cumulative FLOPs -> which slice this run first beats the
-  # reference in, where it reaches the reference's final level, and from which slice on it stays
+  # reference in, where it reaches the reference's best level (and for how many FLOPs more or less), and from which slice on it stays
   # better. If the two runs' epochs are not the same number of train windows (sampling settings,
   # batch_size, ...), slices are cut on samples seen instead, so each row compares equal data. Logged, and saved as comparison_vs_<ref>_<bins>bins.tsv in the run
   # dir (spreadsheet-ready; notable bins marked in its comment column). Eval holes are fixed (the val set stays

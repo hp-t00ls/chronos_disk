@@ -14,7 +14,8 @@ identical holes when they share the same val set (checked by milestone.check_equ
 
 Results go to a TSV in the run dir, one per (reference_run, bins) --
 comparison_vs_<reference>_<bins>bins.tsv, one row per bin, with the notable bins ("first better",
-"better from here to the end", "reached reference final level") in its comment column. Recomputing
+"better from here to the end", "reached reference best level ... for -X% FLOPs", each run's
+best single eval) in its comment column. Recomputing
 an existing one asks before replacing it (default No), unless assume_yes.
 """
 import glob
@@ -168,13 +169,17 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
     """Binned median eval RMSE of run_dir vs reference_dir over their shared training (see module
     docstring). Slices are cut on epochs when both runs process the same number of train windows
     per epoch, and on samples seen (windows drawn so far) otherwise, so each row compares equal
-    amounts of training. Returns {'reference_run', 'axis', 'bin_edges', 'rows',
-    'first_better_bin', 'better_from_bin', 'reference_final_rmse', 'reached_reference_final_bin'}
-    -- rows one dict per bin; first_better_bin is the first bin where this run's median is below the
-    reference's, better_from_bin the bin from which it stays below until the last bin;
-    reference_final_rmse is the reference's median in the last bin (its level at the end of the
-    shared epochs) and reached_reference_final_bin the first bin where this run's median is at or
-    below it (None if never)."""
+    amounts of training. Returns {'reference_run', 'axis', 'bin_edges', 'rows', 'first_better_bin',
+    'better_from_bin', 'best_eval_run', 'best_eval_reference', 'reference_best_bin',
+    'reference_best_bin_rmse', 'reached_reference_best_bin', 'reached_flops_change'} -- rows one dict
+    per bin; first_better_bin is the first bin where this run's median is below the reference's,
+    better_from_bin the bin from which it stays below until the last bin; best_eval_* the lowest
+    single eval of each run within the shared range ({'rmse', 'epoch', 'bin'} -- a lucky epoch can set
+    it, the bin medians are the robust view); reference_best_bin the bin where the reference's median
+    is lowest (its last bin whenever it improves to the end) and reference_best_bin_rmse that median;
+    reached_reference_best_bin the first bin where this run's median is at or below it (None if
+    never) and reached_flops_change this run's cumulative FLOPs there relative to the reference's at
+    its best bin (-0.5 = half the compute)."""
     for m in _dataset_mismatches(run_dir, reference_dir):
         logging.warning(f'[COMPARISON] The two runs train on different data -- {m}')
     spe_run, spe_ref = samples_per_epoch(run_dir), samples_per_epoch(reference_dir)
@@ -217,21 +222,46 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
         if not better[i]:
             break
         better_from = rows[i]['bin']
-    ref_final = rows[-1]['median_eval_rmse_reference']
-    reached = next((r['bin'] for r in rows if ref_final is not None and r['median_eval_rmse_run'] is not None
-                    and r['median_eval_rmse_run'] <= ref_final), None)
+
+    # Lowest single eval of each run within the shared range, with its epoch and bin.
+    epochs_run, epochs_ref = milestone.read_eval_rmse_curve(run_dir)[0], milestone.read_eval_rmse_curve(reference_dir)[0]
+
+    def best_eval(x, rmse, epochs):
+        in_range = np.where(x <= edges[-1])[0]
+        i = in_range[np.argmin(rmse[in_range])]
+        return {'rmse': float(rmse[i]), 'epoch': int(epochs[i]),
+                'bin': int(np.clip(np.searchsorted(edges, x[i], side='left'), 1, n_bins))}
+    best_run, best_ref = best_eval(ep_run, r_run, epochs_run), best_eval(ep_ref, r_ref, epochs_ref)
+
+    # The level to reach: the reference's best bin median (its last bin if it improves to the end).
+    ref_medians = [r['median_eval_rmse_reference'] for r in rows]
+    valid = [i for i, v in enumerate(ref_medians) if v is not None]
+    ref_best_bin = min(valid, key=lambda i: ref_medians[i]) + 1 if valid else None
+    target = ref_medians[ref_best_bin - 1] if ref_best_bin else None
+    reached = next((r['bin'] for r in rows if target is not None and r['median_eval_rmse_run'] is not None
+                    and r['median_eval_rmse_run'] <= target), None)
+    flops_change = None
+    if reached is not None:
+        f_run, f_ref = rows[reached - 1]['total_flops_run'], rows[ref_best_bin - 1]['total_flops_reference']
+        flops_change = (f_run / f_ref - 1) if f_run is not None and f_ref else None
+
     notes = {i: [] for i in range(1, n_bins + 1)}
     if first_better is not None:
         notes[first_better].append('first better than reference')
     if better_from is not None:
         notes[better_from].append('better from here to the end')
+    notes[best_ref['bin']].append(f"reference best eval RMSE {best_ref['rmse']:.6f} (epoch {best_ref['epoch']})")
+    notes[best_run['bin']].append(f"run best eval RMSE {best_run['rmse']:.6f} (epoch {best_run['epoch']})")
     if reached is not None:
-        notes[reached].append(f'reached reference final level ({ref_final:.6f})')
+        notes[reached].append(f'reached reference best level ({target:.6f}, its bin {ref_best_bin})'
+                              + (f' for {100 * flops_change:+.1f}% FLOPs' if flops_change is not None else ''))
     for r in rows:
         r['comment'] = '; '.join(notes[r['bin']])
     return {'reference_run': os.path.abspath(reference_dir), 'axis': axis, 'bin_edges': fractions, 'rows': rows,
             'first_better_bin': first_better, 'better_from_bin': better_from,
-            'reference_final_rmse': ref_final, 'reached_reference_final_bin': reached}
+            'best_eval_run': best_run, 'best_eval_reference': best_ref,
+            'reference_best_bin': ref_best_bin, 'reference_best_bin_rmse': target,
+            'reached_reference_best_bin': reached, 'reached_flops_change': flops_change}
 
 
 def format_table(entry, run_name='run'):
@@ -246,6 +276,11 @@ def format_table(entry, run_name='run'):
              f"Median eval RMSE per bin ({n_bins} bins of {span}, edges at fractions {entry['bin_edges'][1:-1]})",
              f"  run:       {run_name}",
              f"  reference: {os.path.basename(entry['reference_run'])}",
+             f"  best eval RMSE (lowest single eval, within the shared training): "
+             f"reference {fmt(entry['best_eval_reference']['rmse'])} (epoch {entry['best_eval_reference']['epoch']}, "
+             f"bin {entry['best_eval_reference']['bin']}) | run {fmt(entry['best_eval_run']['rmse'])} "
+             f"(epoch {entry['best_eval_run']['epoch']}, bin {entry['best_eval_run']['bin']}), "
+             f"{100 * (entry['best_eval_run']['rmse'] / entry['best_eval_reference']['rmse'] - 1):+.1f}% vs reference",
              f"  n: number of evals (epochs) inside the bin, i.e. the N of each median (run/ref when they differ)",
              f"  flops_run / flops_ref: cumulative training FLOPs of each run at the end of the bin",
              f"  run / reference: median eval RMSE inside the bin",
@@ -260,11 +295,15 @@ def format_table(entry, run_name='run'):
         lines.append(f"{r['bin']:>4} {x_end:>9} {n:>7} {fmt_fl(r['total_flops_run']):>10} "
                      f"{fmt_fl(r['total_flops_reference']):>10} {fmt(r['median_eval_rmse_run']):>10} "
                      f"{fmt(r['median_eval_rmse_reference']):>10} {rel:>11} {rel_fl:>12}  {r['comment']}")
-    reached = entry['reached_reference_final_bin']
-    lines.append(f"reached the reference's final level ({fmt(entry['reference_final_rmse'])}, its last-bin median) "
+    reached, best_bin = entry['reached_reference_best_bin'], entry['reference_best_bin']
+    flops = entry['reached_flops_change']
+    lines.append(f"reached the reference's best level ({fmt(entry['reference_best_bin_rmse'])}, its bin {best_bin} median) "
                  f"in bin {reached}, i.e. within the first {100 * entry['rows'][reached - 1]['fraction_end']:.0f}% "
                  f"of the shared training"
-                 if reached else "never reached the reference's final level within the shared training")
+                 + (f", for {100 * flops:+.1f}% FLOPs ({fmt_fl(entry['rows'][reached - 1]['total_flops_run'])} vs "
+                    f"{fmt_fl(entry['rows'][best_bin - 1]['total_flops_reference'])} for the reference at its bin {best_bin})"
+                    if flops is not None else "")
+                 if reached else "never reached the reference's best level within the shared training")
     lines.append(f"first better in bin: {entry['first_better_bin']} | better from bin {entry['better_from_bin']} "
                  f"to the end" if entry['better_from_bin'] else
                  f"first better in bin: {entry['first_better_bin']} | not better at the end of the shared training")

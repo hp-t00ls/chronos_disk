@@ -6,7 +6,8 @@ conf_missing.yaml (see DISK/utils/run_comparison.py for the method):
 1. Learning progression: the epochs both runs have in common, cut into --bins equal slices
    (default 10; same N evals per slice for both runs). Per slice: each run's median eval RMSE and
    cumulative FLOPs, and the run relative to the reference; notable slices (first better, better
-   from here to the end, reached the reference's final level) are marked. Printed, and saved as a
+   from here to the end, reached the reference's best level and at what FLOPs change, each run's
+   best single eval) are marked. Printed, and saved as a
    TSV next to the run, spreadsheet-ready (an existing one for the same reference/bins is only
    replaced after confirmation, or with -y). Plus an overlay plot of both eval curves.
 
