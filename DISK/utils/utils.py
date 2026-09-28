@@ -967,48 +967,54 @@ def compare_model_training(checkpoint_paths, model_names=None, outputdir='', off
 
 def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascending=None, results_dir=None, keypoint_metrics=None):
     """
-    Create a ranking of models with parameter counts and performance weights.
-    
+    Create a ranking of models with parameter counts, training cost and performance weights.
+
     Parameters:
     -----------
     mean_metrics_df : pd.DataFrame
-        DataFrame with mean metrics (has columns: method, method_param, PCK@0.01, RMSE, MPJPE)
+        DataFrame with mean metrics (has columns: method, method_param, PCK@0.01, RMSE, MPJPE, repeat --
+        one row per (method_param, repeat), as written by test_fillmissing.py's n_repeat loop).
     checkpoint_paths : list
         List of checkpoint paths (from config.evaluate.checkpoints)
     metric : str, default 'RMSE'
-        Metric to rank by: 'PCK@0.01', 'RMSE', or 'MPJPE'
+        Metric to rank by: 'PCK@0.01', 'RMSE', or 'MPJPE'. Also the metric the paired per-repeat
+        difference (below) is computed on.
     ascending : bool, optional
         If None, auto-determines: True for PCK@0.01 (higher is better), False for RMSE/MPJPE (lower is better)
     results_dir : str, optional
         Path to results directory to load per-keypoint metrics from total_metrics_repeat files
     keypoint_metrics : list, optional
         Which per-keypoint metrics to include (e.g., ['RMSE'], ['RMSE', 'MPJPE']). If None, no keypoint columns added.
-    
+
     Returns:
     --------
     pd.DataFrame
-        Ranking dataframe with rank, model, PCK@0.01, RMSE, MPJPE, param_count, W0, W1
-        plus optional per-keypoint columns
+        Ranking dataframe with model, PCK@0.01, RMSE, MPJPE, param_count, W0, W1 (hierarchical_disk
+        only), total_training_flops, best_epoch, early_stopping_enabled, <metric>_diff_vs_best_mean/std/n
+        (paired per-repeat difference against the top-ranked model), plus optional per-keypoint columns.
     """
     # Auto-determine ascending based on metric
     if ascending is None:
         ascending = (metric != 'PCK@0.01')  # PCK: higher is better (sort desc), RMSE/MPJPE: lower is better (sort asc)
-    
+
     # Group by method_param (full model name with checkpoint IDs) instead of method (just network type)
     ranking_data = []
-    
+
     for model_name in mean_metrics_df['method_param'].unique():
         subset = mean_metrics_df[mean_metrics_df['method_param'] == model_name]
-        
+
         # Get mean values for all three metrics
         pck_val = subset['PCK@0.01'].mean()
         rmse_val = subset['RMSE'].mean()
         mpjpe_val = subset['MPJPE'].mean()
-        
-        # Find corresponding checkpoint and load model_params
+
+        # Find corresponding checkpoint and load model_params / training_perfs / training config
         params_w0 = np.nan
         params_w1 = np.nan
         param_count = 0
+        total_training_flops = np.nan
+        best_epoch = np.nan
+        early_stopping_enabled = np.nan  # NaN, not False, when the checkpoint's own config can't be read
         for checkpoint in checkpoint_paths:
             checkpoint_name = os.path.basename(checkpoint)
             # Extract checkpoint ID from model_name (it's at the end after the last underscore separating config from checkpoint)
@@ -1022,8 +1028,30 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
                     params_w0 = model_params.get('Params_W0', np.nan)
                     params_w1 = model_params.get('Params_W1', np.nan)
                     param_count = model_params.get('Params_Total', 0)
-                    break
-        
+
+                # train_perfs.json: same directory, holds the training cost (FLOPs) and the epoch
+                # its kept model_epoch* checkpoint was saved at (the one test_fillmissing.py loads --
+                # every improvement replaces the previous model_epoch* file, so this is always the
+                # epoch actually being scored, whether or not early stopping ended the run).
+                perfs_path = os.path.join(checkpoint, 'training_perfs.json')
+                if os.path.exists(perfs_path):
+                    with open(perfs_path, 'r') as f:
+                        perfs = json.load(f)
+                    total_training_flops = perfs.get('total_training_flops', np.nan)
+                    best_epoch = perfs.get('best_epoch', np.nan)
+
+                # The checkpoint's own training config: whether ITS run had early stopping on, not
+                # whether this test run does -- tells you if "best_epoch" was picked by early
+                # stopping firing, or is just wherever a run capped at training.epochs landed.
+                config_path = os.path.join(checkpoint, '.hydra', 'config.yaml')
+                if os.path.exists(config_path):
+                    try:
+                        train_cfg = OmegaConf.load(config_path)
+                        early_stopping_enabled = bool(train_cfg.training.early_stopping.enabled)
+                    except Exception:
+                        pass
+                break
+
         ranking_data.append({
             'model': model_name,
             'PCK@0.01': pck_val,
@@ -1031,69 +1059,128 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
             'MPJPE': mpjpe_val,
             'param_count': param_count,
             'Params_W0': params_w0,
-            'Params_W1': params_w1
+            'Params_W1': params_w1,
+            'total_training_flops': total_training_flops,
+            'best_epoch': best_epoch,
+            'early_stopping_enabled': early_stopping_enabled,
         })
-    
+
     df_ranking = pd.DataFrame(ranking_data)
-    
+
     # Load per-keypoint metrics if requested
     if keypoint_metrics and results_dir is not None:
-        total_metrics_files = sorted(PathlibPath(results_dir).glob('total_metrics_repeat-*.csv'))
-        
+        # Written by test_fillmissing.py as tab-separated .tsv (total_rmse.to_csv(..., sep='\t')),
+        # not .csv -- glob and read must match, or this silently finds/parses nothing.
+        total_metrics_files = sorted(PathlibPath(results_dir).glob('total_metrics_repeat-*.tsv'))
+
         if total_metrics_files:
             for metric_col in keypoint_metrics:
                 # Aggregate per-keypoint metrics across all repeats
                 all_kp_metrics = []
                 for metrics_file in total_metrics_files:
-                    df_total = pd.read_csv(metrics_file)
+                    df_total = pd.read_csv(metrics_file, sep='\t')
                     # Group by method_param (not method) to keep individual checkpoint IDs
                     kp_metrics = df_total.groupby(['method_param', 'keypoint'])[metric_col].mean().reset_index()
                     all_kp_metrics.append(kp_metrics)
-                
+
                 if all_kp_metrics:
                     # Concatenate all repeats and average
                     df_all_kp = pd.concat(all_kp_metrics)
                     # Filter out 'all' keypoint (it's redundant with main metric)
                     df_all_kp = df_all_kp[df_all_kp['keypoint'] != 'all']
                     df_kp_avg = df_all_kp.groupby(['method_param', 'keypoint'])[metric_col].mean().reset_index()
-                    
+
                     # Pivot so each keypoint is a column
                     df_kp_pivot = df_kp_avg.pivot(index='method_param', columns='keypoint', values=metric_col)
                     df_kp_pivot = df_kp_pivot.reset_index()
-                    
+
                     # Rename columns to include metric name
                     kp_columns = [col for col in df_kp_pivot.columns if col != 'method_param']
                     df_kp_pivot = df_kp_pivot.rename(columns={kp: f'{kp}_{metric_col}' for kp in kp_columns})
-                    
+
                     # Merge with ranking on model/method_param
                     df_ranking = df_ranking.merge(df_kp_pivot, left_on='model', right_on='method_param', how='left')
                     # Drop duplicate method_param column
                     if 'method_param' in df_ranking.columns:
                         df_ranking = df_ranking.drop('method_param', axis=1)
-    
+
     # Sort by chosen metric
     df_ranking = df_ranking.sort_values(metric, ascending=ascending).reset_index(drop=True)
-    
-    # Round metrics to 3 decimal places
-    for col in ['PCK@0.01', 'RMSE', 'MPJPE']:
+
+    # Paired per-repeat difference against the top-ranked model: mean_metrics_df has one row per
+    # (method_param, repeat), and every model in one evaluate.checkpoints=[...] call is scored on
+    # the same holes per repeat (see feed_data.transforms.add_missing.seed's docstring), so pairing
+    # on 'repeat' isolates the model-to-model gap from repeat-to-repeat hole-sampling noise -- the
+    # thing a plain mean-of-repeats (above) can't tell you apart from. n is the number of repeats
+    # both models share (== n_repeat when every model ran the same repeats).
+    # Absolute diff, in the metric's own units, is what the std needs to be read against (is a
+    # std of 0.001 small? only answerable in RMSE units). The _pct columns are the same paired
+    # comparison expressed as % of the best model's value -- more readable for RMSE/MPJPE, and
+    # what lets a gap be compared across datasets/metrics with different native scales. For
+    # PCK@0.01 (itself already a 0-1 fraction), read _pct as "% relative change in PCK", not
+    # percentage points -- the absolute diff column is the percentage-point version of that one.
+    diff_mean_col, diff_std_col, diff_n_col = f'{metric}_diff_vs_best_mean', f'{metric}_diff_vs_best_std', f'{metric}_diff_vs_best_n'
+    diff_pct_mean_col, diff_pct_std_col = f'{metric}_diff_vs_best_pct_mean', f'{metric}_diff_vs_best_pct_std'
+    if len(df_ranking) > 1 and 'repeat' in mean_metrics_df.columns and metric in mean_metrics_df.columns:
+        best_model = df_ranking.loc[0, 'model']
+        per_repeat = mean_metrics_df.pivot_table(index='repeat', columns='method_param', values=metric, aggfunc='mean')
+        diffs_mean, diffs_std, diffs_n, diffs_pct_mean, diffs_pct_std = [], [], [], [], []
+        for model_name in df_ranking['model']:
+            if model_name == best_model or model_name not in per_repeat.columns or best_model not in per_repeat.columns:
+                is_best = model_name == best_model
+                diffs_mean.append(0.0 if is_best else np.nan)
+                diffs_std.append(0.0 if is_best else np.nan)
+                diffs_pct_mean.append(0.0 if is_best else np.nan)
+                diffs_pct_std.append(0.0 if is_best else np.nan)
+                diffs_n.append(per_repeat[model_name].notna().sum() if model_name in per_repeat.columns else 0)
+            else:
+                best_per_repeat = per_repeat[best_model]
+                paired = (per_repeat[model_name] - best_per_repeat).dropna()
+                # % per repeat against THAT repeat's best-model value, not the mean best value --
+                # keeps every repeat's pct term paired to its own denominator before averaging.
+                paired_pct = (100 * paired / best_per_repeat.reindex(paired.index)).replace([np.inf, -np.inf], np.nan).dropna()
+                diffs_mean.append(paired.mean() if len(paired) else np.nan)
+                diffs_std.append(paired.std(ddof=1) if len(paired) > 1 else 0.0 if len(paired) == 1 else np.nan)
+                diffs_pct_mean.append(paired_pct.mean() if len(paired_pct) else np.nan)
+                diffs_pct_std.append(paired_pct.std(ddof=1) if len(paired_pct) > 1 else 0.0 if len(paired_pct) == 1 else np.nan)
+                diffs_n.append(len(paired))
+        df_ranking[diff_mean_col] = diffs_mean
+        df_ranking[diff_std_col] = diffs_std
+        df_ranking[diff_n_col] = diffs_n
+        df_ranking[diff_pct_mean_col] = diffs_pct_mean
+        df_ranking[diff_pct_std_col] = diffs_pct_std
+
+    # Round metrics to 3 decimal places (1 for the _pct columns -- they're already on a 0-100ish
+    # scale, 3 decimals there would be false precision). Per-keypoint columns too -- they're
+    # merged in above with full float precision and were never rounded.
+    per_kp_cols = [c for c in df_ranking.columns if c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]
+    for col in ['PCK@0.01', 'RMSE', 'MPJPE', diff_mean_col, diff_std_col] + per_kp_cols:
         if col in df_ranking.columns:
             try:
                 df_ranking[col] = pd.to_numeric(df_ranking[col], errors='coerce').round(3)
             except:
                 pass  # Skip if conversion fails
-    
-    # Reorder columns: model, metrics, param counts (if hierarchical_disk present), then keypoint metrics
-    cols = ['model', 'PCK@0.01', 'RMSE', 'MPJPE', 'param_count']
-    
+    for col in [diff_pct_mean_col, diff_pct_std_col]:
+        if col in df_ranking.columns:
+            try:
+                df_ranking[col] = pd.to_numeric(df_ranking[col], errors='coerce').round(1)
+            except:
+                pass
+
+    # Reorder columns: model, metrics, paired diff (absolute then %), training cost, param counts
+    # (if hierarchical_disk present), then keypoint metrics
+    cols = ['model', 'PCK@0.01', 'RMSE', 'MPJPE', diff_mean_col, diff_std_col, diff_pct_mean_col, diff_pct_std_col, diff_n_col,
+            'param_count', 'total_training_flops', 'best_epoch', 'early_stopping_enabled']
+
     # Check if hierarchical_disk is in the checkpoint paths
     has_hierarchical = any('hierarchical_disk' in str(cp).lower() for cp in checkpoint_paths)
     if has_hierarchical:
         cols.extend(['Params_W0', 'Params_W1'])
-    
+
     # Add keypoint columns (sorted)
     kp_cols = [c for c in df_ranking.columns if c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]
     cols.extend(sorted(kp_cols))
     # Keep only existing columns
     cols = [c for c in cols if c in df_ranking.columns]
-    
+
     return df_ranking[cols]

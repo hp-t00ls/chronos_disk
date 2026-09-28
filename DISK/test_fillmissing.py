@@ -304,6 +304,21 @@ def evaluate(_cfg: DictConfig) -> None:
         model_name.append(full_name)
         logging.info(f'Network {full_name} constructed')
 
+    # One color per model, shared by every plot this test run makes (the per-repeat
+    # lineplot_length/lineplot_all_length/barplot_RMSE_keypoint below, and the aggregated
+    # keypoint_metrics/length_hole_metrics plots after the n_repeat loop) -- keyed on the raw
+    # method_param string, since that's the one identifier every plot already carries. Without
+    # this, each plot picked its own colors independently (sns.lineplot's own default hue
+    # assignment, or a separately-computed husl palette per function), so the same checkpoint
+    # could render in a different color from one plot to the next. Sorted alphabetically (not by
+    # evaluate.checkpoints order) so the mapping doesn't reshuffle if the config list is reordered.
+    # linear_interp is always pinned to grey, matching the convention barplot_RMSE_keypoint
+    # already used before this.
+    _sorted_model_names = sorted(model_name)
+    _shared_palette = sns.color_palette('deep', n_colors=max(len(_sorted_model_names), 8))
+    shared_model_colors = {name: _shared_palette[i] for i, name in enumerate(_sorted_model_names)}
+    shared_model_colors['linear_interp'] = '#808080'
+
     for path, model in zip(paths_to_models, models):
         load_checkpoint(model, None, path, device)
         model.eval()
@@ -448,6 +463,11 @@ def evaluate(_cfg: DictConfig) -> None:
     os.makedirs(visualize_val_outputdir, exist_ok=True)
 
     mean_RMSE = []
+    all_thresholding = []  # per-repeat thresholding_df, tagged with 'repeat' -- saved regardless
+                            # of evaluate.plots.uncertainty_thresholding, since thresholding_df
+                            # itself was never persisted before, only plotted.
+    all_correlation = []   # per-repeat (model, pearson r, p-value) -- likewise saved regardless
+                            # of evaluate.plots.uncertainty_correlation; previously only logged.
     for i_repeat in range(_cfg.evaluate.n_repeat):
         suffix = _cfg.evaluate.suffix + f'_repeat-{i_repeat}'
         """RMSE computation"""
@@ -691,7 +711,7 @@ def evaluate(_cfg: DictConfig) -> None:
                         id_sample += 1
 
                     """VISUALIZATION, only first batch"""
-                    if n_plots < _cfg.evaluate.n_plots:
+                    if _cfg.evaluate.plots.get('sample_reconstruction', True) and n_plots < _cfg.evaluate.n_plots:
                         logging.info(f'Plotting sample: {n_plots} / {_cfg.evaluate.n_plots}')
                         potential_indices = np.where(n_missing > 0)[0]
                         np.random.seed(0)
@@ -800,7 +820,7 @@ def evaluate(_cfg: DictConfig) -> None:
             """Extract short model name from method_param"""
             if 'linear_interp' in name:
                 return 'linear_interp'
-            for model_type in ['hierarchical_disk', 'transformer','pk_encoder', 'gru']:
+            for model_type in ['hierarchical_disk', 'chronos_disk', 'transformer', 'pk_encoder', 'gru']:
                 idx = name.rfind(model_type)
                 if idx != -1:
                     remainder = name[idx:]
@@ -815,94 +835,67 @@ def evaluate(_cfg: DictConfig) -> None:
             # Aggregate per-sample metrics - same as stored metrics in model_ranking.tsv
             mask = (total_rmse['keypoint'] == 'all')
             agg_data = total_rmse.loc[mask, :].groupby('method_param')[[metric]].mean().reset_index()
-            
-            # Add short labels
-            agg_data['short_label'] = agg_data['method_param'].apply(get_short_label)
-            
-            # Sort: linear_interp first, then transformer, then others alphabetically
-            def sort_key(label):
-                if label == 'linear_interp':
-                    return ('0', '')
-                elif 'transformer' in label.lower():
-                    return ('1', '')
-                else:
-                    return ('2', label)
-            
-            agg_data['sort_order'] = agg_data['short_label'].apply(sort_key)
+
+            # Raw method_param as the label -- same style comparison_length_hole_*/lineplot_length
+            # already use (hue='method_param', no shortening), rather than this plot's own
+            # previous get_short_label-based text.
+            agg_data['sort_order'] = agg_data['method_param'].apply(lambda m: ('0', '') if m == 'linear_interp' else ('1', m))
             agg_data = agg_data.sort_values('sort_order').drop('sort_order', axis=1)
-            
-            # Create consistent color palette
-            unique_labels = agg_data['short_label'].unique()
-            colors = []
-            label_to_color = {}
-            for label in unique_labels:
-                if 'linear_interp' in label:
-                    colors.append('#808080')  # Grey for linear interpolation
-                    label_to_color[label] = '#808080'
-                else:
-                    colors.append(None)  # Let seaborn assign from husl palette
-            
-            # Get husl palette (supports many colors without looping)
-            # husl palette can generate many distinct colors; adjust n_colors as needed
-            n_non_grey = sum(1 for c in colors if c is None)
-            husl_palette = sns.color_palette('husl', n_colors=max(n_non_grey, 8))
-            final_colors = []
-            husl_idx = 0
-            for i, color in enumerate(colors):
-                if color is None:
-                    final_colors.append(husl_palette[husl_idx])
-                    label_to_color[unique_labels[i]] = husl_palette[husl_idx]
-                    husl_idx += 1
-                else:
-                    final_colors.append(color)
-            
+
+            # Color from the same shared_model_colors every other plot in this test run uses.
+            unique_labels = agg_data['method_param'].unique()
+            label_to_color = {label: shared_model_colors[label] for label in unique_labels}
+            final_colors = [label_to_color[label] for label in unique_labels]
+
             fig, ax = plt.subplots(figsize=(10, 6))
-            sns.barplot(data=agg_data, x='short_label', y=metric, ax=ax, palette=final_colors)
+            sns.barplot(data=agg_data, x='method_param', y=metric, ax=ax, palette=final_colors)
             ax.set_title(f'{metric} - Overall Comparison across All Keypoints', fontsize=14)
             ax.set_ylabel(metric, fontsize=12)
             ax.set_xlabel(_cfg.dataset.name, fontsize=12)
             ax.set_xticklabels([])  # Hide x-axis labels
-            
+
             # Add legend with color mapping
             from matplotlib.patches import Patch
-            legend_elements = [Patch(facecolor=label_to_color[label], label=label) 
+            legend_elements = [Patch(facecolor=label_to_color[label], label=label)
                              for label in unique_labels]
-            ax.legend(handles=legend_elements, loc='best', fontsize=9, title='Models', title_fontsize=10,
+            ax.legend(handles=legend_elements, loc='best', fontsize=9, title='method_param', title_fontsize=10,
                      frameon=True, framealpha=0.6)
-            
+
             plt.tight_layout()
 
-        for metric in [pck_name, 'RMSE', 'MPJPE']:
-            plot_save(barplot_RMSE_keypoint,
-                      title=f'barplot_comparison_{metric}{suffix}', only_png=False,
-                      outputdir=plots_dir)
-            plt.close('all')
+        if _cfg.evaluate.plots.get('barplot_overall', True):
+            for metric in [pck_name, 'RMSE', 'MPJPE']:
+                plot_save(barplot_RMSE_keypoint,
+                          title=f'barplot_comparison_{metric}{suffix}', only_png=False,
+                          outputdir=plots_dir)
+                plt.close('all')
 
         def lineplot_length():
             mask = (total_rmse['keypoint'] != 'all')
             total_rmse['length_hole'] = total_rmse.loc[:, 'length_hole'].astype('float')
             sns.lineplot(data=total_rmse.loc[mask, :], x='length_hole', y=metric,
-                         hue='method_param')
+                         hue='method_param', palette=shared_model_colors)
             plt.tight_layout()
-
-        for metric in [pck_name, 'RMSE', 'MPJPE']:
-            plot_save(lineplot_length,
-                  title=f'comparison_length_hole_kp_vs_{metric}{suffix}', only_png=False,
-                  outputdir=plots_dir)
-        plt.close('all')
 
         def lineplot_all_length():
             mask = (total_rmse['keypoint'] != 'all')
             total_rmse.loc[:, 'length_hole'] = total_rmse.loc[:, 'length_hole'].astype('float')
             sns.lineplot(data=total_rmse.loc[mask, :], x='length_hole', y=metric,
-                         hue='method_param')
+                         hue='method_param', palette=shared_model_colors)
             plt.tight_layout()
 
-        for metric in [pck_name, 'RMSE', 'MPJPE']:
-            plot_save(lineplot_all_length,
-                      title=f'comparison_length_hole_all_vs_{metric}{suffix}', only_png=False,
+        if _cfg.evaluate.plots.get('length_hole_per_repeat', True):
+            for metric in [pck_name, 'RMSE', 'MPJPE']:
+                plot_save(lineplot_length,
+                      title=f'comparison_length_hole_kp_vs_{metric}{suffix}', only_png=False,
                       outputdir=plots_dir)
-        plt.close('all')
+            plt.close('all')
+
+            for metric in [pck_name, 'RMSE', 'MPJPE']:
+                plot_save(lineplot_all_length,
+                          title=f'comparison_length_hole_all_vs_{metric}{suffix}', only_png=False,
+                          outputdir=plots_dir)
+            plt.close('all')
 
         total_rmse.to_csv(os.path.join(outputdir, f'total_metrics{suffix}.tsv'), sep='\t', index=False)
     
@@ -922,6 +915,8 @@ def evaluate(_cfg: DictConfig) -> None:
                 mask = (total_rmse['keypoint'] == 'all') * (total_rmse['method_param'] == model_name[i_model])
                 pcoeff, ppval = pearsonr(total_rmse.loc[mask, 'RMSE'].values, total_rmse.loc[mask, 'mean_uncertainty'])
                 logging.info(f'Model {model_name[i_model]}: PEARSONR COEFF w RMSE {pcoeff}, PVAL {ppval}')
+                all_correlation.append({'repeat': i_repeat, 'method_param': model_name[i_model],
+                                         'pearson_r': pcoeff, 'p_value': ppval})
 
                 def corr_plot():
                     total_rmse['mean_uncertainty'] = total_rmse['mean_uncertainty'].astype(float)
@@ -932,10 +927,11 @@ def evaluate(_cfg: DictConfig) -> None:
                     plt.title(f'Pearson coeff: {pcoeff:.3f}')
 
                 metric = 'RMSE'
-                plot_save(corr_plot,
-                          title=f'corrplot-model-{metric}-{model_name[i_model]}{suffix}', only_png=False,
-                          outputdir=plots_dir)
-                plt.close('all')
+                if _cfg.evaluate.plots.get('uncertainty_correlation', True):
+                    plot_save(corr_plot,
+                              title=f'corrplot-model-{metric}-{model_name[i_model]}{suffix}', only_png=False,
+                              outputdir=plots_dir)
+                    plt.close('all')
 
                 th_vals = np.unique(total_rmse.loc[mask, 'mean_uncertainty'])[10:]
                 th_vals = th_vals[::len(th_vals) // 10]
@@ -962,7 +958,13 @@ def evaluate(_cfg: DictConfig) -> None:
                                                                         vals_pck['mean'], vals_pck['std'],
                                                                         vals_RMSE['count'], model_name[i_model]]
 
-        if np.any([unc is not None for unc in uncertainty_estimates]):
+        # thresholding_df was previously only ever plotted, never saved -- keep it (tagged with
+        # this repeat) regardless of evaluate.plots.uncertainty_thresholding, so disabling that
+        # plot doesn't also discard the numbers behind it.
+        if len(thresholding_df):
+            all_thresholding.append(thresholding_df.assign(repeat=i_repeat))
+
+        if np.any([unc is not None for unc in uncertainty_estimates]) and _cfg.evaluate.plots.get('uncertainty_thresholding', True):
             def plot_thresholding():
                 fig, ax1 = plt.subplots(1, 1)
                 for i_model in range(n_models):
@@ -1069,16 +1071,186 @@ def evaluate(_cfg: DictConfig) -> None:
         
         plt.tight_layout()
     
-    plot_save(barplot_parameter_stacking,
-              title='parameter_stacking', only_png=False,
-              outputdir=plots_dir)
-    plt.close('all')
+    if _cfg.evaluate.plots.get('parameter_stacking', True):
+        plot_save(barplot_parameter_stacking,
+                  title='parameter_stacking', only_png=False,
+                  outputdir=plots_dir)
+        plt.close('all')
     # save main metrics across repeats
     mean_metrics_df = pd.concat(mean_RMSE)
     #mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
     # save mean metrics across repeats for each model separately
     all_mean_metrics_df = mean_metrics_df.groupby(['method', 'method_param'])[[pck_name, 'RMSE', 'MPJPE']].mean().reset_index()
     all_mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
+
+    # Uncertainty-calibration metrics (mu_sigma models only), saved regardless of the
+    # uncertainty_correlation/uncertainty_thresholding plot flags -- see where they're
+    # accumulated, above.
+    if all_correlation:
+        pd.DataFrame(all_correlation).to_csv(
+            os.path.join(outputdir, f'correlation_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
+    if all_thresholding:
+        pd.concat(all_thresholding).to_csv(
+            os.path.join(outputdir, f'thresholding_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
+
+    # Metrics binned by hole length, pooled across all repeats: one mean value's summary
+    # (all_mean_metrics_df, above) hides whether a model specifically struggles on long holes vs
+    # short ones -- imputation difficulty scales with gap length, and total_rmse already tracks
+    # length_hole per row, it just never made it into a saved table before this. Re-reads the
+    # per-repeat files rather than the (overwritten every repeat) in-loop total_rmse, same as
+    # create_model_ranking's per-keypoint columns do. keypoint != 'all' excludes the whole-window
+    # rows (id_hole == -1, where length_hole means something else: the window's total missing
+    # count, not one hole's length) -- the same filter the length_hole plots above already use.
+    total_metrics_files = sorted(Path(outputdir).glob('total_metrics_repeat-*.tsv'))
+    if total_metrics_files:
+        df_by_hole = pd.concat([pd.read_csv(f, sep='\t') for f in total_metrics_files])
+        df_by_hole = df_by_hole[df_by_hole['keypoint'] != 'all']
+
+        # length_hole_metrics_df is built two-stage (per repeat, then across repeats) rather than
+        # pooling every repeat's raw hole-rows in one groupby: pooling gives a std of individual
+        # HOLE outcomes, which shrinks or grows with how many holes of that length a repeat
+        # happened to draw and says nothing about whether the aggregated line itself is stable.
+        # Computing one mean per repeat first, then mean/std ACROSS those n_repeat numbers, is the
+        # same paired-repeat idea create_model_ranking's *_diff_vs_best_std already uses, applied
+        # per length_hole bin -- it answers "does this bin's line move if you rerun with different
+        # holes", which is what its shaded band (in lineplot_length_agg) is for.
+        per_repeat_by_hole = [df.groupby(['method', 'method_param', 'length_hole'])[[pck_name, 'RMSE', 'MPJPE']].mean().reset_index()
+                               for df in (pd.read_csv(f, sep='\t').pipe(lambda d: d[d['keypoint'] != 'all']) for f in total_metrics_files)]
+        length_hole_metrics_df = (pd.concat(per_repeat_by_hole).groupby(['method', 'method_param', 'length_hole'])
+                                   [[pck_name, 'RMSE', 'MPJPE']].agg(['mean', 'std', 'count']))
+        length_hole_metrics_df.columns = ['_'.join(c) for c in length_hole_metrics_df.columns]
+        length_hole_metrics_df = length_hole_metrics_df.rename(
+            columns={f'{m}_count': f'{m}_n_repeats' for m in (pck_name, 'RMSE', 'MPJPE')})
+        length_hole_metrics_df = length_hole_metrics_df.reset_index()
+        # Pooled count of individual holes too (sample size behind each per-repeat mean, distinct
+        # from n_repeats = how many repeats had at least one hole of that length at all).
+        n_holes_pooled = df_by_hole.groupby(['method_param', 'length_hole']).size().rename('n_holes_pooled').reset_index()
+        length_hole_metrics_df = length_hole_metrics_df.merge(n_holes_pooled, on=['method_param', 'length_hole'], how='left')
+        length_hole_metrics_df.to_csv(os.path.join(outputdir, f'length_hole_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'),
+                                       sep='\t', index=False)
+
+        # Per-keypoint metrics, pooled across all repeats -- long-format companion to the wide
+        # <keypoint>_<metric> columns create_model_ranking pivots into model_ranking.tsv, kept
+        # around on its own so it can be plotted without un-pivoting that table.
+        keypoint_metrics_df = (df_by_hole.groupby(['method', 'method_param', 'keypoint'])
+                                [[pck_name, 'RMSE', 'MPJPE']].agg(['mean', 'count']))
+        keypoint_metrics_df.columns = ['_'.join(c) for c in keypoint_metrics_df.columns]
+        keypoint_metrics_df = keypoint_metrics_df.reset_index()
+        keypoint_metrics_df.to_csv(os.path.join(outputdir, f'keypoint_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'),
+                                    sep='\t', index=False)
+
+        def _checkpoint_label(method_param):
+            """The exact checkpoint directory name (what you actually typed into
+            evaluate.checkpoints), not a guessed-at shortening -- get_short_label's regex assumes
+            the dataset name starts right after the model type with an uppercase token (INH2B-style),
+            which chronos_disk run names don't follow, so it either doesn't shorten at all or cuts
+            at the wrong place. Every method_param ends in '_<checkpoint_dir_name>' (see
+            'full_name +=' above), so matching against evaluate.checkpoints directly is exact."""
+            for cp in _cfg.evaluate.checkpoints:
+                cp_name = os.path.basename(str(cp).rstrip('/'))
+                if cp_name.lower() in method_param.lower():
+                    return cp_name
+            return 'linear_interp' if 'linear_interp' in method_param else method_param
+
+        def _legend_label(label, method_param, metric):
+            """'<label> (n=<repeats>, mean <metric>=<value>)' -- the final, whole-test-set number
+            for this model (all_mean_metrics_df, the same one saved to mean_metrics_<n>_repeats.tsv)
+            and how many repeats it's actually averaged over (from mean_metrics_df's own 'repeat'
+            column, not just _cfg.evaluate.n_repeat, in case a model is missing a repeat), attached
+            directly to its legend entry so reading either aggregated plot doesn't require
+            cross-referencing the tsv for the headline number."""
+            final = all_mean_metrics_df.loc[all_mean_metrics_df['method_param'] == method_param, metric]
+            n = mean_metrics_df.loc[mean_metrics_df['method_param'] == method_param, 'repeat'].nunique()
+            if len(final):
+                return f'{label} (n={n}, mean {metric}={final.iloc[0]:.3f})'
+            return label
+
+        def _display_colors(agg):
+            """label -> color, read from shared_model_colors (built once, right after the models
+            are constructed) via each label's underlying raw method_param -- so a checkpoint gets
+            the same color in this plot as in every other plot of this test run, not a fresh
+            palette computed independently per plot."""
+            return {label: shared_model_colors[agg.loc[agg['label'] == label, 'method_param'].iloc[0]]
+                    for label in agg['label'].unique()}
+
+        # Same placement as the per-repeat comparison_length_hole_*/lineplot_length plots (plain
+        # sns.lineplot legend): inside the axes, matplotlib's 'best' corner, boxed. No bbox_to_anchor,
+        # no reserved-margin tight_layout rect -- those were for an outside-the-axes legend and
+        # aren't needed here.
+        def _place_legend(fig, ax):
+            ax.legend(title='Models', loc='best', frameon=True, framealpha=0.6, alignment='left')
+            plt.tight_layout()
+
+        # Mean metric per keypoint, one bar group per keypoint, one bar per model, aggregated
+        # across all n_repeat draws -- the per-repeat barplot_RMSE_keypoint above collapses every
+        # keypoint into one number; this is its per-keypoint, cross-repeat counterpart, in the
+        # same grouped-bar style used for dataset missingness plots (see
+        # create_proba_missing_files.py's mean_length_per_keypoint_original_vs_fake).
+        for metric in [pck_name, 'RMSE', 'MPJPE'] if _cfg.evaluate.plots.get('keypoint_metrics_agg', True) else []:
+            def barplot_keypoint_agg(metric=metric):
+                agg = keypoint_metrics_df.copy()
+                agg['label'] = agg['method_param'].apply(_checkpoint_label)
+                keypoints_list = sorted(agg['keypoint'].unique())
+                labels = sorted(agg['label'].unique(), key=lambda l: ('0' if l == 'linear_interp' else '1', l))
+                label_to_color = _display_colors(agg)
+
+                fig, ax = plt.subplots(figsize=(max(12, len(keypoints_list) * 0.8), 5))
+                x = np.arange(len(keypoints_list))
+                width = 0.8 / max(len(labels), 1)
+                for i, label in enumerate(labels):
+                    method_param = agg.loc[agg['label'] == label, 'method_param'].iloc[0]
+                    sub = agg[agg['label'] == label].set_index('keypoint')[f'{metric}_mean']
+                    values = [sub.get(kp, np.nan) for kp in keypoints_list]
+                    ax.bar(x + (i - (len(labels) - 1) / 2) * width, values, width,
+                           label=_legend_label(label, method_param, metric), alpha=0.7, color=label_to_color[label])
+                ax.set_xlabel('Keypoint')
+                ax.set_ylabel(f'Mean {metric}')
+                ax.set_title(f'Mean {metric} per Keypoint, {_cfg.evaluate.n_repeat} repeats ({_cfg.dataset.name})', loc='left')
+                ax.set_xticks(x)
+                ax.set_xticklabels(keypoints_list, rotation=45, ha='right')
+                ax.grid(axis='y', alpha=0.3)
+                _place_legend(fig, ax)
+
+            plot_save(barplot_keypoint_agg, title=f'keypoint_metrics_{metric}_{_cfg.evaluate.n_repeat}_repeats',
+                      only_png=False, outputdir=plots_dir)
+            plt.close('all')
+
+        # Mean metric vs hole length, aggregated across all n_repeat draws, all 3 metrics. PCK@0.01
+        # was dropped from here once (the per-repeat lineplot_length/lineplot_all_length above
+        # already plot it, with a bootstrapped CI band) but that reasoning doesn't actually hold:
+        # this plot's band is std across each repeat's own mean, a different statistic from a
+        # bootstrap CI over one repeat's individual holes -- true for PCK exactly as much as for
+        # RMSE/MPJPE, so there was no real justification for treating it differently.
+        for metric in [pck_name, 'RMSE', 'MPJPE'] if _cfg.evaluate.plots.get('length_hole_metrics_agg', True) else []:
+            def lineplot_length_agg(metric=metric):
+                agg = length_hole_metrics_df.copy()
+                agg['label'] = agg['method_param'].apply(_checkpoint_label)
+                labels = sorted(agg['label'].unique(), key=lambda l: ('0' if l == 'linear_interp' else '1', l))
+                label_to_color = _display_colors(agg)
+                fig, ax = plt.subplots(figsize=(10, 6))
+                for label in labels:
+                    method_param = agg.loc[agg['label'] == label, 'method_param'].iloc[0]
+                    sub = agg[agg['label'] == label].sort_values('length_hole')
+                    ax.plot(sub['length_hole'], sub[f'{metric}_mean'], label=_legend_label(label, method_param, metric),
+                            color=label_to_color[label], marker='o', markersize=3, alpha=0.8)
+                    # Shaded band = std of each repeat's own mean at this length_hole (not std of
+                    # individual holes -- see length_hole_metrics_df's construction above): how much
+                    # this line would move on a rerun with different holes, not how spread out
+                    # individual predictions are. NaN (only one repeat had data at that length) ->
+                    # no visible band there rather than a gap.
+                    std = sub[f'{metric}_std'].fillna(0)
+                    ax.fill_between(sub['length_hole'], sub[f'{metric}_mean'] - std, sub[f'{metric}_mean'] + std,
+                                     color=label_to_color[label], alpha=0.2)
+                ax.set_xlabel('Hole length')
+                ax.set_ylabel(f'Mean {metric}')
+                ax.set_title(f'Mean {metric} vs Hole Length, {_cfg.evaluate.n_repeat} repeats ({_cfg.dataset.name})'
+                             f' -- shaded: std across repeat means', loc='left')
+                ax.grid(alpha=0.3)
+                _place_legend(fig, ax)
+
+            plot_save(lineplot_length_agg, title=f'length_hole_metrics_{metric}_{_cfg.evaluate.n_repeat}_repeats',
+                      only_png=False, outputdir=plots_dir)
+            plt.close('all')
 
     # Create model ranking: rank by RMSE, show all 3 metrics, include per-keypoint RMSE and MPJPE
     if len(_cfg.evaluate.checkpoints) > 1: # Only create ranking if we have multiple models to compare
