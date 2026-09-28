@@ -41,7 +41,7 @@ from DISK.utils.utils import load_proba_from_h5, read_constant_file, read_consta
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
-    if _cfg.training.seed:
+    if _cfg.training.seed is not None:
         torch.manual_seed(_cfg.training.seed)
         random.seed(0)
         np.random.seed(0)
@@ -243,8 +243,8 @@ def my_app(_cfg: DictConfig) -> None:
         dataloader_num_workers=_cfg.training.n_cpus,
         dataloader_persistent_workers=_cfg.training.n_cpus > 0,
         dataloader_pin_memory=torch.cuda.is_available(),
-        seed=_cfg.training.seed or 42,
-        data_seed=_cfg.training.seed or 42,
+        seed=42 if _cfg.training.seed is None else _cfg.training.seed,
+        data_seed=42 if _cfg.training.seed is None else _cfg.training.seed,
         remove_unused_columns=False,  # required -- see trainer_integration.py's module docstring
         eval_strategy="epoch",
         save_strategy="no",  # checkpointing is fully custom, see DISKTrainer._report_and_checkpoint

@@ -241,7 +241,7 @@ def _report_filename(ds_key, dataset_group=None):
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
-    if _cfg.training.seed:
+    if _cfg.training.seed is not None:
         torch.manual_seed(_cfg.training.seed)
         random.seed(0)
         np.random.seed(0)
@@ -542,7 +542,7 @@ def my_app(_cfg: DictConfig) -> None:
     # training.seed and how many epochs *this* loader has iterated, which is what lets a
     # from-scratch run and a run resumed from a checkpoint see matching batches at matching
     # phase-epochs (both start their DataLoader fresh, so both start this generator at draw 0).
-    shuffle_generator = torch.Generator().manual_seed(_cfg.training.seed) if _cfg.training.seed else None
+    shuffle_generator = torch.Generator().manual_seed(_cfg.training.seed) if _cfg.training.seed is not None else None
 
     # Epoch and val sizes, relative to the data (training.sampling: alpha, epoch_fraction,
     # val_fraction -- see conf_missing.yaml). One "balanced pass" = K x the power mean (order alpha)
@@ -587,7 +587,7 @@ def my_app(_cfg: DictConfig) -> None:
     if val_fraction is not None:
         share_of = dict(zip(train_names, shares))
         val_counts = allocate_budget(float(val_fraction) * one_pass, [share_of.get(n, 0.0) for n in val_names], val_sizes)
-        val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=_cfg.training.seed or 0)
+        val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=0 if _cfg.training.seed is None else _cfg.training.seed)
     else:
         val_counts = val_sizes
     per_ds = ', '.join(f'{n}: {c} of {size}' for n, c, size in zip(val_names, val_counts, val_sizes))
