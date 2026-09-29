@@ -22,6 +22,7 @@ from tqdm import tqdm
 import itertools
 import h5py
 from DISK.utils import run_comparison
+from DISK.utils import training_perfs as perfs_record
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch, read_h5_skeletons, \
     FixedSubsetSampler, dataset_shares, balanced_pass, allocate_budget
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
@@ -869,6 +870,15 @@ def my_app(_cfg: DictConfig) -> None:
     w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
 
     loaded_print_every = 1
+    # Loading a checkpoint of ANOTHER run is a transfer: pre_training (that run's record up to the
+    # loaded checkpoint) becomes training_perfs.json's 'pre_training', and this run's own epochs go
+    # to 'transfer'. Loading one of THIS run (training.load = its own directory) is a resume: the
+    # run goes on, so own_earlier (the run's own training up to the loaded epoch -- its
+    # 'total_training', or its 'transfer' for a transfer run) is continued rather than
+    # overwritten, and so is the best checkpoint so far. See DISK/utils/training_perfs.py.
+    resuming = False
+    pre_training = None
+    own_earlier = None
 
     # checkpoint_to_load was resolved above (the same file the channel width was read from)
     if checkpoint_to_load is not None:
@@ -877,6 +887,30 @@ def my_app(_cfg: DictConfig) -> None:
             model, None, checkpoint_to_load,
             device, scheduler=None, cfg=_cfg, channel_widen=channel_widen
         )
+        source_dir = os.path.dirname(checkpoint_to_load)
+        record = perfs_record.record_until(source_dir, start_epoch)
+        resuming = os.path.realpath(source_dir) == os.path.realpath(outputdir)
+        if resuming:
+            if record is None:
+                logging.warning(f'[RESUME] {outputdir} has no usable {perfs_record.FILENAME} record: its '
+                                f'steps/FLOPs before epoch {start_epoch + 1} are unknown, so the run\'s '
+                                f'total_steps_run/total_training_flops will be written as null.')
+            elif 'transfer' in record:  # a resumed transfer run stays one
+                pre_training, own_earlier = record['pre_training'], record['transfer']
+            else:
+                own_earlier = record['total_training']
+            # The loaded checkpoint is this run's best so far: without this, the first eval after
+            # the resume would always count as a new best and delete it.
+            best_ckpt = torch.load(checkpoint_to_load, map_location='cpu')
+            if 'ave_rmse_eval' in best_ckpt:
+                best_val_rmse, best_epoch = float(best_ckpt['ave_rmse_eval']), start_epoch
+        elif record is not None:
+            pre_training = {'checkpoint': checkpoint_to_load, **record['total_training']}
+        else:
+            logging.warning(f'[TRANSFER] {source_dir} has no usable {perfs_record.FILENAME} record: '
+                            f'the steps/FLOPs of its training up to epoch {start_epoch} are unknown.')
+            pre_training = {'checkpoint': checkpoint_to_load, 'final_epoch': start_epoch,
+                            'total_steps_run': None, 'total_training_flops': None}
         start_epoch += 1
     elif _cfg.training.load:
         logging.warning(f'training.load is set but no model_epoch* checkpoint was found in {_cfg.training.load}')
@@ -887,8 +921,53 @@ def my_app(_cfg: DictConfig) -> None:
         ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False)) or
         ('chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False))
     )
+    lora_cfg = getattr(_cfg.network, 'lora', None) if 'chronos_disk' in net_type else None
+    lora_rank = lora_cfg.get('rank') if lora_cfg else None
+    lora_info = None  # LoRA's parameter breakdown for training_perfs.json, set below when LoRA is on
+    if freeze_requested and lora_rank:
+        raise ValueError(
+            "network.freeze_time_attn and network.lora.rank are both set -- pick one. peft's "
+            "get_peft_model already freezes every parameter that isn't a LoRA target or listed "
+            "in train_head, so combining the two is redundant, not additive."
+        )
     if freeze_requested:
         apply_freeze(model, net_type)
+    elif lora_rank:
+        # peft attaches directly to AlternSTTransformer with no custom wrapper -- verified against
+        # the real module tree, not assumed: TimeSelfAttention/GroupSelfAttention's self_attention
+        # submodule matches Chronos-2's own naming, so this mirrors chronos-forecasting's own
+        # Chronos2Pipeline.fit(finetune_mode="lora") default config (same r/alpha convention, same
+        # q/k/v/o target names). Call this AFTER checkpoint loading (Step 1, above) so LoRA wraps
+        # already-pretrained weights -- resuming a checkpoint that is ITSELF LoRA-wrapped isn't
+        # handled (see conf/network/chronos_disk.yaml's lora docstring).
+        from peft import LoraConfig, get_peft_model
+        target_prefixes = {'time_attn': 'time_attn.self_attention.', 'group_attn': 'group_attn.self_attention.'}
+        target_modules = []
+        for t in lora_cfg.get('targets', ['time_attn', 'group_attn']):
+            if t in target_prefixes:
+                target_modules += [f'{target_prefixes[t]}{p}' for p in ('q', 'k', 'v', 'o')]
+            elif t == 'ffn':
+                target_modules += ['ffn.linear1', 'ffn.linear2']
+            else:
+                raise ValueError(f"network.lora.targets entries must be in ['time_attn', 'group_attn', 'ffn'], got {t!r}")
+        lora_alpha = lora_cfg.get('alpha') or 2 * lora_rank
+        modules_to_save = ['in_proj', 'out_proj'] if lora_cfg.get('train_head', True) else None
+        peft_config = LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=target_modules,
+                                  modules_to_save=modules_to_save)
+        model = get_peft_model(model, peft_config).to(device)  # LoRA params are created off-device by default
+        n_total = sum(p.numel() for p in model.parameters())
+        n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        logging.info(f'[LoRA] rank={lora_rank} alpha={lora_alpha} targets={target_modules + (modules_to_save or [])}: '
+                     f'trainable={n_trainable:,}/{n_total:,} ({n_trainable / n_total:.1%})')
+        # The trainable parameters split by peft's own naming: lora_A/lora_B are the adapters,
+        # modules_to_save.* the fully trained head copies. (training_perfs' n_params_total is
+        # counted before this wrap: the base model's size, which merging the adapters keeps.)
+        lora_info = {
+            'rank': lora_rank, 'alpha': lora_alpha, 'targets': target_modules,
+            'train_head': modules_to_save or [],
+            'n_params_adapters': sum(p.numel() for n, p in model.named_parameters() if 'lora_' in n),
+            'n_params_head': sum(p.numel() for n, p in model.named_parameters() if 'modules_to_save' in n),
+        }
 
     # ── Step 3: build optimizer against correct requires_grad flags ───────────
     optimizer = torch.optim.Adam(
@@ -1340,30 +1419,63 @@ def my_app(_cfg: DictConfig) -> None:
     #     between real measurements, see total_training_flops_accum above) divided by epochs
     #     actually completed this run -- for comparing total compute budgets across runs with
     #     different epoch counts (e.g. one early-stopped sooner than the other).
-    epochs_completed = max(1, ith_epoch - start_epoch + 1)
-    training_perfs = {
-        'n_params_total': total_params,
+    # The run's own training -- 'total_training', or 'transfer' for a transfer run: this launch, plus
+    # on a resume the run's earlier launches up to the loaded epoch. Epochs are numbered from scratch
+    # (a transfer continues its source's count; offset = the pre-training epochs before its first).
+    # The per-step/per-sample/per-epoch-std statistics are this launch's measurements only: they
+    # describe the cost of one step, not an amount that accumulates. Layout: DISK/utils/training_perfs.py.
+    def add(a, b):
+        return a + b if a is not None and b is not None else None
+    offset = pre_training['final_epoch'] if pre_training is not None else 0
+    own_steps = total_steps_run
+    own_flops = total_training_flops_accum if flops_per_step is not None else None
+    resumed_at = []
+    if own_earlier is not None:
+        own_steps = add(own_steps, own_earlier['total_steps_run'])
+        own_flops = add(own_flops, own_earlier['total_training_flops'])
+        resumed_at = own_earlier.get('resumed_at_epochs', [])
+    elif resuming:  # the earlier launches' steps/FLOPs are unknown (warned at load), so the run's are too
+        own_steps = own_flops = None
+    if resuming:
+        resumed_at = resumed_at + [start_epoch - 1]
+    pre_flops = pre_training['total_training_flops'] if pre_training is not None else None
+    if pre_training is None:
+        epochs = {'final_epoch': ith_epoch, 'best_epoch': best_epoch}
+    else:
+        epochs = {'first_epoch': offset + 1, 'final_epoch': ith_epoch, 'best_epoch': best_epoch,
+                  'relative_best_epoch': best_epoch - offset if best_epoch is not None else None,
+                  'relative_last_epoch': ith_epoch - offset}
+    own = {
         'n_params_trainable': n_params_trainable,
+        **({'trainable_fraction': n_params_trainable / total_params} if pre_training is not None else {}),
         'flops_per_step': flops_per_step,
         'flops_per_step_avg': float(np.mean(flops_per_step_measurements)) if flops_per_step_measurements else None,
         'flops_per_step_std': float(np.std(flops_per_step_measurements)) if flops_per_step_measurements else None,
         'flops_per_sample_avg': float(np.mean(flops_per_sample_measurements)) if flops_per_sample_measurements else None,
         'flops_per_sample_std': float(np.std(flops_per_sample_measurements)) if flops_per_sample_measurements else None,
-        'flops_per_epoch_avg': (total_training_flops_accum / epochs_completed) if flops_per_step is not None else None,
+        'flops_per_epoch_avg': own_flops / max(1, ith_epoch - offset) if own_flops is not None else None,
         'flops_per_epoch_std': float(np.std(flops_per_epoch_totals)) if flops_per_epoch_totals else None,
-        'total_steps_run': total_steps_run,
-        'total_training_flops': total_training_flops_accum if flops_per_step is not None else None,
-        'best_epoch': best_epoch,
+        'total_steps_run': own_steps,
+        'total_training_flops': own_flops,
+        **({'flops_vs_pre_training': own_flops / pre_flops if own_flops is not None and pre_flops else None}
+           if pre_training is not None else {}),
+        **epochs,
         'best_val_rmse': best_val_rmse,
     }
-    if es_enabled:
-        training_perfs.update({
-            'stopped_early': stop_training,
-            'final_epoch': ith_epoch,
-            'patience': es_patience,
-            'min_delta': es_min_delta,
-        })
-    with open(os.path.join(outputdir, 'training_perfs.json'), 'w') as f:
+    if resumed_at:
+        own['resumed_at_epochs'] = resumed_at
+    if stop_training:  # only written when early stopping actually ended the run
+        own['early_stop'] = {'patience': es_patience, 'min_delta': es_min_delta}
+    if pre_training is None:
+        training_perfs = {'total_training': {'n_params_total': total_params, **own}}
+    else:
+        # a resumed LoRA run that is no longer LoRA-wrapped keeps the record of its adapters
+        lora = lora_info if lora_info is not None else (own_earlier or {}).get('lora')
+        transfer = {**({'lora': lora} if lora is not None else {}), **own}  # lora first, only when used
+        total = perfs_record.combine(pre_training, transfer)
+        total['n_params_total'] = total_params
+        training_perfs = {'transfer': transfer, 'pre_training': pre_training, 'total_training': total}
+    with open(os.path.join(outputdir, perfs_record.FILENAME), 'w') as f:
         json.dump(training_perfs, f, indent=2)
     # After training_perfs.json: the comparison reads this run's FLOPs/steps back from it.
     run_comparison.write_end_of_run(_cfg, outputdir, comparison_reference)

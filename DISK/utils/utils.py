@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+import copy
 import importlib.util
 import os
 import numpy as np
@@ -12,6 +13,7 @@ from pathlib import Path as PathlibPath
 from types import SimpleNamespace
 from omegaconf import OmegaConf
 import h5py
+from DISK.utils import training_perfs
 
 
 def compute_present_timepoints_pct(mask_holes, seq_length):
@@ -275,9 +277,16 @@ def plot_history(history, every):
     axes[1].set_xlabel('Epochs')
 
 def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=None):
+    # A LoRA run's model is a peft wrapper (network.lora.rank): save the adapters merged into a copy
+    # of the base model instead, so the checkpoint is a plain model state dict that test/impute and
+    # a later training.load can load like any other. The live model stays wrapped for training.
+    if hasattr(model, 'merge_and_unload'):
+        model_state_dict = copy.deepcopy(model).merge_and_unload().state_dict()
+    else:
+        model_state_dict = model.state_dict()
     checkpoint = {
         'epoch': epoch,
-        'model_state_dict': model.state_dict(),
+        'model_state_dict': model_state_dict,
         'optimizer_state_dict': optimizer.state_dict(),
     }
     if scheduler is not None:
@@ -589,6 +598,8 @@ def load_proba_from_h5(h5_path: str, config_name: str = 'skeleton_00'):
         return proba_df, length_proba_df
 
 def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
+    # bbox_inches='tight': the saved image grows to hold anything drawn outside the axes (a legend
+    # placed under the figure, long tick labels) instead of cropping it at the figure edge.
     # Use seaborn style if available, otherwise use default
     style_name = 'seaborn' if 'seaborn' in plt.style.available else 'seaborn-v0_8' if 'seaborn-v0_8' in plt.style.available else 'default'
     
@@ -596,14 +607,14 @@ def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
         plot_fct()
         if save_bool:
             if only_png:
-                plt.savefig(os.path.join(outputdir, title + '_dark.png'), transparent=True)
+                plt.savefig(os.path.join(outputdir, title + '_dark.png'), transparent=True, bbox_inches='tight')
             else:
-                plt.savefig(os.path.join(outputdir, title + '.svg'), transparent=True)
+                plt.savefig(os.path.join(outputdir, title + '.svg'), transparent=True, bbox_inches='tight')
             plt.close()
     with plt.style.context(style_name):
         plot_fct()
         if save_bool:
-            plt.savefig(os.path.join(outputdir, title + '.png'))
+            plt.savefig(os.path.join(outputdir, title + '.png'), bbox_inches='tight')
             plt.close()
 
 
@@ -1033,10 +1044,11 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
                 # its kept model_epoch* checkpoint was saved at (the one test_fillmissing.py loads --
                 # every improvement replaces the previous model_epoch* file, so this is always the
                 # epoch actually being scored, whether or not early stopping ended the run).
-                perfs_path = os.path.join(checkpoint, 'training_perfs.json')
-                if os.path.exists(perfs_path):
-                    with open(perfs_path, 'r') as f:
-                        perfs = json.load(f)
+                # For a transfer run: its whole training (pre-training included), epochs numbered
+                # from scratch like its checkpoint files.
+                perfs = training_perfs.read(checkpoint)
+                if perfs is not None:
+                    perfs = training_perfs.total_training(perfs)
                     total_training_flops = perfs.get('total_training_flops', np.nan)
                     best_epoch = perfs.get('best_epoch', np.nan)
 
@@ -1166,6 +1178,14 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
                 df_ranking[col] = pd.to_numeric(df_ranking[col], errors='coerce').round(1)
             except:
                 pass
+
+    # Same 3-decimal rule, in scientific notation (the values span orders of magnitude, e.g.
+    # 5.5e16 vs 3.2e17 -- rounding to 3 decimal PLACES the normal way would print 16 digits before
+    # the decimal point and mean nothing). NaN (linear_interp has no training FLOPs) stays NaN, not
+    # the string 'nan'.
+    if 'total_training_flops' in df_ranking.columns:
+        df_ranking['total_training_flops'] = df_ranking['total_training_flops'].apply(
+            lambda v: f'{v:.3e}' if pd.notna(v) else v)
 
     # Reorder columns: model, metrics, paired diff (absolute then %), training cost, param counts
     # (if hierarchical_disk present), then keypoint metrics

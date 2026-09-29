@@ -378,17 +378,17 @@ class DISKTrainer(Trainer):
             'flops_per_epoch_std': float(np.std(self._flops_per_epoch_totals)) if self._flops_per_epoch_totals else None,
             'total_steps_run': self._total_steps_run,
             'total_training_flops': self._total_training_flops_accum if self._flops_per_step is not None else None,
+            # No checkpoint loading on this path (main_fillmissing_trainer.py refuses training.load),
+            # so every run is a from-scratch 'total_training'.
+            'final_epoch': ith_epoch,
             'best_epoch': self.best_epoch,
             'best_val_rmse': self.best_val_rmse,
         }
         es_cfg = self.disk_cfg.training.get('early_stopping', None) or {}
-        if bool(es_cfg.get('enabled', False)):
-            training_perfs.update({
-                'stopped_early': ith_epoch < self.disk_cfg.training.epochs,
-                'final_epoch': ith_epoch,
-                'patience': es_cfg.get('patience', 10),
-                'min_delta': es_cfg.get('min_delta', 0.0),
-            })
+        # only written when early stopping actually ended the run
+        if bool(es_cfg.get('enabled', False)) and ith_epoch < self.disk_cfg.training.epochs:
+            training_perfs['early_stop'] = {'patience': es_cfg.get('patience', 10), 'min_delta': es_cfg.get('min_delta', 0.0)}
+        training_perfs = {'total_training': training_perfs}  # layout: DISK/utils/training_perfs.py
         with open(os.path.join(self.outputdir, 'training_perfs.json'), 'w') as f:
             json.dump(training_perfs, f, indent=2)
         # After training_perfs.json: the comparison reads this run's FLOPs/steps back from it.

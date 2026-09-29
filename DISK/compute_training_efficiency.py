@@ -154,12 +154,19 @@ def main():
         training_perfs = {}
         logging.info(f'{out_path} does not exist yet -- creating it.')
 
-    _fill_base_info(run_dir, basedir, training_perfs, skip_params=args.skip_params)
+    # Filled into 'total_training' (layout: DISK/utils/training_perfs.py); an older flat record
+    # stays flat. A transfer run's parameter counts belong to its 'transfer' part, which a model
+    # rebuilt from the config (without its LoRA wrapping or freezing history) can't reproduce, and
+    # the training loop always records them for such runs -- so they are left as they are.
+    block = training_perfs.setdefault('total_training', {}) if not training_perfs or 'total_training' in training_perfs \
+        else training_perfs
+    skip_params = args.skip_params or 'transfer' in training_perfs
+    _fill_base_info(run_dir, basedir, block, skip_params=skip_params)
 
     with open(out_path, 'w') as f:
         json.dump(training_perfs, f, indent=2)
     logging.info(f'Wrote {out_path}')
-    _log_summary(training_perfs)
+    _log_summary(block)
 
 
 if __name__ == '__main__':

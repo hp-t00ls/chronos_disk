@@ -68,9 +68,9 @@ def main():
     for name, run in ((ref_name, args.reference_run), (run_name, args.run)):
         xs, rmse = rc.load_curve(run, args.x)
         ax.plot(xs, rmse, label=name, linewidth=1.0, alpha=0.8)
-    for r in entry['rows']:
-        if args.x == 'epoch':
-            ax.axvline(r['epoch_end'], color='grey', linewidth=0.4, alpha=0.5)
+    if args.x == entry['axis']:  # bin edges are on the table's axis (epochs, or samples when epochs differ)
+        for r in entry['rows']:
+            ax.axvline(r[f"{entry['axis']}_end"], color='grey', linewidth=0.4, alpha=0.5)
     ax.set_xlabel(rc.X_LABELS[args.x])
     ax.set_ylabel('eval RMSE')
     ax.set_yscale('log')

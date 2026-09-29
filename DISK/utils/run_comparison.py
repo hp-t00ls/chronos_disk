@@ -12,6 +12,11 @@ its cumulative training FLOPs at the end of the slice is reported next to it (co
 visible). Eval holes are fixed (the val set stays at epoch 0), so both runs are scored on
 identical holes when they share the same val set (checked by milestone.check_equivalence).
 
+A run that started from another run's checkpoint (a transfer, see DISK/utils/training_perfs.py)
+is compared on its transfer part only: its curve starts at its own first epoch and total_flops_* is
+that part's compute, pre-training excluded. Its best epoch is also given absolute (numbered from
+scratch, like its checkpoints). A resumed run is not a transfer: it is compared on its whole training.
+
 Results go to a TSV in the run dir, one per (reference_run, bins) --
 comparison_vs_<reference>_<bins>bins.tsv, one row per bin, with the notable bins ("first better",
 "better from here to the end", "reached reference best level ... for -X% FLOPs", each run's
@@ -28,7 +33,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-from DISK.utils import milestone
+from DISK.utils import milestone, training_perfs
 from DISK.utils.utils import read_constant_file, read_constants_from_h5
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -79,14 +84,16 @@ def run_stats(run_dir):
     otherwise from main_fillmissing.log, which a still-training run already has. hydra appends
     every launch in the same output dir to one log, so only the LAST launch (starting at its
     config dump line) is read. Either value is None if not found."""
-    eff_path = os.path.join(run_dir, 'training_perfs.json')
-    if os.path.exists(eff_path):
-        with open(eff_path) as f:
-            eff = json.load(f)
+    perfs = training_perfs.read(run_dir)
+    if perfs is not None:
+        # The run's own training (its 'transfer' part for a transfer run): the epochs its curve has.
+        eff = training_perfs.own_training(perfs)
         curve = milestone.read_eval_rmse_curve(run_dir)
         if eff.get('total_steps_run') and eff.get('flops_per_step_avg') and curve is not None:
+            # Older flat records: final_epoch only with early stopping, first_epoch assumed 1.
             final_epoch = eff.get('final_epoch') or int(curve[0][-1])
-            return eff['total_steps_run'] / final_epoch, float(eff['flops_per_step_avg'])
+            epochs_run = final_epoch - eff.get('first_epoch', 1) + 1
+            return eff['total_steps_run'] / epochs_run, float(eff['flops_per_step_avg'])
     log = os.path.join(run_dir, 'main_fillmissing.log')
     if not os.path.exists(log):
         return None, None
@@ -145,6 +152,14 @@ def samples_per_epoch(run_dir):
     return steps_per_epoch * float(milestone.load_run_config(run_dir).training.batch_size)
 
 
+def pre_training_epochs(run_dir):
+    """Epochs of pre-training a transfer run started from (0 for any other run, resumed or not):
+    its curve's epochs are counted from its own start, so its absolute epoch numbers are these
+    plus the curve's."""
+    perfs = training_perfs.read(run_dir)
+    return perfs['pre_training']['final_epoch'] if perfs is not None and 'transfer' in perfs else 0
+
+
 def _dataset_mismatches(run_dir, reference_dir):
     run_cfg, ref_cfg = milestone.load_run_config(run_dir), milestone.load_run_config(reference_dir)
     if run_cfg is None or ref_cfg is None:
@@ -197,6 +212,7 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
         except ValueError:
             return None
     fl_run, fl_ref = cumulative_flops(run_dir), cumulative_flops(reference_dir)
+    offset_run, offset_ref = pre_training_epochs(run_dir), pre_training_epochs(reference_dir)
 
     fractions = bin_edges(bins)
     edges = np.array(fractions) * min(ep_run.max(), ep_ref.max())
@@ -212,10 +228,10 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
                      'total_flops_run': float(fl_run[sel_run][-1]) if fl_run is not None and sel_run.any() else None,
                      'total_flops_reference': float(fl_ref[sel_ref][-1]) if fl_ref is not None and sel_ref.any() else None,
                      'median_eval_rmse_run': med_run, 'median_eval_rmse_reference': med_ref,
-                     'rel_diff': (med_run / med_ref - 1) if med_run is not None and med_ref is not None else None})
+                     'rmse_vs_reference': (med_run / med_ref - 1) if med_run is not None and med_ref is not None else None})
         fl_r, fl_f = rows[-1]['total_flops_run'], rows[-1]['total_flops_reference']
-        rows[-1]['rel_diff_flops'] = (fl_r / fl_f - 1) if fl_r is not None and fl_f else None
-    better = [r['rel_diff'] is not None and r['rel_diff'] < 0 for r in rows]
+        rows[-1]['flops_vs_reference'] = (fl_r / fl_f - 1) if fl_r is not None and fl_f else None
+    better = [r['rmse_vs_reference'] is not None and r['rmse_vs_reference'] < 0 for r in rows]
     first_better = next((r['bin'] for r, b in zip(rows, better) if b), None)
     better_from = None
     for i in range(n_bins - 1, -1, -1):
@@ -226,12 +242,16 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
     # Lowest single eval of each run within the shared range, with its epoch and bin.
     epochs_run, epochs_ref = milestone.read_eval_rmse_curve(run_dir)[0], milestone.read_eval_rmse_curve(reference_dir)[0]
 
-    def best_eval(x, rmse, epochs):
+    def best_eval(x, rmse, epochs, offset):
         in_range = np.where(x <= edges[-1])[0]
         i = in_range[np.argmin(rmse[in_range])]
-        return {'rmse': float(rmse[i]), 'epoch': int(epochs[i]),
+        best = {'rmse': float(rmse[i]), 'epoch': int(epochs[i]) + offset,
                 'bin': int(np.clip(np.searchsorted(edges, x[i], side='left'), 1, n_bins))}
-    best_run, best_ref = best_eval(ep_run, r_run, epochs_run), best_eval(ep_ref, r_ref, epochs_ref)
+        if offset:  # a transfer: epoch is numbered from scratch, relative_epoch from its own start
+            best['relative_epoch'] = int(epochs[i])
+        return best
+    best_run = best_eval(ep_run, r_run, epochs_run, offset_run)
+    best_ref = best_eval(ep_ref, r_ref, epochs_ref, offset_ref)
 
     # The level to reach: the reference's best bin median (its last bin if it improves to the end).
     ref_medians = [r['median_eval_rmse_reference'] for r in rows]
@@ -250,8 +270,8 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
         notes[first_better].append('first better than reference')
     if better_from is not None:
         notes[better_from].append('better from here to the end')
-    notes[best_ref['bin']].append(f"reference best eval RMSE {best_ref['rmse']:.6f} (epoch {best_ref['epoch']})")
-    notes[best_run['bin']].append(f"run best eval RMSE {best_run['rmse']:.6f} (epoch {best_run['epoch']})")
+    notes[best_ref['bin']].append(f"reference best eval RMSE {best_ref['rmse']:.6f} ({_epoch_label(best_ref)})")
+    notes[best_run['bin']].append(f"run best eval RMSE {best_run['rmse']:.6f} ({_epoch_label(best_run)})")
     if reached is not None:
         notes[reached].append(f'reached reference best level ({target:.6f}, its bin {ref_best_bin})'
                               + (f' for {100 * flops_change:+.1f}% FLOPs' if flops_change is not None else ''))
@@ -261,7 +281,13 @@ def binned_comparison(run_dir, reference_dir, bins=DEFAULT_BINS):
             'first_better_bin': first_better, 'better_from_bin': better_from,
             'best_eval_run': best_run, 'best_eval_reference': best_ref,
             'reference_best_bin': ref_best_bin, 'reference_best_bin_rmse': target,
-            'reached_reference_best_bin': reached, 'reached_flops_change': flops_change}
+            'reached_reference_best_bin': reached, 'reached_flops_change': flops_change,
+            'pre_training_epochs_run': offset_run, 'pre_training_epochs_reference': offset_ref}
+
+
+def _epoch_label(best):
+    """'epoch N', plus the epoch counted from its own start for a transfer run."""
+    return f"epoch {best['epoch']}" + (f", relative {best['relative_epoch']}" if 'relative_epoch' in best else '')
 
 
 def format_table(entry, run_name='run'):
@@ -277,19 +303,24 @@ def format_table(entry, run_name='run'):
              f"  run:       {run_name}",
              f"  reference: {os.path.basename(entry['reference_run'])}",
              f"  best eval RMSE (lowest single eval, within the shared training): "
-             f"reference {fmt(entry['best_eval_reference']['rmse'])} (epoch {entry['best_eval_reference']['epoch']}, "
+             f"reference {fmt(entry['best_eval_reference']['rmse'])} ({_epoch_label(entry['best_eval_reference'])}, "
              f"bin {entry['best_eval_reference']['bin']}) | run {fmt(entry['best_eval_run']['rmse'])} "
-             f"(epoch {entry['best_eval_run']['epoch']}, bin {entry['best_eval_run']['bin']}), "
+             f"({_epoch_label(entry['best_eval_run'])}, bin {entry['best_eval_run']['bin']}), "
              f"{100 * (entry['best_eval_run']['rmse'] / entry['best_eval_reference']['rmse'] - 1):+.1f}% vs reference",
+             *[f"  {who} is a transfer: compared on its transfer part only (its curve and FLOPs start after "
+               f"{n} epochs of pre-training, which are not counted)"
+               for who, n in (('run', entry['pre_training_epochs_run']), ('reference', entry['pre_training_epochs_reference']))
+               if n],
              f"  n: number of evals (epochs) inside the bin, i.e. the N of each median (run/ref when they differ)",
-             f"  flops_run / flops_ref: cumulative training FLOPs of each run at the end of the bin",
+             f"  flops_run / flops_ref: cumulative training FLOPs of each run at the end of the bin (its transfer "
+             f"part only, for a transfer run)",
              f"  run / reference: median eval RMSE inside the bin",
              f"  rmse vs ref / flops vs ref: run relative to reference (negative = lower eval RMSE / fewer FLOPs)",
              f"{'bin':>4} {axis:>9} {'n':>7} {'flops_run':>10} {'flops_ref':>10} "
              f"{'run':>10} {'reference':>10} {'rmse vs ref':>11} {'flops vs ref':>12}  comment"]
     for r in entry['rows']:
-        rel = '-' if r['rel_diff'] is None else f"{100 * r['rel_diff']:+.1f}%"
-        rel_fl = '-' if r.get('rel_diff_flops') is None else f"{100 * r['rel_diff_flops']:+.1f}%"
+        rel = '-' if r['rmse_vs_reference'] is None else f"{100 * r['rmse_vs_reference']:+.1f}%"
+        rel_fl = '-' if r.get('flops_vs_reference') is None else f"{100 * r['flops_vs_reference']:+.1f}%"
         n = r['n_evals_run'] if r['n_evals_run'] == r['n_evals_reference'] else f"{r['n_evals_run']}/{r['n_evals_reference']}"
         x_end = f"{r['epoch_end']:.0f}" if axis == 'epoch' else f"{r['samples_end']:.3g}"
         lines.append(f"{r['bin']:>4} {x_end:>9} {n:>7} {fmt_fl(r['total_flops_run']):>10} "
