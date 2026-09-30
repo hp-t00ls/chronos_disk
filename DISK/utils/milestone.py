@@ -54,7 +54,12 @@ def _val_sampling(cfg):
     sampling = _cfg_get_path(cfg, 'training.sampling')
     if sampling is None or not sampling.get('enabled', False) or sampling.get('val_fraction', None) is None:
         return None
-    return {'alpha': sampling.get('alpha', None), 'val_fraction': sampling.get('val_fraction')}
+    # The val budget depends on train_alpha (the balanced pass), its split on val_alpha (null =
+    # train_alpha). Runs from before the split into train_alpha/val_alpha have a single 'alpha'.
+    train_alpha = sampling.get('train_alpha', sampling.get('alpha', None))
+    val_alpha = sampling.get('val_alpha', None)
+    return {'train_alpha': train_alpha, 'val_alpha': train_alpha if val_alpha is None else val_alpha,
+            'val_fraction': sampling.get('val_fraction'), 'hole_copies': bool(sampling.get('hole_copies', False))}
 
 
 def check_equivalence(run_dir, reference_dir):

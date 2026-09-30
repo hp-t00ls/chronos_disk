@@ -555,8 +555,9 @@ class Swap2Kp(Transform):
         index = kwargs.get('index', 0)
         # Salted (trailing 1) so this draw doesn't reuse the exact sequence AddMissing_LengthProba
         # drew for the same (epoch, index) when both seeds happen to match.
-        rng = np.random.default_rng([int(self.seed), int(epoch), int(index), 1]) if self.seed is not None \
-            else np.random.default_rng()
+        copy = kwargs.get('copy', 0)  # see AddMissing_LengthProba.__call__
+        rng = np.random.default_rng([int(self.seed), int(epoch), int(index), 1] + ([int(copy)] if copy else [])) \
+            if self.seed is not None else np.random.default_rng()
 
         if rng.random() >= self.proba:
             kwargs.pop('swap_kp', None)
@@ -669,8 +670,11 @@ class AddMissing_LengthProba(Transform):
         # behaviour: a fresh, uncontrolled draw every call.
         epoch = kwargs.get('epoch', 0)
         index = kwargs.get('index', 0)
-        rng = np.random.default_rng([int(self.seed), int(epoch), int(index)]) if self.seed is not None \
-            else np.random.default_rng()
+        # copy > 0: a window read again with its own holes (HoleCopiesDataset,
+        # training.sampling.hole_copies); copy 0 keeps the key every run has always used.
+        copy = kwargs.get('copy', 0)
+        rng = np.random.default_rng([int(self.seed), int(epoch), int(index)] + ([2, int(copy)] if copy else [])) \
+            if self.seed is not None else np.random.default_rng()
 
         if np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
             if self.verbose == 2 or verbose_sample:

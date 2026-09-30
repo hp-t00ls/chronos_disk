@@ -183,19 +183,30 @@ training: # a priori not to be changed
   sampling:
     enabled: false
     # Balancing across the datasets of a group (temperature sampling, as in XLM-R / mT5; no effect
-    # with a single dataset): dataset i is drawn with probability ~ n_i ** alpha (n_i = its train
-    # windows), with replacement. 1 = proportional to size, 0 = every dataset equally often (tiny
-    # ones repeated a lot), 0.3 = common middle ground.
-    alpha: 0.3
+    # with a single dataset): dataset i is drawn with probability ~ n_i ** train_alpha (n_i = its
+    # train windows), with replacement. 1 = proportional to size, 0 = every dataset equally often
+    # (tiny ones repeated a lot), 0.3 = common middle ground.
+    train_alpha: 0.3
+    # The same for the val set: how the val windows are split across datasets, i.e. how much each
+    # dataset weighs in the eval RMSE that picks the best checkpoint and drives early stopping.
+    # null = train_alpha. Changes the split only, not the number of val windows (val_fraction).
+    val_alpha: null
     # Train windows per epoch, as a fraction of one "balanced pass" = K x the power mean (order
-    # alpha) of the K train sizes: one pass over every window for a single dataset; with alpha < 1
+    # train_alpha) of the K train sizes: one pass over every window for a single dataset; with alpha < 1
     # big datasets are only partly seen per epoch and small ones repeated (rat_FM: ~1.2M draws).
     # < 1 = shorter epochs (more frequent evals).
     epoch_fraction: 1.0
     # Val windows, as a fraction of one balanced pass (NOT of the epoch: changing epoch_fraction
-    # keeps the same val set), split with the training shares; a dataset with fewer val windows
+    # keeps the same val set), split with the val_alpha shares; a dataset with fewer val windows
     # than its share uses all of them. Drawn once (training.seed), identical every eval.
     val_fraction: 0.2
+    # Holes are keyed by window, so a window read twice gets the same holes. true: every repeat gets
+    # its own holes. Training: the k-th draw of a window within an epoch (balancing repeats small
+    # datasets) is a new example instead of an identical input. Validation: a dataset whose val
+    # share asks for more windows than it has (a small one, up-weighted by val_alpha) reads its
+    # windows again up to exactly its target, each copy with its own fixed holes, so it reaches its
+    # share of the eval RMSE instead of stopping at its size. The first read keeps the usual holes.
+    hole_copies: false
   # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
   # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
   # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every

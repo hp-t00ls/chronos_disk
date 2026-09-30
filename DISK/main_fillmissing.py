@@ -1,4 +1,5 @@
 import numpy as np
+import math
 import os
 import re
 import sys
@@ -24,7 +25,7 @@ import h5py
 from DISK.utils import run_comparison
 from DISK.utils import training_perfs as perfs_record
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch, read_h5_skeletons, \
-    FixedSubsetSampler, dataset_shares, balanced_pass, allocate_budget
+    FixedSubsetSampler, HoleCopiesDataset, CopyNumberingSampler, dataset_shares, balanced_pass, allocate_budget
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses, loss_tag, drop_unused_quantile_levels
@@ -545,23 +546,28 @@ def my_app(_cfg: DictConfig) -> None:
     # phase-epochs (both start their DataLoader fresh, so both start this generator at draw 0).
     shuffle_generator = torch.Generator().manual_seed(_cfg.training.seed) if _cfg.training.seed is not None else None
 
-    # Epoch and val sizes, relative to the data (training.sampling: alpha, epoch_fraction,
-    # val_fraction -- see conf_missing.yaml). One "balanced pass" = K x the power mean (order alpha)
-    # of the K train sizes: one plain pass over every window for a single dataset or alpha=1, fewer
-    # draws when a big dataset is down-weighted. Temperature sampling (every window of dataset i
-    # weighted n_i ** (alpha - 1), so dataset i is drawn with probability ~ n_i ** alpha) only
-    # applies to several datasets: with one there is nothing to balance.
+    # Epoch and val sizes, relative to the data (training.sampling: train_alpha, val_alpha,
+    # epoch_fraction, val_fraction -- see conf_missing.yaml). One "balanced pass" = K x the power
+    # mean (order train_alpha) of the K train sizes: one plain pass over every window for a single
+    # dataset or alpha=1, fewer draws when a big dataset is down-weighted. Temperature sampling
+    # (every window of dataset i weighted n_i ** (alpha - 1), so dataset i is drawn with
+    # probability ~ n_i ** alpha) only applies to several datasets: with one there is nothing to
+    # balance. val_alpha does the same for how the val windows are split (null = train_alpha).
     # training.sampling.enabled false (default): one plain pass per epoch and the whole val set.
     sampling_cfg = _cfg.training.get('sampling', None) or {}
     sampling_on = bool(sampling_cfg.get('enabled', False))
-    alpha = sampling_cfg.get('alpha', None) if sampling_on else None
+    alpha = sampling_cfg.get('train_alpha', None) if sampling_on else None
+    val_alpha = sampling_cfg.get('val_alpha', None) if sampling_on else None
+    if val_alpha is None:
+        val_alpha = alpha
     epoch_fraction = float(sampling_cfg.get('epoch_fraction', 1.0) or 1.0) if sampling_on else 1.0
     val_fraction = sampling_cfg.get('val_fraction', None) if sampling_on else None
+    hole_copies = bool(sampling_cfg.get('hole_copies', False)) if sampling_on else False
     train_sizes = [len(d) for d in train_datasets]
     balancing = alpha is not None and len(train_datasets) > 1
     if sampling_on and alpha is not None and not balancing:
-        logging.info('[sampling] training.sampling.alpha not used: a single dataset has nothing to balance '
-                     '(epoch_fraction and val_fraction still apply).')
+        logging.info('[sampling] training.sampling.train_alpha/val_alpha not used: a single dataset has nothing '
+                     'to balance (epoch_fraction and val_fraction still apply).')
     elif not sampling_on:
         logging.info('[sampling] training.sampling.enabled is false: one plain pass per epoch, whole val set.')
     shares = dataset_shares(train_sizes, alpha if balancing else 1.0)
@@ -572,34 +578,72 @@ def my_app(_cfg: DictConfig) -> None:
         weights = torch.cat([torch.full((n,), float(n) ** (alpha - 1), dtype=torch.float64) for n in train_sizes])
         train_sampler = torch.utils.data.WeightedRandomSampler(weights, n_per_epoch, replacement=True,
                                                                generator=shuffle_generator or torch.Generator())
+        if hole_copies:  # repeats of a window within an epoch get their own holes (see CopyNumberingSampler)
+            train_sampler = CopyNumberingSampler(train_sampler, sum(train_sizes))
     elif n_per_epoch != sum(train_sizes):
         train_sampler = torch.utils.data.RandomSampler(combined_train_ds, replacement=False, num_samples=n_per_epoch,
                                                        generator=shuffle_generator or torch.Generator())
     per_ds = ', '.join(f'{n}: {size} windows, {100 * sh:.1f}% of draws (each window ~{sh * n_per_epoch / size:.2f}x/epoch)'
                        for n, size, sh in zip(train_names, train_sizes, shares))
     logging.info(f'[epoch] {n_per_epoch} train windows per epoch = epoch_fraction {epoch_fraction} x one '
-                 f'balanced pass ({one_pass}, alpha={alpha if balancing else None}): {per_ds}')
+                 f'balanced pass ({one_pass}, alpha={alpha if balancing else None}, '
+                 f'hole_copies={hole_copies and balancing}): {per_ds}')
 
     # Val: a fixed random subset per dataset (FixedSubsetSampler), val_fraction x one balanced pass
     # in total, split with the same shares as training (a dataset with fewer val windows than its
     # share uses all of them; the rest is not redistributed). Independent of epoch_fraction, so
     # runs that only differ in epoch length keep the exact same val set. null = the whole val set.
+    # hole_copies: a dataset whose share asks for more windows than it has is read up to its
+    # target -- its windows again, each copy with its own fixed holes (HoleCopiesDataset), the last
+    # copy covering only the remainder -- instead of stopping at its available windows.
     val_sizes = [len(d) for d in val_datasets]
+    val_balancing = val_alpha is not None and len(train_datasets) > 1
+    val_shares = dataset_shares(train_sizes, val_alpha if val_balancing else 1.0)
     if val_fraction is not None:
-        share_of = dict(zip(train_names, shares))
-        val_counts = allocate_budget(float(val_fraction) * one_pass, [share_of.get(n, 0.0) for n in val_names], val_sizes)
-        val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=0 if _cfg.training.seed is None else _cfg.training.seed)
+        share_of = dict(zip(train_names, val_shares))
+        val_budget = float(val_fraction) * one_pass
+        val_counts = allocate_budget(val_budget, [share_of.get(n, 0.0) for n in val_names], val_sizes)
+        val_scored = [round(val_budget * share_of.get(n, 0.0)) if hole_copies and size else c
+                      for n, size, c in zip(val_names, val_sizes, val_counts)]
+        val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=0 if _cfg.training.seed is None else _cfg.training.seed,
+                                         scored=val_scored)
     else:
         val_counts = val_sizes
-    per_ds = ', '.join(f'{n}: {c} of {size}' for n, c, size in zip(val_names, val_counts, val_sizes))
-    logging.info(f'[val] {sum(val_counts)} val windows (val_fraction={val_fraction}): {per_ds}')
+        val_scored = val_sizes
+    val_copies = [math.ceil(sc / size) if size else 1 for sc, size in zip(val_scored, val_sizes)]
+    per_ds = ', '.join(f'{n}: {c} of {size}' + (f' + {sc - c} again with new holes = {sc}' if sc > c else '')
+                       for n, c, size, sc in zip(val_names, val_counts, val_sizes, val_scored))
+    logging.info(f'[val] {sum(val_scored)} val windows scored (val_fraction={val_fraction}, '
+                 f'val_alpha={val_alpha if val_balancing else None}, '
+                 f'hole_copies={hole_copies}): {per_ds}')
+    if sampling_on:
+        # The same numbers as the [epoch] and [val] lines above, spreadsheet-ready: each dataset's
+        # share of the train windows (before) and of the draws (after), in percent, and its val windows.
+        total_windows = sum(train_sizes)
+        val_of = {n: (size, c, k, sc) for n, size, c, k, sc in zip(val_names, val_sizes, val_counts, val_copies, val_scored)}
+        rows = [{'dataset': n, 'train_windows': size,
+                 'share_before_pct': 100 * size / total_windows, 'share_after_pct': 100 * sh,
+                 'change_x': sh / (size / total_windows), 'drawn_per_epoch': round(sh * n_per_epoch),
+                 'each_window_seen_per_epoch_x': sh * n_per_epoch / size,
+                 'val_windows': val_of.get(n, (None,) * 4)[0], 'val_windows_used': val_of.get(n, (None,) * 4)[1],
+                 'val_copies': val_of.get(n, (None,) * 4)[2], 'val_windows_scored': val_of.get(n, (None,) * 4)[3],
+                 'val_share_pct': 100 * val_of[n][3] / sum(val_scored) if n in val_of and sum(val_scored) else None}
+                for n, size, sh in zip(train_names, train_sizes, shares)]
+        rows.append({'dataset': 'total', 'train_windows': total_windows, 'share_before_pct': 100,
+                     'share_after_pct': 100, 'drawn_per_epoch': n_per_epoch, 'val_windows': sum(val_sizes),
+                     'val_windows_used': sum(val_counts), 'val_windows_scored': sum(val_scored), 'val_share_pct': 100})
+        pd.DataFrame(rows).to_csv(os.path.join(outputdir, 'sampling_shares.tsv'), sep='\t', index=False)
 
-    train_loader = DataLoader(combined_train_ds, batch_size=_cfg.training.batch_size,
+    train_loader = DataLoader(HoleCopiesDataset(combined_train_ds) if isinstance(train_sampler, CopyNumberingSampler)
+                              else combined_train_ds, batch_size=_cfg.training.batch_size,
                               shuffle=train_sampler is None, sampler=train_sampler,
                               num_workers=_cfg.training.n_cpus, collate_fn=collate,
                               persistent_workers=persistent, pin_memory=pin,
                               generator=shuffle_generator if train_sampler is None else None)
-    val_loader = DataLoader(combined_val_ds, batch_size=_cfg.training.batch_size, shuffle=False,
+    # With hole copies the loader reads through HoleCopiesDataset; combined_val_ds itself (whose
+    # epoch set_dataset_epoch sets) is unchanged.
+    val_loader = DataLoader(HoleCopiesDataset(combined_val_ds) if sum(val_scored) > sum(val_counts) else combined_val_ds,
+                            batch_size=_cfg.training.batch_size, shuffle=False,
                             sampler=val_sampler,
                             num_workers=_cfg.training.n_cpus, collate_fn=collate,
                             persistent_workers=persistent, pin_memory=pin)

@@ -1,3 +1,4 @@
+import bisect
 import time
 import json
 import multiprocessing as mp
@@ -243,18 +244,80 @@ class FixedSubsetSampler(data.Sampler):
     index order every epoch -- for validation: eval runs on the exact same windows each time (its
     curve stays comparable across epochs), and a huge dataset in a dataset.group doesn't dominate
     eval cost or the eval metric.
+    scored[i] > counts[i] (training.sampling.hole_copies): block i is read scored[i] times in total
+    -- all of its subset once, then again as copies 1, 2, ... (HoleCopiesDataset indices
+    copy * total + index, each copy with its own fixed holes), the last copy covering only the
+    remainder -- so a small dataset reaches exactly its val share without repeating identical inputs.
     """
-    def __init__(self, dataset_sizes, counts, seed=0):
+    def __init__(self, dataset_sizes, counts, seed=0, scored=None):
         generator = torch.Generator().manual_seed(seed)
         offsets = np.cumsum([0] + list(dataset_sizes)[:-1]).tolist()
-        self.indices = torch.cat([offset + torch.randperm(n, generator=generator)[:min(n, c)]
-                                  for offset, n, c in zip(offsets, dataset_sizes, counts)]).sort().values.tolist()
+        perms = [offset + torch.randperm(n, generator=generator) for offset, n in zip(offsets, dataset_sizes)]
+        blocks = [perm[:min(n, c)] for perm, n, c in zip(perms, dataset_sizes, counts)]
+        total = int(sum(dataset_sizes))
+        for perm, block, s in zip(perms, list(blocks), scored or counts):
+            remaining, copy = int(s) - len(block), 1
+            while remaining > 0:
+                take = min(len(perm), remaining)
+                blocks.append(copy * total + perm[:take])
+                remaining, copy = remaining - take, copy + 1
+        self.indices = torch.cat(blocks).sort().values.tolist()
 
     def __len__(self):
         return len(self.indices)
 
     def __iter__(self):
         return iter(self.indices)
+
+class CopyNumberingSampler(data.Sampler):
+    """
+    Wraps a sampler that can repeat indices within an epoch (WeightedRandomSampler with
+    replacement) and numbers the repeats: the k-th time window i comes up in the epoch it is
+    yielded as HoleCopiesDataset index k * total + i, so every repeat gets its own holes
+    (training.sampling.hole_copies). The first draw (k = 0) keeps the window's usual holes.
+    Deterministic given the wrapped sampler's (seeded) order.
+    """
+    def __init__(self, sampler, total):
+        self.sampler, self.total = sampler, int(total)
+
+    def __len__(self):
+        return len(self.sampler)
+
+    def __iter__(self):
+        seen = {}
+        for index in self.sampler:
+            k = seen.get(index, 0)
+            seen[index] = k + 1
+            yield k * self.total + index
+
+
+class HoleCopiesDataset(data.Dataset):
+    """
+    A dataset whose windows can be read several times, each copy with its own holes
+    (training.sampling.hole_copies): index copy * len(dataset) + i is window i of `dataset`, drawn
+    with hole key copy (copy 0 = the window's usual holes). Holes are keyed by window, so without
+    this a repeated window is an identical input -- in validation only a re-weighting, in training
+    no new example; distinct holes make each copy a new one. Indices come from FixedSubsetSampler
+    (validation) or CopyNumberingSampler (training).
+    Nested ConcatDatasets (dataset.group, per-config splits) are resolved down to the window's own
+    dataset, whose __getitem__ receives the copy number.
+    """
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.n = len(dataset)
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, index):
+        copy, index = divmod(int(index), self.n)
+        dataset = self.dataset
+        while isinstance(dataset, data.ConcatDataset):
+            i = bisect.bisect_right(dataset.cumulative_sizes, index)
+            index -= dataset.cumulative_sizes[i - 1] if i > 0 else 0
+            dataset = dataset.datasets[i]
+        return dataset.__getitem__(index, copy=copy)
+
 
 def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised',
                    root_path='', file_format=None, return_per_config=False, **kwargs):
@@ -555,6 +618,7 @@ class ParentDataset(data.Dataset):
                             'max_sample': self.max_per_sample[index],
                             'index': index,
                             'epoch': self.epoch.value,
+                            'copy': kwargs.get('copy', 0),  # HoleCopiesDataset: which hole draw of this window
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})
