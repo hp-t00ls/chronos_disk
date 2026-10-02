@@ -14,7 +14,8 @@ defaults:
   # - network: hierarchical_disk/hd_3_w0
   # - network: hierarchical_disk/hierarchical_disk_2
   # - network: hierarchical_disk/hierarchical_disk_identity
-  - network: transformer 
+  - network: chronos_disk 
+  # - network: transformer
   # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
@@ -25,7 +26,8 @@ hydra:
     # dataset.name is a plain string -- use it directly for a single-dataset run. For a
     # dataset.group (multi-dataset) run, set dataset.alias to a descriptive label and switch
     # this to ${dataset.alias} instead, since dataset.group is a list.
-    dir: results/models/${network.type}/train/fixed_val_${network.type}_${dataset.name}_${training.epochs}_epochs
+    dir: results/models/${network.type}/train/fixed_val_${network.type}_${dataset.alias}_${training.epochs}_epochs
+    # single-dataset run: results/models/${network.type}/train/fixed_val_${network.type}_${dataset.name}_${training.epochs}_epochs
     # results/models/${network.type}/train/${network.type}_${dataset.alias}_${training.epochs}_epochs
     #
     # results/models/${network.type}/train/${network.type}_with_RoPe_INH2B_FL2_and_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_to_${dataset.name}_${training.epochs}_epochs
@@ -51,7 +53,7 @@ hydra:
 
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
-  name: INH2B_60_stride30_300Hz_to_60Hz
+  name: #INH2B_60_stride30_300Hz_to_60Hz  (empty when dataset.group is used)
   # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
   # INH2B_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_h5
   # TRM_60_stride30_300Hz_to_60Hz
@@ -64,7 +66,7 @@ dataset:
   # INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # ruoyu_FL2_stride30_30Hz_to_30Hz_like_in_paper 
   # big_bogna_60_stride30_300Hz_to_60Hz
-  alias: #rat_FM
+  alias: prout_FM
   # small_FM
   #bogna_flatten_freeze_time_attn_to_calms21_task1
   #FFT_8_kps_FL2_CLB_to_MoS1aD_60_30
@@ -72,7 +74,7 @@ dataset:
   group:
     #- PAIRS_60_stride30_30Hz
     #- rat7M_60_stride30_30Hz_like_in_paper
-    #- rodent3D_60_stride30_30Hz
+    - rodent3D_60_stride30_30Hz
     #- s_DANNCE_RAT_60_stride30_50Hz
   # small_FM group:
   #   - PAIRS_60_stride30_30Hz
@@ -103,7 +105,7 @@ dataset:
 
 training: # a priori not to be changed
   do_sanity_check: false
-  epochs: 1000
+  epochs: 300  # ceiling; early stopping (below) normally ends the run sooner
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
@@ -167,7 +169,7 @@ training: # a priori not to be changed
   # only case where N can differ between batches at all. A single-dataset run's N is exactly
   # batch_size * N_keypoints on every batch, so this value is ignored there (no drift to
   # correct -- re-measuring would just repeat the same number forever).
-  flop_remeasure_every_n_steps: 100
+  flop_remeasure_every_n_steps: 1000
   plot_per_keypoint: true  # if true, creates additional plots for per-keypoint loss/RMSE
   # Only the latest best checkpoint is normally kept -- each improvement deletes the previous one.
   # Every Nth time the model improves (not every Nth wall-clock epoch), that checkpoint is
@@ -181,7 +183,7 @@ training: # a priori not to be changed
   # one plain shuffled pass over every train window per epoch and the whole val set -- the usual
   # behaviour; turn it on for a dataset.group whose datasets differ a lot in size (e.g. rat_FM).
   sampling:
-    enabled: false
+    enabled: true
     # Balancing across the datasets of a group (temperature sampling, as in XLM-R / mT5; no effect
     # with a single dataset): dataset i is drawn with probability ~ n_i ** train_alpha (n_i = its
     # train windows), with replacement. 1 = proportional to size, 0 = every dataset equally often
@@ -195,11 +197,11 @@ training: # a priori not to be changed
     # train_alpha) of the K train sizes: one pass over every window for a single dataset; with alpha < 1
     # big datasets are only partly seen per epoch and small ones repeated (rat_FM: ~1.2M draws).
     # < 1 = shorter epochs (more frequent evals).
-    epoch_fraction: 1.0
+    epoch_fraction: 0.5
     # Val windows, as a fraction of one balanced pass (NOT of the epoch: changing epoch_fraction
     # keeps the same val set), split with the val_alpha shares; a dataset with fewer val windows
     # than its share uses all of them. Drawn once (training.seed), identical every eval.
-    val_fraction: 0.2
+    val_fraction: 0.05
     # Holes are keyed by window, so a window read twice gets the same holes. true: every repeat gets
     # its own holes. Training: the k-th draw of a window within an epoch (balancing repeats small
     # datasets) is a new example instead of an identical input. Validation: a dataset whose val
@@ -229,9 +231,9 @@ training: # a priori not to be changed
   # outputdir -- that's the convergence-speed number to compare across seeds/variants, not the
   # epoch training halted at.
   early_stopping:
-    enabled: false  # TOCHANGE: set true to enable
-    patience: 20  # eval-epochs with no improvement (beyond min_delta) before stopping
-    min_delta: 0  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
+    enabled: true  # TOCHANGE: set true to enable
+    patience: 30  # eval-epochs with no improvement (beyond min_delta) before stopping
+    min_delta: 3e-5  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
 
   # Compare this run against a reference run at the end of training. The epochs both runs have in
   # common are cut into `bins` equal slices (same N evals per slice for both runs); each slice

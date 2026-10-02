@@ -11,7 +11,7 @@ hydra:
   run:
     # TOCHANGE: output directory
     # dir: results/models/transformer/test/test_transformer_Zero-shot_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
-    dir: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_RAT_FM_on_Bogna
+    dir: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_RAT_FM_on_Bogna+LORA
     #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_Bogna_to_CalMS21_task_1_500_epochs
     # results/models/chronos_disk/test/test_chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
     # results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
@@ -79,6 +79,7 @@ evaluate:
     # you can also list several folders
     - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/fixed_val_chronos_disk_rat_FM_300_epochs
     - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_bogna_60_stride30_300Hz_to_60Hz_1000_epochs
+    - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/fixed_val_chronos_disk_rat_FM_lora_r8_to_bogna_60_stride30_300Hz_to_60Hz_50_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_tf_TRM_to_MoS1aD_FL2_60_30_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_to_8_kps_TRM_60_30_500_epochs
@@ -145,10 +146,17 @@ evaluate:
   plots:
     sample_reconstruction: true    # per-repeat: per-sample 3D/xyz trajectory reconstruction plots
     barplot_overall: true          # per-repeat: one bar per model, whole-test-set metric
-    length_hole_per_repeat: true   # per-repeat: metric vs hole length, with a bootstrapped CI band
+    # comparison_length_hole_{kp,all}_vs_<metric>_<n>_repeats: mean across all repeats vs hole
+    # length, with a std-across-repeat-means band (see lineplot_length_mean). No per-repeat version
+    # any more -- this aggregated one is strictly more informative than any single repeat's copy
+    # was (mean of every repeat instead of one, an honest repeat-to-repeat std instead of a
+    # bootstrap CI over one repeat's individual holes), so the n_repeat*2*3 near-duplicate
+    # per-repeat files it used to also produce were dropped.
+    length_hole_metrics: true
     uncertainty_correlation: true  # mu_sigma checkpoints only: predicted-uncertainty vs error scatter
     uncertainty_thresholding: true # mu_sigma checkpoints only: metric vs remaining-samples-after-cutoff
-    parameter_stacking: true       # one-off: parameter count comparison across models
-    keypoint_metrics_agg: true     # aggregated across all repeats: mean metric per keypoint, grouped bars
-    length_hole_metrics_agg: true  # aggregated across all repeats: mean metric vs hole length, std band
+    parameter_stacking: false       # one-off: parameter count comparison; only drawn when a hierarchical_disk checkpoint is present
+    # per-repeat comparison_keypoint_vs_<metric>_repeat-{i} AND their aggregated counterpart
+    # comparison_keypoint_vs_<metric>_<n>_repeats -- same one-flag-per-family reasoning as length_hole_metrics.
+    keypoint_metrics: true
 
