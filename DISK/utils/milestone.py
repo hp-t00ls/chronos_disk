@@ -52,14 +52,20 @@ def _val_sampling(cfg):
     """The settings that determine which val windows a run scores, normalised so that "sampling
     off" and a run from before training.sampling existed both mean "the whole val set" (None)."""
     sampling = _cfg_get_path(cfg, 'training.sampling')
-    if sampling is None or not sampling.get('enabled', False) or sampling.get('val_fraction', None) is None:
+    if sampling is None or not sampling.get('enabled', False) or \
+            (sampling.get('val_fraction', None) is None and sampling.get('val_windows', None) is None):
         return None
     # The val budget depends on train_alpha (the balanced pass), its split on val_alpha (null =
     # train_alpha). Runs from before the split into train_alpha/val_alpha have a single 'alpha'.
     train_alpha = sampling.get('train_alpha', sampling.get('alpha', None))
     val_alpha = sampling.get('val_alpha', None)
-    return {'train_alpha': train_alpha, 'val_alpha': train_alpha if val_alpha is None else val_alpha,
-            'val_fraction': sampling.get('val_fraction'), 'hole_copies': bool(sampling.get('hole_copies', False))}
+    val_alpha = train_alpha if val_alpha is None else val_alpha
+    if sampling.get('val_windows', None) is not None:  # an absolute size: train_alpha no longer matters
+        return {'val_windows': sampling.get('val_windows'), 'val_alpha': val_alpha,
+                'val_hole_copies': bool(sampling.get('val_hole_copies', sampling.get('hole_copies', False)))}
+    return {'train_alpha': train_alpha, 'val_alpha': val_alpha,
+            'val_fraction': sampling.get('val_fraction'),
+            'val_hole_copies': bool(sampling.get('val_hole_copies', sampling.get('hole_copies', False)))}
 
 
 def check_equivalence(run_dir, reference_dir):

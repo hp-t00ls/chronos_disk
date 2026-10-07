@@ -244,7 +244,7 @@ class FixedSubsetSampler(data.Sampler):
     index order every epoch -- for validation: eval runs on the exact same windows each time (its
     curve stays comparable across epochs), and a huge dataset in a dataset.group doesn't dominate
     eval cost or the eval metric.
-    scored[i] > counts[i] (training.sampling.hole_copies): block i is read scored[i] times in total
+    scored[i] > counts[i] (training.sampling.val_hole_copies): block i is read scored[i] times in total
     -- all of its subset once, then again as copies 1, 2, ... (HoleCopiesDataset indices
     copy * total + index, each copy with its own fixed holes), the last copy covering only the
     remainder -- so a small dataset reaches exactly its val share without repeating identical inputs.
@@ -274,7 +274,7 @@ class CopyNumberingSampler(data.Sampler):
     Wraps a sampler that can repeat indices within an epoch (WeightedRandomSampler with
     replacement) and numbers the repeats: the k-th time window i comes up in the epoch it is
     yielded as HoleCopiesDataset index k * total + i, so every repeat gets its own holes
-    (training.sampling.hole_copies). The first draw (k = 0) keeps the window's usual holes.
+    (training.sampling.train_hole_copies). The first draw (k = 0) keeps the window's usual holes.
     Deterministic given the wrapped sampler's (seeded) order.
     """
     def __init__(self, sampler, total):
@@ -294,7 +294,7 @@ class CopyNumberingSampler(data.Sampler):
 class HoleCopiesDataset(data.Dataset):
     """
     A dataset whose windows can be read several times, each copy with its own holes
-    (training.sampling.hole_copies): index copy * len(dataset) + i is window i of `dataset`, drawn
+    (training.sampling.train_hole_copies / val_hole_copies): index copy * len(dataset) + i is window i of `dataset`, drawn
     with hole key copy (copy 0 = the window's usual holes). Holes are keyed by window, so without
     this a repeated window is an identical input -- in validation only a re-weighting, in training
     no new example; distinct holes make each copy a new one. Indices come from FixedSubsetSampler

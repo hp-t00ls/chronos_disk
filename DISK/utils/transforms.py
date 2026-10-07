@@ -671,7 +671,7 @@ class AddMissing_LengthProba(Transform):
         epoch = kwargs.get('epoch', 0)
         index = kwargs.get('index', 0)
         # copy > 0: a window read again with its own holes (HoleCopiesDataset,
-        # training.sampling.hole_copies); copy 0 keeps the key every run has always used.
+        # training.sampling.train_hole_copies / val_hole_copies); copy 0 keeps the key every run has always used.
         copy = kwargs.get('copy', 0)
         rng = np.random.default_rng([int(self.seed), int(epoch), int(index)] + ([2, int(copy)] if copy else [])) \
             if self.seed is not None else np.random.default_rng()

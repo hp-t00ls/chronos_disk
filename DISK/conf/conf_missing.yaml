@@ -198,17 +198,28 @@ training: # a priori not to be changed
     # big datasets are only partly seen per epoch and small ones repeated (rat_FM: ~1.2M draws).
     # < 1 = shorter epochs (more frequent evals).
     epoch_fraction: 0.5
+    # Train STEPS per epoch, as Chronos-2 counts training (num_steps, eval every eval_steps): replaces
+    # epoch_fraction when set. Independent of the data and of train_alpha, so runs with different
+    # alphas get the same epoch length, early-stopping patience in steps (patience x epoch_steps)
+    # and total budget (epochs x epoch_steps). null = epoch_fraction.
+    epoch_steps: null
     # Val windows, as a fraction of one balanced pass (NOT of the epoch: changing epoch_fraction
     # keeps the same val set), split with the val_alpha shares; a dataset with fewer val windows
     # than its share uses all of them. Drawn once (training.seed), identical every eval.
     val_fraction: 0.05
+    # Val windows scored per eval in total (split with the val_alpha shares): replaces val_fraction
+    # when set, for the same reason -- a val set whose size doesn't depend on train_alpha.
+    val_windows: null
     # Holes are keyed by window, so a window read twice gets the same holes. true: every repeat gets
-    # its own holes. Training: the k-th draw of a window within an epoch (balancing repeats small
-    # datasets) is a new example instead of an identical input. Validation: a dataset whose val
-    # share asks for more windows than it has (a small one, up-weighted by val_alpha) reads its
-    # windows again up to exactly its target, each copy with its own fixed holes, so it reaches its
-    # share of the eval RMSE instead of stopping at its size. The first read keeps the usual holes.
-    hole_copies: false
+    # its own holes; the first read keeps the usual holes.
+    # train_hole_copies: the k-th draw of a window within an epoch (balancing repeats small
+    # datasets) is a new example instead of an identical input.
+    # val_hole_copies: a dataset whose val share asks for more windows than it has (a small one,
+    # up-weighted by val_alpha) reads its windows again up to exactly its target, each copy with its
+    # own fixed holes, so it reaches its share of the eval RMSE instead of stopping at its size.
+    # (Runs from before this split have a single hole_copies, meaning both.)
+    train_hole_copies: false
+    val_hole_copies: false
   # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
   # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
   # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every

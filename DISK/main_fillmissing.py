@@ -562,7 +562,15 @@ def my_app(_cfg: DictConfig) -> None:
         val_alpha = alpha
     epoch_fraction = float(sampling_cfg.get('epoch_fraction', 1.0) or 1.0) if sampling_on else 1.0
     val_fraction = sampling_cfg.get('val_fraction', None) if sampling_on else None
-    hole_copies = bool(sampling_cfg.get('hole_copies', False)) if sampling_on else False
+    # Absolute sizes, as in Chronos-2 (training counted in steps, independent of the data): when set,
+    # they replace epoch_fraction / val_fraction, so changing train_alpha (which changes the
+    # balanced pass) leaves the epoch -- hence early-stopping patience in steps -- and the val set alone.
+    epoch_steps = sampling_cfg.get('epoch_steps', None) if sampling_on else None
+    val_windows = sampling_cfg.get('val_windows', None) if sampling_on else None
+    # train_hole_copies / val_hole_copies; runs from before the split have one hole_copies for both
+    legacy_hole_copies = bool(sampling_cfg.get('hole_copies', False))
+    train_hole_copies = bool(sampling_cfg.get('train_hole_copies', legacy_hole_copies)) if sampling_on else False
+    val_hole_copies = bool(sampling_cfg.get('val_hole_copies', legacy_hole_copies)) if sampling_on else False
     train_sizes = [len(d) for d in train_datasets]
     balancing = alpha is not None and len(train_datasets) > 1
     if sampling_on and alpha is not None and not balancing:
@@ -572,38 +580,40 @@ def my_app(_cfg: DictConfig) -> None:
         logging.info('[sampling] training.sampling.enabled is false: one plain pass per epoch, whole val set.')
     shares = dataset_shares(train_sizes, alpha if balancing else 1.0)
     one_pass = balanced_pass(train_sizes, alpha if balancing else 1.0)
-    n_per_epoch = max(1, int(round(epoch_fraction * one_pass)))
+    n_per_epoch = (int(epoch_steps) * _cfg.training.batch_size if epoch_steps is not None
+                   else max(1, int(round(epoch_fraction * one_pass))))
     train_sampler = val_sampler = None
     if balancing:
         weights = torch.cat([torch.full((n,), float(n) ** (alpha - 1), dtype=torch.float64) for n in train_sizes])
         train_sampler = torch.utils.data.WeightedRandomSampler(weights, n_per_epoch, replacement=True,
                                                                generator=shuffle_generator or torch.Generator())
-        if hole_copies:  # repeats of a window within an epoch get their own holes (see CopyNumberingSampler)
+        if train_hole_copies:  # repeats of a window within an epoch get their own holes (see CopyNumberingSampler)
             train_sampler = CopyNumberingSampler(train_sampler, sum(train_sizes))
     elif n_per_epoch != sum(train_sizes):
         train_sampler = torch.utils.data.RandomSampler(combined_train_ds, replacement=False, num_samples=n_per_epoch,
                                                        generator=shuffle_generator or torch.Generator())
     per_ds = ', '.join(f'{n}: {size} windows, {100 * sh:.1f}% of draws (each window ~{sh * n_per_epoch / size:.2f}x/epoch)'
                        for n, size, sh in zip(train_names, train_sizes, shares))
-    logging.info(f'[epoch] {n_per_epoch} train windows per epoch = epoch_fraction {epoch_fraction} x one '
-                 f'balanced pass ({one_pass}, alpha={alpha if balancing else None}, '
-                 f'hole_copies={hole_copies and balancing}): {per_ds}')
+    epoch_size = (f'epoch_steps {epoch_steps} x batch_size {_cfg.training.batch_size}' if epoch_steps is not None
+                  else f'epoch_fraction {epoch_fraction} x one balanced pass ({one_pass})')
+    logging.info(f'[epoch] {n_per_epoch} train windows per epoch = {epoch_size} (alpha={alpha if balancing else None}, '
+                 f'train_hole_copies={train_hole_copies and balancing}): {per_ds}')
 
     # Val: a fixed random subset per dataset (FixedSubsetSampler), val_fraction x one balanced pass
     # in total, split with the same shares as training (a dataset with fewer val windows than its
     # share uses all of them; the rest is not redistributed). Independent of epoch_fraction, so
     # runs that only differ in epoch length keep the exact same val set. null = the whole val set.
-    # hole_copies: a dataset whose share asks for more windows than it has is read up to its
+    # val_hole_copies: a dataset whose share asks for more windows than it has is read up to its
     # target -- its windows again, each copy with its own fixed holes (HoleCopiesDataset), the last
     # copy covering only the remainder -- instead of stopping at its available windows.
     val_sizes = [len(d) for d in val_datasets]
     val_balancing = val_alpha is not None and len(train_datasets) > 1
     val_shares = dataset_shares(train_sizes, val_alpha if val_balancing else 1.0)
-    if val_fraction is not None:
+    if val_fraction is not None or val_windows is not None:
         share_of = dict(zip(train_names, val_shares))
-        val_budget = float(val_fraction) * one_pass
+        val_budget = float(val_windows) if val_windows is not None else float(val_fraction) * one_pass
         val_counts = allocate_budget(val_budget, [share_of.get(n, 0.0) for n in val_names], val_sizes)
-        val_scored = [round(val_budget * share_of.get(n, 0.0)) if hole_copies and size else c
+        val_scored = [round(val_budget * share_of.get(n, 0.0)) if val_hole_copies and size else c
                       for n, size, c in zip(val_names, val_sizes, val_counts)]
         val_sampler = FixedSubsetSampler(val_sizes, val_counts, seed=0 if _cfg.training.seed is None else _cfg.training.seed,
                                          scored=val_scored)
@@ -613,9 +623,10 @@ def my_app(_cfg: DictConfig) -> None:
     val_copies = [math.ceil(sc / size) if size else 1 for sc, size in zip(val_scored, val_sizes)]
     per_ds = ', '.join(f'{n}: {c} of {size}' + (f' + {sc - c} again with new holes = {sc}' if sc > c else '')
                        for n, c, size, sc in zip(val_names, val_counts, val_sizes, val_scored))
-    logging.info(f'[val] {sum(val_scored)} val windows scored (val_fraction={val_fraction}, '
+    val_size = f'val_windows={val_windows}' if val_windows is not None else f'val_fraction={val_fraction}'
+    logging.info(f'[val] {sum(val_scored)} val windows scored ({val_size}, '
                  f'val_alpha={val_alpha if val_balancing else None}, '
-                 f'hole_copies={hole_copies}): {per_ds}')
+                 f'val_hole_copies={val_hole_copies}): {per_ds}')
     if sampling_on:
         # The same numbers as the [epoch] and [val] lines above, spreadsheet-ready: each dataset's
         # share of the train windows (before) and of the draws (after), in percent, and its val windows.
