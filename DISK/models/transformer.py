@@ -7,7 +7,6 @@ from DISK.models.transformer_utils import EncoderLayer, Normalization, Learnable
     FixedPositionalEncoding
 from DISK.models.distribution_head import NormalOutput
 from DISK.models.transformer_utils import ChronosRMSNorm, ChronosMHA, ChronosFeedForward, _get_activation_fn
-from einops import rearrange
 
 class InputEncoding(nn.Module):
     def __init__(self, input_size: int, d_model: int, n_keypoints: int, max_seq_len: int):
@@ -369,7 +368,7 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-    def forward(self, x, T, group_ids, time_attention_mask=None, group_time_mask=None):
+    def forward(self, x, T, group_ids, time_attention_mask=None, group_buckets=None, group_time_mask=None):
         BK, T_, D = x.shape
 
         # 1. TIME ATTENTION
@@ -379,11 +378,25 @@ class AlternSTBlock(nn.Module):
         # 2. GROUP (SPATIAL) ATTENTION
         x = x.transpose(0, 1)  # (T, BK, D)
 
-        if self.group_attn_mode in ('multivariate', 'univariate'):
-            # Any keypoint count per sample: the block-diagonal mask over all BK rows. 'univariate'
-            # takes the same path, as in Chronos-2: AlternSTTransformer.forward gives it identity
-            # group_ids, so the mask lets every row attend to itself only.
+        if self.group_attn_mode in ('multivariate', 'univariate') and group_time_mask is not None:
+            # network.dense_group_attn -- Chronos-2's own computation: one attention per frame
+            # over all BK rows with the block-diagonal mask, so every cross-group score is computed and
+            # then masked. Same output as the buckets below, at N^2 instead of sum(K^2) scores.
             x = self.group_attn(x, attention_mask=group_time_mask)
+        elif self.group_attn_mode in ('multivariate', 'univariate'):
+            # Any keypoint count per sample: one attention per group and frame, over that group's
+            # rows only, computed per group size (see AlternSTTransformer._group_buckets). The result
+            # is the block-diagonal masked N x N attention's, without computing the N^2 - sum(K^2)
+            # scores the mask would discard. 'univariate' takes the same path with identity
+            # group_ids: every group has one row, which attends to itself only.
+            buckets, inverse = group_buckets
+            outs = []
+            for K, rows, key_mask in buckets:
+                n_groups = rows.numel() // K
+                # (T, n_groups * K, D) -> (T * n_groups, K, D): each group of each frame its own sequence
+                xb = x[:, rows].reshape(T * n_groups, K, D)
+                outs.append(self.group_attn(xb, attention_mask=key_mask).view(T, n_groups * K, D))
+            x = torch.cat(outs, dim=1)[:, inverse]   # back to the batch's row order
         else:  # 'fixed_k'
             # Vanilla DISK mode: Reshape to isolate batches structurally
             K = self.n_keypoints
@@ -515,6 +528,10 @@ class AlternSTTransformer(nn.Module):
             self.register_buffer('time_pos', torch.arange(self.max_tokens))
 
         self.group_attn_mode = resolve_group_attn_mode(cfg.network)
+        # How group attention is computed ('multivariate' / 'univariate'); both give the same output.
+        # False: one attention per group size over that size's groups, every score used.
+        # True: Chronos-2's single masked N x N attention per frame (N = rows in the batch).
+        self.dense_group_attn = bool(getattr(cfg.network, "dense_group_attn", False))
 
         self.blocks = nn.ModuleList([
             AlternSTBlock(
@@ -619,13 +636,46 @@ class AlternSTTransformer(nn.Module):
         return attention_mask
 
     @staticmethod
-    def _construct_and_invert_group_time_mask(group_ids: torch.Tensor, attention_mask: torch.Tensor, floating_type: torch.dtype) -> torch.Tensor:
-        # group_ids: (N_tokens,) ; attention_mask: (N_tokens, T) binary
+    def _construct_and_invert_group_time_mask(group_ids: torch.Tensor, attention_mask: torch.Tensor,
+                                              floating_type: torch.dtype) -> torch.Tensor:
+        """Chronos-2's dense group mask (network.dense_group_attn): (T, 1, N, N), allowing a key
+        only when it is in the query's group and its frame is real. group_ids: (N_tokens,),
+        attention_mask: (N_tokens, T) binary."""
         group_mask = group_ids[:, None] == group_ids[None, :]                 # (N_tokens, N_tokens)
         group_time_mask = torch.einsum("qb, bt -> qbt", group_mask.to(attention_mask.dtype), attention_mask)
-        group_time_mask = rearrange(group_time_mask, "q b t -> t 1 q b")      # (T, 1, N_tokens, N_tokens)
-        group_time_mask = (1.0 - group_time_mask) * torch.finfo(floating_type).min
-        return group_time_mask
+        group_time_mask = group_time_mask.permute(2, 0, 1).unsqueeze(1)      # (T, 1, N_tokens, N_tokens)
+        return (1.0 - group_time_mask) * torch.finfo(floating_type).min
+
+    @staticmethod
+    def _group_buckets(group_ids: torch.Tensor, attention_mask: torch.Tensor, floating_type: torch.dtype):
+        """The rows of every group, bucketed by group size, for AlternSTBlock's group attention.
+
+        Chronos-2 builds a (T, 1, N, N) block-diagonal mask (group_ids[q] == group_ids[k], key frame
+        real) and runs one dense N x N attention per frame, so it computes N^2 scores per frame and
+        keeps sum(K^2) of them -- 3% on a rat_FM batch. Here the groups of each size K are gathered
+        into one (T * n_groups, K, D) attention instead, with only the key-frame part of that mask
+        left: the same output at every real frame, for sum(K^2) scores.
+
+        group_ids: (N_tokens,), attention_mask: (N_tokens, T) binary, 1 = real frame.
+        Returns ([(K, rows, key_mask), ...], inverse): rows (n_groups * K,) the bucket's row
+        indices, group by group; key_mask (T * n_groups, 1, 1, K) additive; inverse the permutation
+        that puts the buckets' concatenated rows back in the batch's order.
+        """
+        # chronos_collate_fn concatenates the samples, so every group is one contiguous run of rows
+        group_sizes = torch.unique_consecutive(group_ids, return_counts=True)[1]
+        if group_sizes.numel() != torch.unique(group_ids).numel():
+            raise ValueError("group attention needs every group's rows to be contiguous in the batch")
+        starts = torch.cumsum(group_sizes, 0) - group_sizes
+        T = attention_mask.shape[1]
+        buckets = []
+        for K in torch.unique(group_sizes).tolist():
+            groups = (group_sizes == K).nonzero().squeeze(1)
+            rows = (starts[groups, None] + torch.arange(K, device=group_ids.device)).reshape(-1)
+            key_real = attention_mask[rows].view(len(groups), K, T).permute(2, 0, 1)   # (T, n_groups, K)
+            key_real = key_real.reshape(T * len(groups), 1, 1, K).to(floating_type)
+            buckets.append((K, rows, (1.0 - key_real) * torch.finfo(floating_type).min))
+        inverse = torch.argsort(torch.cat([rows for _, rows, _ in buckets]))
+        return buckets, inverse
 
     def forward(self, x_tokens: torch.Tensor, missing_mask_tokens: torch.Tensor, group_ids: torch.Tensor,
                 attention_mask: torch.Tensor = None, **kwargs):
@@ -651,26 +701,28 @@ class AlternSTTransformer(nn.Module):
         if attention_mask is None:
             attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=h.dtype)
 
+
         extended_time_mask = self._expand_and_invert_time_attention_mask(attention_mask, h.dtype)
 
         if self.group_attn_mode == 'univariate':
             # Chronos-2's univariate mode: its default when no group_ids are given is
-            # torch.arange(batch_size) (chronos2/model.py), i.e. every row is its own group, so the
-            # mask below degenerates to the identity and a row attends to nothing but itself.
+            # torch.arange(batch_size) (chronos2/model.py), i.e. every row is its own group of one
+            # and attends to nothing but itself.
             group_ids = torch.arange(N_tokens, dtype=torch.long, device=x_tokens.device)
 
-        # Only construct the heavy mask in the modes that read it -- 'fixed_k' never does (see
-        # AlternSTBlock.forward)
+        # Built once per batch, shared by every block; 'fixed_k' reshapes instead (see AlternSTBlock.forward)
+        group_buckets = group_time_mask = None
         if self.group_attn_mode in ('multivariate', 'univariate'):
-            group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
-        else:
-            group_time_mask = None
+            if self.dense_group_attn:
+                group_time_mask = self._construct_and_invert_group_time_mask(group_ids, attention_mask, h.dtype)
+            else:
+                group_buckets = self._group_buckets(group_ids, attention_mask, h.dtype)
 
         # Pass through the blocks EXACTLY ONCE
         for block in self.blocks:
             h = block(h, T=T, group_ids=group_ids,
                       time_attention_mask=extended_time_mask,
-                      group_time_mask=group_time_mask)
+                      group_buckets=group_buckets, group_time_mask=group_time_mask)
 
         if self.norm_first:
             h = self.final_norm(h)
