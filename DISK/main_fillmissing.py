@@ -1040,7 +1040,8 @@ def my_app(_cfg: DictConfig) -> None:
     if _cfg.training.model_scheduler.type == 'lambdalr':
         model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
     elif _cfg.training.model_scheduler.type == 'transformer':
-        total_steps  = int(_cfg.training.epochs * len(train_loader))
+        total_steps  = int(_cfg.training.num_steps) if _cfg.training.get('num_steps', None) is not None \
+            else int(_cfg.training.epochs * len(train_loader))
         warmup_steps = int(total_steps / 10)
         model_scheduler = TransformerLRScheduler(
             optimizer, init_lr=1e-4, peak_lr=_cfg.training.learning_rate,
@@ -1134,7 +1135,27 @@ def my_app(_cfg: DictConfig) -> None:
                     f'run\'s own directory.')
         fh.writelines(new_row)
 
-    for ith_epoch in range(start_epoch, start_epoch + _cfg.training.epochs):
+    # training.num_steps: a fixed budget of optimizer steps for this run, as Chronos-2 trains
+    # (fit(num_steps)): it replaces training.epochs, the last epoch stops at the budget, and the best
+    # checkpoint is still picked on the eval RMSE. Early stopping stays independent (off for runs
+    # that must all train exactly the same number of steps).
+    num_steps = _cfg.training.get('num_steps', None)
+    try:
+        loader_steps = len(train_loader)
+    except TypeError:
+        loader_steps = None
+    if num_steps is not None and loader_steps:
+        n_epochs = math.ceil(int(num_steps) / loader_steps)
+        logging.info(f'[num_steps] {num_steps} steps = {n_epochs} epochs of {loader_steps} steps'
+                     + (f' (the last one {int(num_steps) - (n_epochs - 1) * loader_steps} steps)'
+                        if int(num_steps) % loader_steps else '') + ', replacing training.epochs')
+    else:
+        n_epochs = _cfg.training.epochs
+        if num_steps is not None:
+            logging.warning('[num_steps] the train loader has no length: training.num_steps ignored, '
+                            'training.epochs used instead.')
+            num_steps = None
+    for ith_epoch in range(start_epoch, start_epoch + n_epochs):
         # Phase-epoch: 0 at the first epoch of *this* run, whether that's epoch 1 of a
         # from-scratch run or the first epoch after a checkpoint load. Seeded transforms key on
         # this instead of ith_epoch so a fine-tune resumed at, say, epoch 827 draws the same
@@ -1247,6 +1268,7 @@ def my_app(_cfg: DictConfig) -> None:
                 25, norm_type=2
             )
             optimizer.step()
+            steps_this_epoch = step + 1
             # Full parameter-tensor NaN scan is expensive (one kernel launch per tensor + a
             # GPU sync to evaluate); only every 100 steps (matching the logging cadence below)
             # instead of every step, since this is a safety net, not something that needs to
@@ -1256,19 +1278,22 @@ def my_app(_cfg: DictConfig) -> None:
                     raise ValueError('[ERROR][MAIN_FILLMISSING][main train loop] Nans in the model weights after optimizer '
                                      'step')
                 logging.info(f"Epoch {ith_epoch} | Step {step}/{steps_per_epoch} | Batch Loss: {total_loss.item():.4f}")
+            if num_steps is not None and total_steps_run >= int(num_steps):
+                break
 
         flops_per_epoch_totals.append(total_training_flops_accum - _epoch_flops_start)
 
         model_scheduler.step()
-        ave_loss_train /= steps_per_epoch
-        ave_rmse_train /= steps_per_epoch
+        # the steps actually run: steps_per_epoch, except a last epoch cut by training.num_steps
+        ave_loss_train /= steps_this_epoch
+        ave_rmse_train /= steps_this_epoch
         
         if isinstance(ave_loss_per_kp_train, dict):
             ave_loss_per_kp_train = {k: sum(v)/len(v) for k, v in ave_loss_per_kp_train.items()}
             ave_rmse_per_kp_train = {k: sum(v)/len(v) for k, v in ave_rmse_per_kp_train.items()}
         else:
-            ave_loss_per_kp_train /= steps_per_epoch
-            ave_rmse_per_kp_train /= steps_per_epoch
+            ave_loss_per_kp_train /= steps_this_epoch
+            ave_rmse_per_kp_train /= steps_this_epoch
 
         logging.info(f"Finished training Epoch {ith_epoch}. Running validation and saving model...")
 
@@ -1281,8 +1306,8 @@ def my_app(_cfg: DictConfig) -> None:
 
                 logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
                 logging.info(f'{"":>11}TrainRMSE {ave_rmse_train:.6f} EvalRMSE {ave_rmse_eval:.6f} ')
-                logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / _cfg.training.epochs)} '
-                             f'-- Completed: {(ith_epoch - start_epoch) / _cfg.training.epochs * 100:.1f}% \n')
+                logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / n_epochs)} '
+                             f'-- Completed: {(ith_epoch - start_epoch) / n_epochs * 100:.1f}% \n')
 
                 # min_delta-based checkpoint selection: the "is this the best checkpoint"
                 # criterion, unconditionally. This always runs; early_stopping.enabled only
@@ -1438,7 +1463,7 @@ def my_app(_cfg: DictConfig) -> None:
                         save_checkpoint(model, ith_epoch, optimizer, value_dict_milestone, milestone_path, scheduler=model_scheduler)
                         logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
 
-        if ith_epoch % 50 == 0 or ith_epoch == start_epoch + _cfg.training.epochs - 1:  # to flush
+        if ith_epoch % 50 == 0 or ith_epoch == start_epoch + n_epochs - 1:  # to flush
             for fname in list(file_outputs.keys()):
                 file_outputs[fname].close()
                 file_outputs[fname] = open(fname, 'a')

@@ -106,6 +106,12 @@ dataset:
 training: # a priori not to be changed
   do_sanity_check: false
   epochs: 300  # ceiling; early stopping (below) normally ends the run sooner
+  # Fixed budget of optimizer steps for this run, as Chronos-2 trains (fit(num_steps), no early
+  # stopping, best checkpoint kept): replaces epochs when set, the last epoch stopping at the budget.
+  # Counted from this run's start (a transfer's fine-tuning steps only). With early_stopping
+  # disabled, every run trains exactly num_steps -- comparisons free of length differences.
+  # null = epochs.
+  num_steps: null
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
