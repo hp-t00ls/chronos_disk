@@ -1007,18 +1007,34 @@ def my_app(_cfg: DictConfig) -> None:
                 raise ValueError(f"network.lora.targets entries must be in ['time_attn', 'group_attn', 'ffn'], got {t!r}")
         lora_alpha = lora_cfg.get('alpha') or 2 * lora_rank
         modules_to_save = ['in_proj', 'out_proj'] if lora_cfg.get('train_head', True) else None
-        peft_config = LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=target_modules,
+        # network.lora.layers: which blocks (self.blocks[i]) get adapters; the others stay fully frozen.
+        # null = every block. Not peft's layers_to_transform: its layer regex needs a parent module
+        # before the layer list ('model.layers.2'), and 'blocks' sits at this model's root, so it
+        # matches nothing. A regex target_modules (peft full-matches it against each module name)
+        # selects the same modules: blocks.<i>.<target> for the chosen i only.
+        lora_layers = lora_cfg.get('layers', None)
+        peft_targets = target_modules
+        if lora_layers is not None:
+            lora_layers = [int(i) for i in lora_layers]
+            n_blocks = len(model.blocks)
+            if not lora_layers or any(i < 0 or i >= n_blocks for i in lora_layers):
+                raise ValueError(f'network.lora.layers must be block indices in [0, {n_blocks - 1}], got {lora_layers}')
+            peft_targets = (r'blocks\.(' + '|'.join(map(str, lora_layers)) + r')\.('
+                              + '|'.join(re.escape(t) for t in target_modules) + ')')
+        peft_config = LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=peft_targets,
                                   modules_to_save=modules_to_save)
         model = get_peft_model(model, peft_config).to(device)  # LoRA params are created off-device by default
         n_total = sum(p.numel() for p in model.parameters())
         n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        logging.info(f'[LoRA] rank={lora_rank} alpha={lora_alpha} targets={target_modules + (modules_to_save or [])}: '
+        logging.info(f'[LoRA] rank={lora_rank} alpha={lora_alpha} targets={target_modules + (modules_to_save or [])} '
+                     f'layers={lora_layers if lora_layers is not None else "all"}: '
                      f'trainable={n_trainable:,}/{n_total:,} ({n_trainable / n_total:.1%})')
         # The trainable parameters split by peft's own naming: lora_A/lora_B are the adapters,
         # modules_to_save.* the fully trained head copies. (training_perfs' n_params_total is
         # counted before this wrap: the base model's size, which merging the adapters keeps.)
         lora_info = {
             'rank': lora_rank, 'alpha': lora_alpha, 'targets': target_modules,
+            'layers': lora_layers if lora_layers is not None else list(range(len(model.base_model.model.blocks))),
             'train_head': modules_to_save or [],
             'n_params_adapters': sum(p.numel() for n, p in model.named_parameters() if 'lora_' in n),
             'n_params_head': sum(p.numel() for n, p in model.named_parameters() if 'modules_to_save' in n),
