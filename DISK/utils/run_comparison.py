@@ -385,6 +385,28 @@ def resolve_reference(_cfg, basedir, outputdir):
     return reference_run
 
 
+def reached_reference_targets(_cfg, reference_run):
+    """training.comparison.save_reached: eval-RMSE thresholds, as factors of the reference run's
+    best eval RMSE (1.10 = within 10% of it, 0.90 = 10% below it), at which training keeps a
+    checkpoint the first time it gets there. [{'factor', 'threshold'}], loosest first; [] if off,
+    no reference, or the reference's best can't be read on this run's RMSE scale."""
+    factors = (_cfg.training.get('comparison', None) or {}).get('save_reached', None)
+    if reference_run is None or not factors:
+        return []
+    best, scale = milestone.raw_best(reference_run), legacy_rmse_scale(reference_run)
+    if best is None or scale is None:
+        logging.error(f'[COMPARISON] Cannot read the best eval RMSE of {reference_run} -- '
+                      f'training.comparison.save_reached is skipped.')
+        return []
+    reference_rmse = best['rmse'] * scale
+    targets = [{'factor': float(f), 'threshold': reference_rmse * float(f)}
+               for f in sorted(factors, reverse=True)]
+    logging.info(f'[COMPARISON] Reference best eval RMSE {reference_rmse:.6f} (epoch {best["epoch"]}): a '
+                 f'checkpoint is kept the first time eval RMSE reaches '
+                 + ', '.join(f'{t["factor"]:.2f}x ({t["threshold"]:.6f})' for t in targets))
+    return targets
+
+
 def write_end_of_run(_cfg, outputdir, reference_run):
     """End-of-training hook: binned comparison against reference_run (if any), logged and saved as
     a TSV in outputdir. Needs this run's training_perfs.json already written. Never blocks on input."""

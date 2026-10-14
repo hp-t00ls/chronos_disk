@@ -279,6 +279,7 @@ def my_app(_cfg: DictConfig) -> None:
     # training.comparison: resolved (and the same-val-set check asked, if needed) before any slow
     # dataset loading, so a Y/n prompt doesn't leave a background job hanging for minutes.
     comparison_reference = run_comparison.resolve_reference(_cfg, basedir, outputdir)
+    reached_targets = run_comparison.reached_reference_targets(_cfg, comparison_reference)
 
     """ DATA """
     # ── NEW DYNAMIC ANCHOR LOGIC ──
@@ -969,6 +970,8 @@ def my_app(_cfg: DictConfig) -> None:
         start_epoch += 1
     elif _cfg.training.load:
         logging.warning(f'training.load is set but no model_epoch* checkpoint was found in {_cfg.training.load}')
+    # training.comparison.save_reached: the targets already reached (a resume keeps its earlier ones).
+    reached_reference = list((own_earlier or {}).get('reached_reference', []))
             
 
     # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────
@@ -1479,6 +1482,32 @@ def my_app(_cfg: DictConfig) -> None:
                         save_checkpoint(model, ith_epoch, optimizer, value_dict_milestone, milestone_path, scheduler=model_scheduler)
                         logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
 
+                # training.comparison.save_reached: the first eval at or below each target keeps its
+                # own checkpoint (model_reached_<factor>x_epoch<N>, never deleted), with the steps and
+                # FLOPs this run needed to get there -- the cost of matching the reference run.
+                done = {r['factor'] for r in reached_reference}
+                for target in reached_targets:
+                    if target['factor'] in done or ave_rmse_eval > target['threshold']:
+                        continue
+                    # Counted like training_perfs' total_steps_run: a resume adds its earlier launches.
+                    earlier = own_earlier if own_earlier is not None else ({} if not resuming else None)
+                    earlier_steps = earlier.get('total_steps_run', 0) if earlier is not None else None
+                    earlier_flops = earlier.get('total_training_flops', 0) if earlier is not None else None
+                    reached = {**target, 'epoch': ith_epoch, 'eval_rmse': float(ave_rmse_eval),
+                               'steps': total_steps_run + earlier_steps if earlier_steps is not None else None,
+                               'flops': (total_training_flops_accum + earlier_flops
+                                         if earlier_flops is not None and flops_per_step is not None else None)}
+                    reached_reference.append(reached)
+                    reached_path = os.path.join(outputdir, f"model_reached_{target['factor']:.2f}x_epoch{ith_epoch}")
+                    save_checkpoint(model, ith_epoch, optimizer,
+                                    {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train,
+                                     'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval,
+                                     'lr': model_scheduler.get_last_lr()[0], 'reached_reference': reached},
+                                    reached_path, scheduler=model_scheduler)
+                    logging.info(f"[COMPARISON] Eval RMSE {ave_rmse_eval:.6f} reached {target['factor']:.2f}x the "
+                                 f"reference best ({target['threshold']:.6f}) at epoch {ith_epoch}, "
+                                 f"step {reached['steps']}: kept {os.path.basename(reached_path)}")
+
         if ith_epoch % 50 == 0 or ith_epoch == start_epoch + n_epochs - 1:  # to flush
             for fname in list(file_outputs.keys()):
                 file_outputs[fname].close()
@@ -1557,6 +1586,7 @@ def my_app(_cfg: DictConfig) -> None:
            if pre_training is not None else {}),
         **epochs,
         'best_val_rmse': best_val_rmse,
+        **({'reached_reference': reached_reference} if reached_targets or reached_reference else {}),
     }
     if resumed_at:
         own['resumed_at_epochs'] = resumed_at

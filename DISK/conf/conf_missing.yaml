@@ -266,6 +266,10 @@ training: # a priori not to be changed
   comparison:
     reference_run: null  # path to a previous run's output dir (absolute or relative to the repo root); null = off
     bins: 20
+    # With a reference_run: keep a checkpoint (model_reached_<factor>x_epoch<N>) the first time eval
+    # RMSE reaches factor x the reference's best eval RMSE -- 1.10 = within 10% of it, 0.90 = 10%
+    # better. Steps/FLOPs to get there go to training_perfs.json ('reached_reference'). null = off.
+    save_reached: [1.10, 1.05, 1.00, 0.95, 0.90]
 
   ## if mu_sigma is True, then will change the output of the model from a point prediction (one value per keypoint per timepoint)
   ## to a probabilistic output where for each keypoint and each timepoint, it will output a mean (mu) and a standard

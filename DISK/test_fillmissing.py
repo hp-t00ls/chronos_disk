@@ -210,7 +210,16 @@ def evaluate(_cfg: DictConfig) -> None:
     for cf in _cfg.evaluate.checkpoints:
         cf_abs = cf if os.path.isabs(cf) else os.path.join(basedir, cf)
         config_file = os.path.join(cf_abs, '.hydra', 'config.yaml')
-        if os.path.exists(config_file):
+        if os.path.isfile(cf_abs):
+            # A checkpoint file rather than a run dir, e.g. a model_reached_<factor>x_epoch<N> kept
+            # by training.comparison.save_reached; its run's config sits next to it.
+            logging.info(f'Found model at path {cf_abs}')
+            paths_to_models.append(cf_abs)
+            cfg_model = OmegaConf.load(os.path.join(os.path.dirname(cf_abs), '.hydra', 'config.yaml'))
+            if not cfg_model.training.get('mu_sigma'):
+                cfg_model.training['mu_sigma'] = False
+            model_configs.append(cfg_model)
+        elif os.path.exists(config_file):
             cfg_model = OmegaConf.load(config_file)
             logging.info(f'Found model at path {cf_abs}')
             model_path = glob(os.path.join(cf_abs, 'model_epoch*'))[0] 
@@ -318,6 +327,9 @@ def evaluate(_cfg: DictConfig) -> None:
         checkpoint_dir = os.path.dirname(paths_to_models[imodel])
         checkpoint_id = os.path.basename(checkpoint_dir)
         full_name += f'_{checkpoint_id}'
+        if not os.path.basename(paths_to_models[imodel]).startswith('model_epoch'):
+            # another checkpoint of a run (e.g. model_reached_1.00x_epoch12) -- keep it apart from the run's best
+            full_name += f'_{os.path.basename(paths_to_models[imodel])}'
         
         model_name.append(full_name)
         logging.info(f'Network {full_name} constructed')
