@@ -18,7 +18,8 @@ from DISK.utils.utils import find_checkpoint_file, read_training_losses
 # actually saw -- not an exhaustive config diff, just what makes two runs' eval-RMSE curves
 # comparable frame-for-frame.
 # The val subset (training.sampling) is compared separately, see _val_sampling.
-_EQUIVALENCE_FIELDS = ('dataset.name', 'dataset.group', 'dataset.alias',
+# dataset.alias is not one: it only names the run directory (hydra.run.dir).
+_EQUIVALENCE_FIELDS = ('dataset.name', 'dataset.group',
                        'training.seed', 'feed_data.transforms.add_missing.seed')
 
 
