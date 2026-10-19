@@ -1047,7 +1047,17 @@ def my_app(_cfg: DictConfig) -> None:
             else:
                 raise ValueError(f"network.lora.targets entries must be in ['time_attn', 'group_attn', 'ffn'], got {t!r}")
         lora_alpha = lora_cfg.get('alpha') or 2 * lora_rank
-        modules_to_save = ['in_proj', 'out_proj'] if lora_cfg.get('train_head', True) else None
+        # network.lora.train_head: true = in_proj and out_proj fully trained, false = both frozen, or a
+        # list of the ones to train (e.g. [out_proj]: a frozen in_proj lets the backward stop above it).
+        train_head = lora_cfg.get('train_head', True)
+        if isinstance(train_head, bool):
+            modules_to_save = ['in_proj', 'out_proj'] if train_head else None
+        else:
+            modules_to_save = [str(m) for m in train_head] or None
+            unknown = set(modules_to_save or []) - {'in_proj', 'out_proj'}
+            if unknown:
+                raise ValueError(f"network.lora.train_head must be true, false or a subset of "
+                                 f"[in_proj, out_proj], got {list(train_head)}")
         # network.lora.layers: which blocks (self.blocks[i]) get adapters; the others stay fully frozen.
         # null = every block. Not peft's layers_to_transform: its layer regex needs a parent module
         # before the layer list ('model.layers.2'), and 'blocks' sits at this model's root, so it
