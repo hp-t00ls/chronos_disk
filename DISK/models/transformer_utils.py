@@ -88,8 +88,10 @@ class MultiHeadSelfAttention(nn.Module):
         self.head_dim = d_model // num_heads
         assert d_model % num_heads == 0, "d_model must be divisible by num_heads"
 
-        # Separate Q/K/V projections to use F.scaled_dot_product_attention
-        # (Flash Attention on PyTorch >= 2.0 + CUDA) — O(N) memory vs O(N²).
+        # Separate Q/K/V projections to use F.scaled_dot_product_attention, PyTorch's fused
+        # attention — O(N) memory vs O(N²). In fp32 and/or with the float padding mask below it
+        # runs the memory-efficient kernel, not FlashAttention (which needs fp16/bf16 and no
+        # arbitrary float mask; checked with torch.nn.attention.sdpa_kernel on an RTX 5090).
         # Mathematically identical to nn.MultiheadAttention; avoids materialising
         # the full (B × H × S × S) attention weight matrix which OOMs at S=1680.
         self.q_proj = nn.Linear(d_model, d_model)
@@ -115,7 +117,7 @@ class MultiHeadSelfAttention(nn.Module):
         if attn_mask is not None:
             sdpa_mask = sdpa_mask + attn_mask if sdpa_mask is not None else attn_mask
 
-        # Dispatches to Flash Attention kernel when available (PyTorch >= 2.0, CUDA)
+        # Fused kernel (memory-efficient on CUDA here: fp32 + float mask), never the S×S matrix in memory
         attn_out = F.scaled_dot_product_attention(Q, K, V, attn_mask=sdpa_mask,
                                                   dropout_p=0.0)  # (B, H, S, Hd)
         attn_out = attn_out.transpose(1, 2).contiguous().view(B, S, D)
