@@ -230,6 +230,19 @@ def balanced_pass(sizes, alpha):
     return int(round(len(sizes) * np.mean(sizes ** alpha) ** (1.0 / alpha)))
 
 
+def capped_draws(n_draws, shares, sizes, max_copy_pct):
+    """Draws per dataset in an epoch of n_draws split by `shares`, with at most max_copy_pct % of a
+    dataset's draws being repeats of its windows (training.sampling.train_max_copy_pct): dataset i
+    gets min(share_i * n_draws, size_i / (1 - max_copy_pct / 100)) -- 50 = each window drawn at most
+    twice, 0 = at most once. What a capped dataset gives up is dropped, not given to the others, so
+    the epoch gets shorter."""
+    if max_copy_pct is None:
+        return [int(round(sh * n_draws)) for sh in shares]
+    if not 0 <= max_copy_pct < 100:
+        raise ValueError(f'training.sampling.train_max_copy_pct must be in [0, 100) or null, got {max_copy_pct}')
+    return [int(min(round(sh * n_draws), size / (1 - max_copy_pct / 100))) for sh, size in zip(shares, sizes)]
+
+
 def allocate_budget(budget, shares, capacities):
     """Split `budget` items across datasets in proportion to `shares`, each capped at its capacity.
     What a capped dataset can't take is NOT given to the others -- that would hand it to the
@@ -289,6 +302,34 @@ class CopyNumberingSampler(data.Sampler):
             k = seen.get(index, 0)
             seen[index] = k + 1
             yield k * self.total + index
+
+
+class PerDatasetDrawSampler(data.Sampler):
+    """
+    Sampler over a ConcatDataset (laid out as consecutive blocks of `dataset_sizes`) that draws
+    exactly counts[i] windows of block i per epoch, shuffled together -- used instead of
+    WeightedRandomSampler when training.sampling.train_max_copy_pct caps the draws (capped_draws).
+    Block i is drawn as passes over fresh random permutations of its windows, so a window repeats
+    only once the whole block has been drawn: a dataset drawn c times out of n windows has exactly
+    max(0, c - n) repeats (the fewest possible), which is what the cap counts. A new order every
+    epoch, deterministic given the generator.
+    """
+    def __init__(self, dataset_sizes, counts, generator):
+        self.sizes, self.counts, self.generator = list(dataset_sizes), list(counts), generator
+
+    def __len__(self):
+        return sum(self.counts)
+
+    def __iter__(self):
+        offset, blocks = 0, []
+        for n, c in zip(self.sizes, self.counts):
+            if n and c:
+                passes = -(-c // n)
+                blocks.append(offset + torch.cat([torch.randperm(n, generator=self.generator)
+                                                  for _ in range(passes)])[:c])
+            offset += n
+        order = torch.cat(blocks)
+        return iter(order[torch.randperm(len(order), generator=self.generator)].tolist())
 
 
 class HoleCopiesDataset(data.Dataset):

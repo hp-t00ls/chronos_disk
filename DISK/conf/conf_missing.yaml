@@ -156,6 +156,9 @@ training: # a priori not to be changed
     mask: true
     factor: 100
   model_scheduler:
+    # lambdalr: learning_rate x rate every steps_epoch epochs (constant in practice below 500 epochs);
+    # linear: from learning_rate down to 0 over the run's epochs, no warmup (Chronos-2's fine-tuning
+    # schedule); transformer: warmup then decay (see TransformerLRScheduler).
     type: lambdalr
     steps_epoch: 500
     rate: 0.95
@@ -226,6 +229,14 @@ training: # a priori not to be changed
     # (Runs from before this split have a single hole_copies, meaning both.)
     train_hole_copies: false
     val_hole_copies: false
+    # Cap on the repeats balancing creates in training: at most this % of a dataset's draws per epoch
+    # may be repeats of its windows (50 = each window drawn at most twice per epoch, 0 = at most once),
+    # so a small dataset up-weighted by train_alpha isn't seen so often that it is overfitted. A capped
+    # dataset's draws beyond the cap are dropped, not given to the others: the epoch gets shorter
+    # (fewer steps than epoch_steps). Drawn window by window without repeats until a dataset's windows
+    # run out, so the repeats are exactly what the cap allows. Only with several datasets (train_alpha).
+    # null = no cap. Validation is not capped (val_hole_copies only re-weights the eval RMSE).
+    train_max_copy_pct: null
   # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
   # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
   # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every
@@ -250,6 +261,11 @@ training: # a priori not to be changed
   early_stopping:
     enabled: true  # TOCHANGE: set true to enable
     patience: 30  # eval-epochs with no improvement (beyond min_delta) before stopping
+    # The same patience in optimizer steps: replaces patience when set. Independent of the epoch size
+    # (epoch_steps, dataset size, training.sampling.train_max_copy_pct), so runs whose epochs differ
+    # get the same patience. Still checked at evals: training stops at the first eval at least
+    # patience_steps after the last new best. null = patience (in eval-epochs).
+    patience_steps: null
     min_delta: 3e-5  # minimum eval-RMSE improvement (in your data's coordinate units, e.g. mm/px) to reset the patience counter
 
   # Compare this run against a reference run at the end of training. The epochs both runs have in

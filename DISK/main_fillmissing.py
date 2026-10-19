@@ -25,7 +25,8 @@ import h5py
 from DISK.utils import run_comparison
 from DISK.utils import training_perfs as perfs_record
 from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5_handles, set_dataset_epoch, read_h5_skeletons, \
-    FixedSubsetSampler, HoleCopiesDataset, CopyNumberingSampler, dataset_shares, balanced_pass, allocate_budget
+    FixedSubsetSampler, HoleCopiesDataset, CopyNumberingSampler, PerDatasetDrawSampler, dataset_shares, balanced_pass, \
+    allocate_budget, capped_draws
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses, loss_tag, drop_unused_quantile_levels
@@ -572,8 +573,13 @@ def my_app(_cfg: DictConfig) -> None:
     legacy_hole_copies = bool(sampling_cfg.get('hole_copies', False))
     train_hole_copies = bool(sampling_cfg.get('train_hole_copies', legacy_hole_copies)) if sampling_on else False
     val_hole_copies = bool(sampling_cfg.get('val_hole_copies', legacy_hole_copies)) if sampling_on else False
+    max_copy_pct = sampling_cfg.get('train_max_copy_pct', None) if sampling_on else None
     train_sizes = [len(d) for d in train_datasets]
     balancing = alpha is not None and len(train_datasets) > 1
+    if max_copy_pct is not None and not balancing:
+        logging.info('[sampling] training.sampling.train_max_copy_pct not used: it caps the repeats that balancing '
+                     'several datasets (train_alpha) creates.')
+        max_copy_pct = None
     if sampling_on and alpha is not None and not balancing:
         logging.info('[sampling] training.sampling.train_alpha/val_alpha not used: a single dataset has nothing '
                      'to balance (epoch_fraction and val_fraction still apply).')
@@ -584,7 +590,25 @@ def my_app(_cfg: DictConfig) -> None:
     n_per_epoch = (int(epoch_steps) * _cfg.training.batch_size if epoch_steps is not None
                    else max(1, int(round(epoch_fraction * one_pass))))
     train_sampler = val_sampler = None
-    if balancing:
+    # Draws per dataset per epoch; with train_max_copy_pct, a dataset whose share would repeat its
+    # windows more than allowed is cut to its cap, and the epoch shrinks by what it gave up.
+    drawn = [sh * n_per_epoch for sh in shares]
+    if max_copy_pct is not None:
+        drawn = capped_draws(n_per_epoch, shares, train_sizes, max_copy_pct)
+        if sum(drawn) < n_per_epoch:
+            batch = _cfg.training.batch_size
+            capped = ', '.join(f'{n} ({d} instead of {round(sh * n_per_epoch)})'
+                               for n, d, sh in zip(train_names, drawn, shares) if d < round(sh * n_per_epoch))
+            logging.warning(f'[epoch] train_max_copy_pct={max_copy_pct} drops {n_per_epoch - sum(drawn)} of the '
+                            f'{n_per_epoch} draws per epoch: {capped}. An epoch is now {math.ceil(sum(drawn) / batch)} '
+                            f'steps instead of {math.ceil(n_per_epoch / batch)}' +
+                            (f' (epoch_steps={epoch_steps})' if epoch_steps is not None else '') +
+                            ' -- evals come more often, and early-stopping patience (in epochs) covers fewer steps.')
+        n_per_epoch = sum(drawn)
+        train_sampler = PerDatasetDrawSampler(train_sizes, drawn, shuffle_generator or torch.Generator())
+        if train_hole_copies:
+            train_sampler = CopyNumberingSampler(train_sampler, sum(train_sizes))
+    elif balancing:
         weights = torch.cat([torch.full((n,), float(n) ** (alpha - 1), dtype=torch.float64) for n in train_sizes])
         train_sampler = torch.utils.data.WeightedRandomSampler(weights, n_per_epoch, replacement=True,
                                                                generator=shuffle_generator or torch.Generator())
@@ -593,12 +617,14 @@ def my_app(_cfg: DictConfig) -> None:
     elif n_per_epoch != sum(train_sizes):
         train_sampler = torch.utils.data.RandomSampler(combined_train_ds, replacement=False, num_samples=n_per_epoch,
                                                        generator=shuffle_generator or torch.Generator())
-    per_ds = ', '.join(f'{n}: {size} windows, {100 * sh:.1f}% of draws (each window ~{sh * n_per_epoch / size:.2f}x/epoch)'
-                       for n, size, sh in zip(train_names, train_sizes, shares))
+    per_ds = ', '.join(f'{n}: {size} windows, {100 * d / n_per_epoch:.1f}% of draws (each window ~{d / size:.2f}x/epoch)'
+                       for n, size, d in zip(train_names, train_sizes, drawn))
     epoch_size = (f'epoch_steps {epoch_steps} x batch_size {_cfg.training.batch_size}' if epoch_steps is not None
                   else f'epoch_fraction {epoch_fraction} x one balanced pass ({one_pass})')
+    if max_copy_pct is not None:
+        epoch_size += f', minus the draws train_max_copy_pct={max_copy_pct} drops'
     logging.info(f'[epoch] {n_per_epoch} train windows per epoch = {epoch_size} (alpha={alpha if balancing else None}, '
-                 f'train_hole_copies={train_hole_copies and balancing}): {per_ds}')
+                 f'train_hole_copies={train_hole_copies and balancing}, train_max_copy_pct={max_copy_pct}): {per_ds}')
 
     # Val: a fixed random subset per dataset (FixedSubsetSampler), val_fraction x one balanced pass
     # in total, split with the same shares as training (a dataset with fewer val windows than its
@@ -634,13 +660,13 @@ def my_app(_cfg: DictConfig) -> None:
         total_windows = sum(train_sizes)
         val_of = {n: (size, c, k, sc) for n, size, c, k, sc in zip(val_names, val_sizes, val_counts, val_copies, val_scored)}
         rows = [{'dataset': n, 'train_windows': size,
-                 'share_before_pct': 100 * size / total_windows, 'share_after_pct': 100 * sh,
-                 'change_x': sh / (size / total_windows), 'drawn_per_epoch': round(sh * n_per_epoch),
-                 'each_window_seen_per_epoch_x': sh * n_per_epoch / size,
+                 'share_before_pct': 100 * size / total_windows, 'share_after_pct': 100 * d / n_per_epoch,
+                 'change_x': (d / n_per_epoch) / (size / total_windows), 'drawn_per_epoch': round(d),
+                 'each_window_seen_per_epoch_x': d / size,
                  'val_windows': val_of.get(n, (None,) * 4)[0], 'val_windows_used': val_of.get(n, (None,) * 4)[1],
                  'val_copies': val_of.get(n, (None,) * 4)[2], 'val_windows_scored': val_of.get(n, (None,) * 4)[3],
                  'val_share_pct': 100 * val_of[n][3] / sum(val_scored) if n in val_of and sum(val_scored) else None}
-                for n, size, sh in zip(train_names, train_sizes, shares)]
+                for n, size, d in zip(train_names, train_sizes, drawn)]
         rows.append({'dataset': 'total', 'train_windows': total_windows, 'share_before_pct': 100,
                      'share_after_pct': 100, 'drawn_per_epoch': n_per_epoch, 'val_windows': sum(val_sizes),
                      'val_windows_used': sum(val_counts), 'val_windows_scored': sum(val_scored), 'val_share_pct': 100})
@@ -916,10 +942,22 @@ def my_app(_cfg: DictConfig) -> None:
     es_cfg = _cfg.training.get('early_stopping', None) or {}
     es_enabled = bool(es_cfg.get('enabled', False))
     es_patience = es_cfg.get('patience', 10)
+    # patience_steps: the same patience counted in optimizer steps, replacing patience when set --
+    # independent of the epoch size (epoch_steps, dataset size, train_max_copy_pct). Still checked
+    # at evals, so training stops at the first eval at least patience_steps after the best one.
+    es_patience_steps = es_cfg.get('patience_steps', None)
     es_min_delta = es_cfg.get('min_delta', 0.0)
+    if es_enabled:
+        steps_per_epoch = len(train_loader)
+        logging.info(f'[EARLY STOPPING] patience ' +
+                     (f'{int(es_patience_steps):,} steps (~{math.ceil(int(es_patience_steps) / steps_per_epoch)} '
+                      f'eval-epochs at {steps_per_epoch:,} steps/epoch)' if es_patience_steps is not None else
+                      f'{es_patience} eval-epochs (~{es_patience * steps_per_epoch:,} steps at {steps_per_epoch:,} '
+                      f'steps/epoch)') + f', min_delta {es_min_delta}')
     best_val_rmse = np.inf
     best_epoch = None
     epochs_since_improvement = 0
+    steps_at_best = 0  # total_steps_run (this launch) at the last new best; a resume counts from its start
     stop_training = False
 
     # ── Step 1: load model weights only, before optimizer exists ─────────────
@@ -1058,6 +1096,14 @@ def my_app(_cfg: DictConfig) -> None:
     )
     if _cfg.training.model_scheduler.type == 'lambdalr':
         model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
+    elif _cfg.training.model_scheduler.type == 'linear':
+        # Linear decay from learning_rate to 0 over this launch's epochs, no warmup -- what
+        # Chronos-2's Chronos2Pipeline.fit() uses for fine-tuning (lr_scheduler_type="linear").
+        # Stepped once per epoch, like lambdalr; the epoch count is the training loop's below.
+        decay_epochs = (math.ceil(int(_cfg.training.num_steps) / len(train_loader))
+                        if _cfg.training.get('num_steps', None) is not None else int(_cfg.training.epochs))
+        model_scheduler = optim.lr_scheduler.LambdaLR(
+            optimizer, lr_lambda=lambda e: max(0.0, 1.0 - e / decay_epochs))
     elif _cfg.training.model_scheduler.type == 'transformer':
         total_steps  = int(_cfg.training.num_steps) if _cfg.training.get('num_steps', None) is not None \
             else int(_cfg.training.epochs * len(train_loader))
@@ -1336,16 +1382,22 @@ def my_app(_cfg: DictConfig) -> None:
                     best_val_rmse = ave_rmse_eval
                     best_epoch = ith_epoch
                     epochs_since_improvement = 0
+                    steps_at_best = total_steps_run
                     is_new_best = True
                 else:
                     epochs_since_improvement += 1
                     is_new_best = False
                 logging.info(f'{"":>11}EvalRMSE {ave_rmse_eval:.6f} '
                              f'(best {best_val_rmse:.6f} @ epoch {best_epoch}, '
-                             f'{epochs_since_improvement} eval-epochs since improvement)')
-                if es_enabled and epochs_since_improvement >= es_patience:
+                             f'{epochs_since_improvement} eval-epochs / {total_steps_run - steps_at_best} steps '
+                             f'since improvement)')
+                patience_left = (total_steps_run - steps_at_best < int(es_patience_steps)
+                                 if es_patience_steps is not None else epochs_since_improvement < es_patience)
+                if es_enabled and not patience_left:
+                    patience_text = (f'{int(es_patience_steps):,} steps' if es_patience_steps is not None
+                                     else f'{es_patience} eval-epochs')
                     logging.info(f'[EARLY STOPPING] Eval RMSE has not improved by at least '
-                                 f'min_delta for {es_patience} eval-epochs (best={best_val_rmse:.6f} '
+                                 f'min_delta for {patience_text} (best={best_val_rmse:.6f} '
                                  f'@ epoch {best_epoch}). Stopping at epoch {ith_epoch}.')
                     stop_training = True
 
@@ -1591,7 +1643,8 @@ def my_app(_cfg: DictConfig) -> None:
     if resumed_at:
         own['resumed_at_epochs'] = resumed_at
     if stop_training:  # only written when early stopping actually ended the run
-        own['early_stop'] = {'patience': es_patience, 'min_delta': es_min_delta}
+        own['early_stop'] = ({'patience_steps': int(es_patience_steps)} if es_patience_steps is not None
+                             else {'patience': es_patience}) | {'min_delta': es_min_delta}
     if pre_training is None:
         training_perfs = {'total_training': {'n_params_total': total_params, **own}}
     else:
