@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import os
 import numpy as np
+from scipy.interpolate import CubicSpline, PchipInterpolator
 import math
 import logging
 import torch
@@ -618,25 +619,37 @@ def plot_save(plot_fct, save_bool=True, title='', only_png=False, outputdir=''):
             plt.close()
 
 
-def compute_interp(data_with_holes_np, mask_holes_np, keypoints, n_dim):
-    # do it all in numpy
-    linear_interp_data = np.copy(data_with_holes_np[..., :n_dim])
+def compute_interp(data_with_holes_np, mask_holes_np, keypoints, n_dim, kind='linear'):
+    """Fill every hole of each keypoint from that keypoint's observed frames, the no-training baselines.
+    kind='linear': a straight line from the frame just before the gap to the frame just after it;
+    kind='cubic': a cubic spline (scipy CubicSpline) through all of the keypoint's observed frames in
+    the window -- it can overshoot far across a long gap; kind='pchip': a shape-preserving cubic
+    (scipy PchipInterpolator) through the same frames, which never overshoots its neighbouring
+    observed values. A hole touching the first or last frame has no anchor on one side and is left as is."""
+    interp_data = np.copy(data_with_holes_np[..., :n_dim])
     for i_sample, (sample, mask_sample) in enumerate(zip(data_with_holes_np, mask_holes_np)):
         out = find_holes(mask_sample, keypoints, indep=True)
+        mask_2d = mask_sample[..., 0] if mask_sample.ndim == 3 else mask_sample  # (time, keypoints), 1 = hole
+        splines = {}
         for start, length, kpname in out:
             k = keypoints.index(kpname)
             if start == 0 or start + length >= len(sample):
                 print(f'[WARNING] cannot compute interpolation on the segment [{start}, {start + length}]')
                 continue
-            # if not np.all(sample[start - 1, k, :n_dim] != 0) or not np.all(sample[start + length, k, :n_dim] != 0):
-            # here prints when one of the coordinate before or after the hole is actually 0
-            #     print(sample[start - 1: start + length + 1, k, :3])
-            #     print('stop')
-            for i_dim in range(n_dim):
-                interp_ = np.linspace(sample[start - 1, k, i_dim],
-                                      sample[start + length, k, i_dim], length)
-                linear_interp_data[i_sample, start:start + length, k, i_dim] = interp_
-    return linear_interp_data
+            frames = np.arange(start, start + length)
+            if kind == 'linear':
+                # length + 2 points from anchor to anchor, the anchors themselves dropped
+                interp_data[i_sample, frames, k] = np.linspace(sample[start - 1, k, :n_dim],
+                                                               sample[start + length, k, :n_dim], length + 2)[1:-1]
+            elif kind in ('cubic', 'pchip'):
+                if k not in splines:
+                    observed = np.flatnonzero(mask_2d[:, k] == 0)
+                    spline = CubicSpline if kind == 'cubic' else PchipInterpolator
+                    splines[k] = spline(observed, sample[observed, k, :n_dim], axis=0)
+                interp_data[i_sample, frames, k] = splines[k](frames)
+            else:
+                raise ValueError(f"compute_interp: kind must be 'linear', 'cubic' or 'pchip', got {kind!r}")
+    return interp_data
 
 
 def find_holes(mask, keypoints, target_val=1, indep=True):

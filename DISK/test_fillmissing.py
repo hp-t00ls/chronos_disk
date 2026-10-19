@@ -19,7 +19,7 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 import h5py
 
-from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn
+from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, _leaf_datasets
 from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, read_constants_from_h5, load_proba_from_h5, \
     load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct, get_group_max_divider, \
     get_checkpoint_model_divider
@@ -342,12 +342,14 @@ def evaluate(_cfg: DictConfig) -> None:
     # assignment, or a separately-computed husl palette per function), so the same checkpoint
     # could render in a different color from one plot to the next. Sorted alphabetically (not by
     # evaluate.checkpoints order) so the mapping doesn't reshuffle if the config list is reordered.
-    # linear_interp is always pinned to grey, matching the convention barplot_RMSE_keypoint
-    # already used before this.
+    # The no-training baselines are pinned to greys (linear_interp's grey matches the convention
+    # barplot_RMSE_keypoint already used before this).
     _sorted_model_names = sorted(model_name)
     _shared_palette = sns.color_palette('deep', n_colors=max(len(_sorted_model_names), 8))
     shared_model_colors = {name: _shared_palette[i] for i, name in enumerate(_sorted_model_names)}
     shared_model_colors['linear_interp'] = '#808080'
+    shared_model_colors['cubic_spline'] = '#B0B0B0'
+    shared_model_colors['pchip_spline'] = '#5A5A5A'
 
     for path, model in zip(paths_to_models, models):
         load_checkpoint(model, None, path, device)
@@ -449,9 +451,11 @@ def evaluate(_cfg: DictConfig) -> None:
     ]
 
     if _cfg.evaluate.original_coordinates:
-        # Pull the max_dist_bw_keypoints from the first valid training dataset we loaded
+        # max_dist_bw_keypoints of the first training dataset we loaded; an h5 dataset is a
+        # ConcatDataset of one dataset per skeleton config, each with its own -- the dataset's is the largest
         if primary_train_dataset is not None:
-            pck_final_threshold = primary_train_dataset.kwargs['max_dist_bw_keypoints'] * _cfg.evaluate.threshold_pck
+            max_dist = max(ds.kwargs['max_dist_bw_keypoints'] for ds in _leaf_datasets(primary_train_dataset))
+            pck_final_threshold = max_dist * _cfg.evaluate.threshold_pck
         else:
             logging.warning("No training dataset found to extract max_dist_bw_keypoints. Defaulting to fallback PCK threshold.")
             pck_final_threshold = 2 * np.sqrt(dataset_constants.DIVIDER) * _cfg.evaluate.threshold_pck
@@ -610,15 +614,22 @@ def evaluate(_cfg: DictConfig) -> None:
                     # Whole-window RMSE, one per sample and model: the shared training/eval implementation.
                     window_rmse_models = [window_rmse(out, full_data_np, reshaped_mask_holes) for out in x_outputs_np]
 
+                    # No-training baselines, scored like the models: each fills the holes from the keypoint's own
+                    # observed frames (see compute_interp). They need a frame on both sides of every hole, so
+                    # only run with add_missing.pad > 0 on both sides.
+                    baselines = {}
                     if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                        linear_interp_data = compute_interp(data_with_holes_np, mask_holes_np, ds_keypoints,
-                                                            dataset_constants.DIVIDER)
-                        rmse_linear_interp = np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
-                                                    axis=3)  # sum on the XYZ dimension, output shape (batch, time, keypoint)
-                        window_rmse_linear = window_rmse(linear_interp_data, full_data_np, reshaped_mask_holes)
-                        euclidean_distance_linear_interp = np.sqrt(np.sum(((linear_interp_data - full_data_np) ** 2) * reshaped_mask_holes,
-                                                    axis=3))  # sum on the XYZ dimension, output shape (batch, time, keypoint)
-                        pck_linear_interpolation = euclidean_distance_linear_interp <= pck_final_threshold
+                        for baseline_name, kind in (('linear_interp', 'linear'), ('cubic_spline', 'cubic'),
+                                                    ('pchip_spline', 'pchip')):
+                            filled = compute_interp(data_with_holes_np, mask_holes_np, ds_keypoints,
+                                                    dataset_constants.DIVIDER, kind=kind)
+                            sq_err = np.sum(((filled - full_data_np) ** 2) * reshaped_mask_holes, axis=3)  # (batch, time, keypoint)
+                            baselines[baseline_name] = dict(data=filled, sq_err=sq_err, euclidean=np.sqrt(sq_err),
+                                                            pck=np.sqrt(sq_err) <= pck_final_threshold,
+                                                            window_rmse=window_rmse(filled, full_data_np, reshaped_mask_holes))
+                        linear_interp_data = baselines['linear_interp']['data']  # the sample plots draw linear interpolation
+                        window_rmse_linear = baselines['linear_interp']['window_rmse']
+                        euclidean_distance_linear_interp = baselines['linear_interp']['euclidean']
 
                     coverage = [[]] * n_models
                     bandexcess = [[]] * n_models
@@ -681,19 +692,16 @@ def evaluate(_cfg: DictConfig) -> None:
                                 total_rmse['swap_length'].append(swap_length)
                                 total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
 
-                            if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
-                                mean_rmse_linear = np.sqrt(np.mean(rmse_linear_interp[slice_]))
-                                mean_euclidean_linear = np.mean(euclidean_distance_linear_interp[slice_])
-                                mean_pck_linear = np.sum(pck_linear_interpolation[slice_] * mask_holes_np[slice_])\
-                                                / np.sum(mask_holes_np[slice_])
+                            for baseline_name, b in baselines.items():
                                 total_rmse['id_sample'].append(id_sample)
                                 total_rmse['id_hole'].append(id_hole)
                                 total_rmse['keypoint'].append(o[2])
-                                total_rmse['method'].append('linear_interp')
-                                total_rmse['method_param'].append('linear_interp')
-                                total_rmse['RMSE'].append(mean_rmse_linear)
-                                total_rmse['MPJPE'].append(mean_euclidean_linear)
-                                total_rmse[pck_name].append(mean_pck_linear)
+                                total_rmse['method'].append(baseline_name)
+                                total_rmse['method_param'].append(baseline_name)
+                                total_rmse['RMSE'].append(np.sqrt(np.mean(b['sq_err'][slice_])))
+                                total_rmse['MPJPE'].append(np.mean(b['euclidean'][slice_]))
+                                total_rmse[pck_name].append(np.sum(b['pck'][slice_] * mask_holes_np[slice_])
+                                                            / np.sum(mask_holes_np[slice_]))
                                 total_rmse['mean_uncertainty'].append(np.nan)
                                 total_rmse['length_hole'].append(o[1])
                                 total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
@@ -702,16 +710,16 @@ def evaluate(_cfg: DictConfig) -> None:
                             id_hole += 1
 
                         ## the sample as a whole, not hole by hole
-                        if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
+                        for baseline_name, b in baselines.items():
                             total_rmse['id_sample'].append(id_sample)
                             total_rmse['id_hole'].append(-1)
                             total_rmse['keypoint'].append('all')
-                            total_rmse['method'].append('linear_interp')
-                            total_rmse['method_param'].append('linear_interp')
-                            total_rmse['RMSE'].append(window_rmse_linear[i_sample_in_batch])
-                            total_rmse['MPJPE'].append(np.sum(euclidean_distance_linear_interp[i_sample_in_batch]) / n_missing[i_sample_in_batch])
+                            total_rmse['method'].append(baseline_name)
+                            total_rmse['method_param'].append(baseline_name)
+                            total_rmse['RMSE'].append(b['window_rmse'][i_sample_in_batch])
+                            total_rmse['MPJPE'].append(np.sum(b['euclidean'][i_sample_in_batch]) / n_missing[i_sample_in_batch])
                             total_rmse[pck_name].append(
-                                np.sum(pck_linear_interpolation[i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) /
+                                np.sum(b['pck'][i_sample_in_batch] * mask_holes_np[i_sample_in_batch]) /
                                 n_missing[i_sample_in_batch])
                             total_rmse['mean_uncertainty'].append(np.nan)
                             total_rmse['length_hole'].append(n_missing[i_sample_in_batch])
@@ -848,8 +856,9 @@ def evaluate(_cfg: DictConfig) -> None:
 
         def get_short_label(name):
             """Extract short model name from method_param"""
-            if 'linear_interp' in name:
-                return 'linear_interp'
+            for baseline_name in ('linear_interp', 'cubic_spline', 'pchip_spline'):
+                if baseline_name in name:
+                    return baseline_name
             for model_type in ['hierarchical_disk', 'chronos_disk', 'transformer', 'pk_encoder', 'gru']:
                 idx = name.rfind(model_type)
                 if idx != -1:
@@ -1036,8 +1045,8 @@ def evaluate(_cfg: DictConfig) -> None:
         
         # Sort using same sort_key as RMSE plots
         def sort_key(label):
-            if label == 'linear_interp':
-                return ('0', '')
+            if label in ('linear_interp', 'cubic_spline', 'pchip_spline'):
+                return ('0', label)
             elif label == 'transformer':
                 return ('1', '')
             else:
