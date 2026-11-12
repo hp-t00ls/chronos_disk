@@ -530,6 +530,8 @@ class ParentDataset(data.Dataset):
         self.data_dict = {}
         self.file_path = file
         self.group_name = group_name
+        # 'train' / 'val' / 'test' (or 'fulllength_train', ...): training-only augmentations key on it
+        self.split = group_name.split('/', 1)[0] if group_name else os.path.basename(file).split('_', 1)[0]
         # Identity used to route this sample's loss back to the right dataset when several
         # datasets/configs are trained together (dataset.group): the outer dataset name (its
         # folder under datasets/) plus, for h5, the config sub-group within it, since a single
@@ -660,6 +662,7 @@ class ParentDataset(data.Dataset):
                             'index': index,
                             'epoch': self.epoch.value,
                             'copy': kwargs.get('copy', 0),  # HoleCopiesDataset: which hole draw of this window
+                            'split': self.split,
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})
@@ -699,6 +702,8 @@ class ParentDataset(data.Dataset):
             torch_barycenter = torch.from_numpy(self.kwargs['VI_barycenter']).type(torch.float)
             output['VI_angle'] = torch_angle
             output['VI_barycenter'] = torch_barycenter
+        if 'rot_angle' in self.kwargs:  # RandomRotation, for untransform
+            output['rot_angle'] = torch.tensor([self.kwargs['rot_angle']], dtype=torch.float)
 
         if x_supp is not None and len(x_supp) > 0:
             output['x_supp'] = torch.from_numpy(x_supp[0]).type(torch.float)

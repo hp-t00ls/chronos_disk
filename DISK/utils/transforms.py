@@ -102,6 +102,14 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
             )
             transforms.append(addmissing_transform)
 
+    rotation = _cfg.feed_data.transforms.get('rotation', 0)
+    if rotation:
+        if vi_mode != 'none':
+            raise ValueError("feed_data.transforms.rotation needs viewinvariant=none: "
+                             "ViewInvariant rotates every window back onto its body axis")
+        transforms.append(RandomRotation(proba=rotation, divider=divider, verbose=0, outputdir=outputdir,
+                                         seed=_cfg.feed_data.transforms.add_missing.get('seed', None)))
+
     if _cfg.feed_data.transforms.normalize:
         transforms.append(Normalize(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     if _cfg.feed_data.transforms.normalizecube:
@@ -424,6 +432,54 @@ class ViewInvariant_fixed(ViewInvariant):
                     angle = angle + np.pi
 
         return barycenter, A, index_vect, angle
+
+
+class RandomRotation(Transform):
+    """Augmentation as in BehaVERT (Shin et al., IJCV 2026, §3.3): rotate the window by a uniform
+    random angle about the vertical axis (in the x-y plane, the plane ViewInvariant works in).
+    Training windows only (kwargs['split'] ends with 'train'); val and test pass through untouched.
+    Rotates about the origin: NormalizeCube, which runs after, recentres the window anyway."""
+    def __init__(self, seed=None, **kwargs):
+        # See AddMissing_LengthProba.__init__ for what seed=None vs seed=<int> means.
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'RandomRotation'
+
+    @staticmethod
+    def rotate(x, angle):
+        c, s = np.cos(angle), np.sin(angle)
+        x_prime = np.array(x)
+        x_prime[..., 0] = c * x[..., 0] - s * x[..., 1]
+        x_prime[..., 1] = s * x[..., 0] + c * x[..., 1]
+        return x_prime
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        angle = 0.
+        if str(kwargs.get('split', '')).endswith('train'):
+            # salted (trailing 2) so the draw differs from AddMissing_LengthProba's and Swap2Kp's
+            copy = kwargs.get('copy', 0)
+            rng = np.random.default_rng([int(self.seed), int(kwargs.get('epoch', 0)), int(kwargs.get('index', 0)), 2]
+                                        + ([int(copy)] if copy else [])) \
+                if self.seed is not None else np.random.default_rng()
+            if rng.random() < self.proba:
+                angle = rng.uniform(0, 2 * np.pi)
+        kwargs['rot_angle'] = angle  # always set: self.kwargs persists from one sample to the next
+        if angle == 0.:
+            return x, x_supp, kwargs
+        return self.rotate(x, angle), tuple(self.rotate(xx, angle) for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        angle = kwargs.get('rot_angle', 0.)
+        if torch.is_tensor(angle):
+            angle = angle.detach().cpu().numpy()
+        angle = np.asarray(angle, dtype=float)
+        if not np.any(angle):
+            return x
+        if x.ndim == 4:  # batch, time, keypoints, 2D or 3D: one angle per window
+            angle = angle.reshape(-1, 1, 1)
+        return self.rotate(np.asarray(x), -angle)
 
 
 class NormalizeCube(Transform):

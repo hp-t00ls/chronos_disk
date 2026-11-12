@@ -326,6 +326,9 @@ feed_data:
     # from the window's direction of motion when it is straight enough. Evaluate a checkpoint with
     # the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
+    # probability of rotating a training window by a uniform random angle about the vertical axis
+    # (BehaVERT-style augmentation; val/test untouched). 0 = off. Needs viewinvariant: none.
+    rotation: 0
     normalize: false
     normalizecube: true
     swap: 0
