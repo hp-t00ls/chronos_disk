@@ -61,7 +61,11 @@ feed_data:
       # of process topology. Scoring several checkpoints in one evaluate.checkpoints=[...] call
       # already guarantees identical holes across those models without needing this.
       seed: null
-    viewinvariant: true
+    # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
+    # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
+    # from the window's direction of motion when it is straight enough. Evaluate a checkpoint with
+    # the mode it was trained with (auto_test forwards it).
+    viewinvariant: plain
     normalize: false
     normalizecube: true
     swap: false

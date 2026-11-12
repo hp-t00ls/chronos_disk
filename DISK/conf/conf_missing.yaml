@@ -321,7 +321,11 @@ feed_data:
       # n_cpus/batch_size/what-ran-before -- e.g. to compare a from-scratch run against a
       # fine-tune resumed from a checkpoint on the same dataset epoch-for-epoch.
       seed: 42
-    viewinvariant: true
+    # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
+    # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
+    # from the window's direction of motion when it is straight enough. Evaluate a checkpoint with
+    # the mode it was trained with (auto_test forwards it).
+    viewinvariant: plain
     normalize: false
     normalizecube: true
     swap: 0

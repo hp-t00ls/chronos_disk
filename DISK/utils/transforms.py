@@ -8,14 +8,30 @@ import logging
 from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 
+VIEW_INVARIANT_MODES = ('none', 'plain', 'fixed')
+
+
+def view_invariant_mode(value):
+    """feed_data.transforms.viewinvariant -> 'none' | 'plain' | 'fixed'.
+    Booleans are the original form of the flag: true = 'plain', false = 'none'."""
+    if isinstance(value, bool) or value is None:
+        return 'plain' if value else 'none'
+    if value not in VIEW_INVARIANT_MODES:
+        raise ValueError(f"feed_data.transforms.viewinvariant must be one of {VIEW_INVARIANT_MODES} "
+                         f"(or true/false), got {value!r}")
+    return value
+
+
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
     transforms = []
-    if _cfg.feed_data.transforms.viewinvariant:
-        transforms.append(ViewInvariant(proba=1, divider=divider, verbose=0, 
-                                        index_frame=int(length_input_seq / 2),
-                                        outputdir=outputdir))
+    vi_mode = view_invariant_mode(_cfg.feed_data.transforms.viewinvariant)
+    if vi_mode != 'none':
+        vi_class = ViewInvariant_fixed if vi_mode == 'fixed' else ViewInvariant
+        transforms.append(vi_class(proba=1, divider=divider, verbose=0,
+                                   index_frame=int(length_input_seq / 2),
+                                   outputdir=outputdir))
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
         d_name = dataset_name if dataset_name else _cfg.dataset.name
