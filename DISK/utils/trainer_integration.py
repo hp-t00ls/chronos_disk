@@ -1,19 +1,25 @@
 """
-Hugging Face `transformers.Trainer` integration for DISK -- Phase 0+1+2+3.
+Hugging Face `transformers.Trainer` integration for DISK.
 
 The loss/model/eval numerics are NOT reimplemented here: DISKTrainer.compute_loss calls
 feed_forward() directly (it already returns a ready-to-backprop scalar loss via
 apply_model -> _loss), and DISKTrainer.evaluate() calls train_fillmissing's
 compute_loss() (the full-DataLoader eval helper -- aliased on import to avoid confusion with
-Trainer.compute_loss, an unrelated per-batch method) directly. Only the orchestration layer
-(loop, scheduling, dataset reseeding, checkpointing, reporting, FLOP measurement) is new code,
-ported from DISK/main_fillmissing.py's hand-rolled loop. See
-/home/hippolyte/.claude/plans/squishy-herding-stroustrup.md for the Phase 0+1 design rationale
-(Phase 2/3 extend that same design, not re-planned separately).
+Trainer.compute_loss, an unrelated per-batch method) directly. The data is main_fillmissing.py's too:
+DISKTrainer is handed the train/val DataLoaders build_loaders made (training.sampling's samplers, hole
+copies, fixed val subset) and returns them from get_train_dataloader/get_eval_dataloader. Only the
+orchestration layer (loop, scheduling, dataset reseeding, checkpointing, reporting, FLOP measurement)
+is Trainer's, made to match main_fillmissing.py's hand-rolled loop: no eval after the first epoch, the
+best checkpoint and early stopping on main_fillmissing.py's min_delta / patience / patience_steps rules
+(not Trainer's EarlyStoppingCallback), training.num_steps as max_steps, training.comparison.save_reached,
+and training_perfs.json in its layout (DISK/utils/training_perfs.py).
 
-Known, disclosed simplifications relative to main_fillmissing.py's loop (not silently dropped):
-  - No checkpoint-resume support (training.load) -- main_fillmissing_trainer.py refuses to start
-    if it's set. No "ragged history" merge logic in report-file writing as a result.
+Not ported (main_fillmissing.py only):
+  - Loading a checkpoint (training.load): no resume, no transfer -- main_fillmissing_trainer.py refuses
+    to start if it is set. LoRA (network.lora.rank) is applied as in main_fillmissing.py, from scratch.
+  - auto_test (the post-training subprocess call into test_fillmissing.py) and the end-of-run plots --
+    run DISK/test_fillmissing.py manually against the saved checkpoint.
+  - The data sanity-check tables (training.do_sanity_check).
   - Per-keypoint TensorBoard scalars use Trainer's own global_step as the x-axis (via self.log),
     not epoch number like the old loop's writer.add_scalar(..., global_step=ith_epoch) -- Trainer
     owns TensorBoard logging once report_to=["tensorboard"] is set, and repurposing its writer
@@ -21,17 +27,13 @@ Known, disclosed simplifications relative to main_fillmissing.py's loop (not sil
     x-axis match.
   - Report files are flushed after every write instead of the old "close/reopen every 50 epochs"
     batching -- simpler, and eval epochs are infrequent enough that this isn't a real cost.
-  - auto_test (the post-training subprocess call into test_fillmissing.py) is NOT ported --
-    run DISK/test_fillmissing.py manually against the saved checkpoint if needed.
-  - The old loop's "skip evaluating right after the very first epoch" quirk
-    (main_fillmissing.py:1134, `ith_epoch != start_epoch`) is not replicated -- Trainer's
-    eval_strategy="epoch" evaluates every epoch including the first. Harmless, previously
-    confirmed in Phase 1 parity testing.
 """
 import contextlib
 import json
 import logging
+import math
 import os
+import time
 
 import numpy as np
 import torch
@@ -43,11 +45,12 @@ from DISK.utils.dataset_utils import set_dataset_epoch
 from DISK.utils.train_fillmissing import feed_forward
 from DISK.utils.train_fillmissing import compute_loss as run_full_eval_loop
 from DISK.utils import run_comparison
-from DISK.utils.utils import save_checkpoint, loss_tag
+from DISK.utils import training_perfs as perfs_record
+from DISK.utils.utils import save_checkpoint, loss_tag, timeSince
 
 # Fields chronos_collate_fn attaches to a batch dict beyond X/x_supp/mask_holes, passed through
 # to feed_forward untouched when present (absent entirely for non-chronos_disk backbones).
-_EXTRA_KWARG_KEYS = ('group_ids', 'attention_mask', 'channel_mask', 'batch_kp_names', 'batch_dataset_names')
+_EXTRA_KWARG_KEYS = ('group_ids', 'attention_mask', 'channel_mask', 'location', 'frame_rate', 'target_mask', 'batch_kp_names', 'batch_dataset_names')
 
 
 class DISKTrainer(Trainer):
@@ -56,12 +59,18 @@ class DISKTrainer(Trainer):
     checkpointing/reporting/FLOP-tracking behavior via method overrides
     (see module docstring for exactly what is and isn't ported)."""
 
-    def __init__(self, *args, n_dim, disk_cfg, criterion_seq,
+    def __init__(self, *args, train_loader, val_loader, n_dim, disk_cfg, criterion_seq,
                  dataset_group=None, dataset_constants=None, outputdir=None,
-                 keep_every_n_best_epochs=None, comparison_reference=None,
+                 keep_every_n_best_epochs=None, comparison_reference=None, reached_targets=(),
                  flop_remeasure_every_n_steps=None, is_multi_skeleton=False,
-                 print_every=1, **kwargs):
+                 print_every=1, n_epochs=None, n_params_total=None, **kwargs):
         super().__init__(*args, **kwargs)
+        if not isinstance(self.lr_scheduler, EpochStepScheduler):
+            raise TypeError('DISKTrainer takes its scheduler wrapped in EpochStepScheduler')
+        self.add_callback(_EpochEndSchedulerStep(self.lr_scheduler))
+        # main_fillmissing.build_loaders' DataLoaders, returned by get_train/eval_dataloader below
+        self.train_loader = train_loader
+        self.val_loader = val_loader
         self.n_dim = n_dim
         self.disk_cfg = disk_cfg
         # Loss tags carry the objective's name (see loss_tag): different objectives' loss values
@@ -73,17 +82,31 @@ class DISKTrainer(Trainer):
         self.outputdir = outputdir or self.args.output_dir
         self.keep_every_n_best_epochs = keep_every_n_best_epochs
         self.comparison_reference = comparison_reference
+        self.reached_targets = list(reached_targets)
+        self.reached_reference = []
+        self.n_epochs = n_epochs
+        self.n_params_total = n_params_total
         self.flop_remeasure_every_n_steps = flop_remeasure_every_n_steps
         self.is_multi_skeleton = is_multi_skeleton
         self.print_every = print_every
         es_cfg = disk_cfg.training.get('early_stopping', None) or {}
+        self._es_enabled = bool(es_cfg.get('enabled', False))
+        self._es_patience = es_cfg.get('patience', 10)
+        self._es_patience_steps = es_cfg.get('patience_steps', None)
         self._es_min_delta = es_cfg.get('min_delta', 0.0)
 
-        # min_delta-based "is this the best checkpoint" bookkeeping (main_fillmissing.py:855-862)
-        # -- always runs, independent of whether EarlyStoppingCallback is attached.
+        # main_fillmissing.py's min_delta-based "is this the best checkpoint" bookkeeping -- always
+        # runs; early_stopping.enabled only gates whether patience stops training.
         self.best_val_rmse = float('inf')
         self.best_epoch = None
         self.n_best_epochs_seen = 0
+        self._epochs_since_improvement = 0
+        self._steps_at_best = 0
+        self._stop_training = False
+        # The 1-based epoch being trained (main_fillmissing.py's ith_epoch), set by training_step:
+        # int(self.state.epoch) is off by one at the eval of a last epoch cut short by max_steps.
+        self._ith_epoch = 0
+        self._start_time = None
 
         # FLOP tracking (main_fillmissing.py:813-833, 1050-1084)
         self._flops_per_step = None
@@ -112,6 +135,15 @@ class DISKTrainer(Trainer):
         # each, see _report_filename); columns frozen the first time each dataset is seen.
         self._report_columns = {}
         self._file_outputs = {}
+
+    # ------------------------------------------------------------------------------ data --
+
+    def get_train_dataloader(self):
+        # Batches stay on the CPU here; Trainer's _prepare_inputs moves them to args.device.
+        return self.train_loader
+
+    def get_eval_dataloader(self, eval_dataset=None):
+        return self.val_loader
 
     # ------------------------------------------------------------------ loss / eval numerics --
 
@@ -163,6 +195,10 @@ class DISKTrainer(Trainer):
         # chronos_disk), which doesn't fit Trainer's default
         # evaluation_loop -> compute_metrics(EvalPrediction(predictions, label_ids)) flat-array
         # contract. Reuse the existing, already-correct full-loader eval helper directly instead.
+        # Evaluated as in main_fillmissing.py's loop: every print_every epochs, never after the first.
+        ith_epoch = self._ith_epoch
+        if ith_epoch % self.print_every != 0 or ith_epoch == 1:
+            return {}
         self.model.eval()
         eval_dataloader = self.get_eval_dataloader(eval_dataset)
         with torch.no_grad():
@@ -176,17 +212,19 @@ class DISKTrainer(Trainer):
             f'{metric_key_prefix}_loss_original': loss_original,
         }
 
-        ith_epoch = int(self.state.epoch or 0)
-        if ith_epoch % self.print_every == 0:
-            self._report_and_checkpoint(ith_epoch, ave_loss, ave_rmse, loss_per_kp, rmse_per_kp)
+        self._report_and_checkpoint(ith_epoch, ave_loss, ave_rmse, loss_per_kp, rmse_per_kp)
 
         self.log(metrics)
         self.control = self.callback_handler.on_evaluate(self.args, self.state, self.control, metrics)
+        if self._stop_training:
+            self.control.should_training_stop = True
         return metrics
 
     # --------------------------------------------------------------------------- FLOP tracking --
 
     def training_step(self, model, inputs, num_items_in_batch=None):
+        # self.state.epoch is in [e, e+1) during the steps of 0-based epoch e
+        self._ith_epoch = int(self.state.epoch or 0) + 1
         # Epoch-boundary detection for _flops_per_epoch_totals, same self.state.epoch-truncation
         # trick compute_loss uses for its own train accumulators: self.state.epoch is a fractional
         # epoch progress that ticks over an integer exactly at each epoch boundary.
@@ -217,6 +255,10 @@ class DISKTrainer(Trainer):
                 f'[FLOP remeasure @ step {self._total_steps_run}] {self._flops_per_step:,} '
                 f'FLOPs/step (forward+backward, {self._flops_measured_n_rows} rows across '
                 f'{n_samples_this_step} samples)')
+
+        # Same safety net as main_fillmissing.py: a NaN scan of the weights every 100 steps.
+        if self._total_steps_run % 100 == 0 and torch.stack([torch.isnan(p).any() for p in model.parameters()]).any():
+            raise ValueError('[DISKTrainer] Nans in the model weights after optimizer step')
 
         self._total_steps_run += 1
         if self._flops_per_step is not None:
@@ -254,13 +296,32 @@ class DISKTrainer(Trainer):
 
         logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
         logging.info(f'{"":>11}TrainRMSE {ave_rmse_train:.6f} EvalRMSE {ave_rmse_eval:.6f} ')
+        if self.n_epochs:
+            logging.info(f'{"":>11}Time since beginning: {timeSince(self._start_time, (ith_epoch - 1) / self.n_epochs)} '
+                         f'-- Completed: {(ith_epoch - 1) / self.n_epochs * 100:.1f}% \n')
 
         is_new_best = False
         if ave_rmse_eval < self.best_val_rmse - self._es_min_delta:
             self.best_val_rmse = ave_rmse_eval
             self.best_epoch = ith_epoch
+            self._epochs_since_improvement = 0
+            self._steps_at_best = self._total_steps_run
             is_new_best = True
-        logging.info(f'{"":>11}EvalRMSE {ave_rmse_eval:.6f} (best {self.best_val_rmse:.6f} @ epoch {self.best_epoch})')
+        else:
+            self._epochs_since_improvement += 1
+        logging.info(f'{"":>11}EvalRMSE {ave_rmse_eval:.6f} '
+                     f'(best {self.best_val_rmse:.6f} @ epoch {self.best_epoch}, '
+                     f'{self._epochs_since_improvement} eval-epochs / {self._total_steps_run - self._steps_at_best} steps '
+                     f'since improvement)')
+        patience_left = (self._total_steps_run - self._steps_at_best < int(self._es_patience_steps)
+                         if self._es_patience_steps is not None else self._epochs_since_improvement < self._es_patience)
+        if self._es_enabled and not patience_left:
+            patience_text = (f'{int(self._es_patience_steps):,} steps' if self._es_patience_steps is not None
+                             else f'{self._es_patience} eval-epochs')
+            logging.info(f'[EARLY STOPPING] Eval RMSE has not improved by at least '
+                         f'min_delta for {patience_text} (best={self.best_val_rmse:.6f} '
+                         f'@ epoch {self.best_epoch}). Stopping at epoch {ith_epoch}.')
+            self._stop_training = True
 
         tb_log = {f'{self._loss_tb}/train': ave_loss_train, f'{self._loss_tb}/eval': ave_loss_eval,
                   'RMSE/train': ave_rmse_train, 'RMSE/eval': ave_rmse_eval, 'LearningRate': lr}
@@ -335,15 +396,43 @@ class DISKTrainer(Trainer):
                                  scheduler=self.lr_scheduler, cfg=self.disk_cfg)
                 logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
 
+        # training.comparison.save_reached, as main_fillmissing.py: the first eval at or below each
+        # target keeps its own checkpoint (model_reached_<factor>x_epoch<N>, never deleted), with the
+        # steps and FLOPs this run needed to get there.
+        done = {r['factor'] for r in self.reached_reference}
+        for target in self.reached_targets:
+            if target['factor'] in done or ave_rmse_eval > target['threshold']:
+                continue
+            reached = {**target, 'epoch': ith_epoch, 'eval_rmse': float(ave_rmse_eval),
+                       'steps': self._total_steps_run,
+                       'flops': self._total_training_flops_accum if self._flops_per_step is not None else None}
+            self.reached_reference.append(reached)
+            reached_path = os.path.join(self.outputdir, f"model_reached_{target['factor']:.2f}x_epoch{ith_epoch}")
+            save_checkpoint(self.model, ith_epoch, self.optimizer,
+                            {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train,
+                             'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval,
+                             'lr': lr, 'reached_reference': reached},
+                            reached_path, scheduler=self.lr_scheduler, cfg=self.disk_cfg)
+            logging.info(f"[COMPARISON] Eval RMSE {ave_rmse_eval:.6f} reached {target['factor']:.2f}x the "
+                         f"reference best ({target['threshold']:.6f}) at epoch {ith_epoch}, "
+                         f"step {reached['steps']}: kept {os.path.basename(reached_path)}")
+
     # ------------------------------------------------------------------------------- lifecycle --
 
     def train(self, *args, **kwargs):
+        self._start_time = time.time()
+        if self._es_enabled:
+            logging.info('[EARLY STOPPING] patience ' +
+                         (f'{int(self._es_patience_steps):,} steps (~{math.ceil(int(self._es_patience_steps) / len(self.train_loader))} '
+                          f'eval-epochs at {len(self.train_loader):,} steps/epoch)' if self._es_patience_steps is not None else
+                          f'{self._es_patience} eval-epochs (~{self._es_patience * len(self.train_loader):,} steps at '
+                          f'{len(self.train_loader):,} steps/epoch)') + f', min_delta {self._es_min_delta}')
         result = super().train(*args, **kwargs)
         self._finalize()
         return result
 
     def _finalize(self):
-        ith_epoch = int(self.state.epoch or 0)
+        ith_epoch = self._ith_epoch
         # training_step's epoch-boundary check only flushes a completed epoch's total once the
         # *next* epoch starts -- there is no "epoch N+1 begins" event after the last epoch, so
         # its total is still sitting unflushed in the running accumulator. Flush it here.
@@ -363,33 +452,31 @@ class DISKTrainer(Trainer):
             os.path.join(self.outputdir, f'model_last_epoch{ith_epoch}'),
             scheduler=self.lr_scheduler, cfg=self.disk_cfg)
 
-        n_params_total = sum(p.numel() for p in self.model.parameters())
+        # training_perfs.json as main_fillmissing.py writes it for a run that loaded no checkpoint
+        # ('total_training' only; layout: DISK/utils/training_perfs.py).
         n_params_trainable = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
-        epochs_completed = max(1, ith_epoch)
-        training_perfs = {
-            'n_params_total': n_params_total,
+        own_flops = self._total_training_flops_accum if self._flops_per_step is not None else None
+        own = {
             'n_params_trainable': n_params_trainable,
             'flops_per_step': self._flops_per_step,
             'flops_per_step_avg': float(np.mean(self._flops_per_step_measurements)) if self._flops_per_step_measurements else None,
             'flops_per_step_std': float(np.std(self._flops_per_step_measurements)) if self._flops_per_step_measurements else None,
             'flops_per_sample_avg': float(np.mean(self._flops_per_sample_measurements)) if self._flops_per_sample_measurements else None,
             'flops_per_sample_std': float(np.std(self._flops_per_sample_measurements)) if self._flops_per_sample_measurements else None,
-            'flops_per_epoch_avg': (self._total_training_flops_accum / epochs_completed) if self._flops_per_step is not None else None,
+            'flops_per_epoch_avg': own_flops / max(1, ith_epoch) if own_flops is not None else None,
             'flops_per_epoch_std': float(np.std(self._flops_per_epoch_totals)) if self._flops_per_epoch_totals else None,
             'total_steps_run': self._total_steps_run,
-            'total_training_flops': self._total_training_flops_accum if self._flops_per_step is not None else None,
-            # No checkpoint loading on this path (main_fillmissing_trainer.py refuses training.load),
-            # so every run is a from-scratch 'total_training'.
+            'total_training_flops': own_flops,
             'final_epoch': ith_epoch,
             'best_epoch': self.best_epoch,
             'best_val_rmse': self.best_val_rmse,
+            **({'reached_reference': self.reached_reference} if self.reached_targets or self.reached_reference else {}),
         }
-        es_cfg = self.disk_cfg.training.get('early_stopping', None) or {}
-        # only written when early stopping actually ended the run
-        if bool(es_cfg.get('enabled', False)) and ith_epoch < self.disk_cfg.training.epochs:
-            training_perfs['early_stop'] = {'patience': es_cfg.get('patience', 10), 'min_delta': es_cfg.get('min_delta', 0.0)}
-        training_perfs = {'total_training': training_perfs}  # layout: DISK/utils/training_perfs.py
-        with open(os.path.join(self.outputdir, 'training_perfs.json'), 'w') as f:
+        if self._stop_training:  # only written when early stopping actually ended the run
+            own['early_stop'] = ({'patience_steps': int(self._es_patience_steps)} if self._es_patience_steps is not None
+                                 else {'patience': self._es_patience}) | {'min_delta': self._es_min_delta}
+        training_perfs = {'total_training': {'n_params_total': self.n_params_total, **own}}
+        with open(os.path.join(self.outputdir, perfs_record.FILENAME), 'w') as f:
             json.dump(training_perfs, f, indent=2)
         # After training_perfs.json: the comparison reads this run's FLOPs/steps back from it.
         run_comparison.write_end_of_run(self.disk_cfg, self.outputdir, self.comparison_reference)
@@ -428,17 +515,36 @@ class DatasetEpochCallback(TrainerCallback):
         set_dataset_epoch(self.eval_dataset, phase_epoch)
 
 
-def build_lambdalr_step_fn(rate, steps_epoch, steps_per_epoch):
-    """Step-indexed equivalent of main_fillmissing.py's epoch-indexed LambdaLR lambda.
+class EpochStepScheduler:
+    """main_fillmissing.build_scheduler's scheduler, stepped once per epoch as main_fillmissing.py steps it.
+    Trainer calls step() after every optimizer step; that is a no-op here, and _EpochEndSchedulerStep
+    steps the wrapped scheduler at each epoch's end, before that epoch's eval -- so every step's
+    learning rate, and the one each eval reports, are main_fillmissing.py's, a last epoch cut short by
+    training.num_steps included. (An object with a step() method is also what keeps accelerate from
+    wrapping it in its own per-step scheduler.)"""
 
-    Trainer calls lr_scheduler.step() once per optimizer step (every batch) when a custom
-    (optimizer, scheduler) tuple is passed via the Trainer constructor's `optimizers=` arg --
-    not once per epoch like the current hand-rolled loop (main_fillmissing.py:1120). Flooring
-    global_step down to whole epochs before applying the original rate**(epoch // steps_epoch)
-    formula reproduces identical LR values at every epoch boundary despite being called every
-    batch instead of every epoch.
-    """
-    def lr_lambda(global_step):
-        ith_epoch = global_step // steps_per_epoch
-        return rate ** (ith_epoch // steps_epoch)
-    return lr_lambda
+    def __init__(self, scheduler):
+        self.scheduler = scheduler
+
+    def step(self, *args, **kwargs):
+        pass
+
+    def epoch_step(self):
+        self.scheduler.step()
+
+    def get_last_lr(self):
+        return self.scheduler.get_last_lr()
+
+    def state_dict(self):
+        return self.scheduler.state_dict()
+
+    def load_state_dict(self, state_dict):
+        self.scheduler.load_state_dict(state_dict)
+
+
+class _EpochEndSchedulerStep(TrainerCallback):
+    def __init__(self, scheduler):
+        self.scheduler = scheduler
+
+    def on_epoch_end(self, args, state, control, **kwargs):
+        self.scheduler.epoch_step()

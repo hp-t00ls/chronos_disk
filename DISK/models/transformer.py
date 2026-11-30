@@ -6,6 +6,7 @@ from omegaconf import DictConfig
 from DISK.models.transformer_utils import EncoderLayer, Normalization, LearnablePositionalEncoding, \
     FixedPositionalEncoding
 from DISK.models.distribution_head import NormalOutput
+from DISK.utils.transforms import N_LOCATION_FEATURES
 from DISK.models.transformer_utils import ChronosRMSNorm, ChronosMHA, ChronosFeedForward, _get_activation_fn
 
 class InputEncoding(nn.Module):
@@ -257,7 +258,8 @@ class HierarchicalDISK(nn.Module):
     
 ###### The following classes are for the Chronos2-style transformer, which uses RMSNorm and RoPE. ######
 class TimeSelfAttention(nn.Module):
-    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, use_rope=False, rope_theta=10000):
+    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, use_rope=False, rope_theta=10000,
+                 qk_norm=False):
         super().__init__()
         self.layer_norm = ChronosRMSNorm(d_model, eps=layer_norm_eps)
         self.self_attention = ChronosMHA(
@@ -266,6 +268,7 @@ class TimeSelfAttention(nn.Module):
             dropout=dropout,
             use_rope=use_rope,  
             rope_theta=rope_theta,
+            qk_norm=qk_norm,
         )
         self.dropout = nn.Dropout(dropout)
 
@@ -280,7 +283,7 @@ class TimeSelfAttention(nn.Module):
 
 
 class GroupSelfAttention(nn.Module):
-    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6):
+    def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, qk_norm=False):
         super().__init__()
         self.layer_norm = ChronosRMSNorm(d_model, eps=layer_norm_eps)
         self.self_attention = ChronosMHA(
@@ -288,6 +291,7 @@ class GroupSelfAttention(nn.Module):
             num_heads=num_heads,
             dropout=dropout,
             use_rope=False,
+            qk_norm=qk_norm,
         )
         self.dropout = nn.Dropout(dropout)
 
@@ -336,6 +340,7 @@ class AlternSTBlock(nn.Module):
         layer_norm_eps: float = 1e-6,
         use_rope: bool = False,
         rope_theta: float = 10000,
+        qk_norm: bool = False,
         group_attn_mode: str = 'multivariate',
         n_keypoints: int = None,
         device: str = "cpu",
@@ -350,6 +355,7 @@ class AlternSTBlock(nn.Module):
             num_heads=num_heads,
             dropout=dropout,
             layer_norm_eps=layer_norm_eps,
+            qk_norm=qk_norm,
         ).to(device)
 
         self.time_attn = TimeSelfAttention(
@@ -359,6 +365,7 @@ class AlternSTBlock(nn.Module):
             layer_norm_eps=layer_norm_eps,
             use_rope=use_rope,
             rope_theta=rope_theta,
+            qk_norm=qk_norm,
         ).to(device)
              
         self.ffn = ChronosFeedForward(
@@ -368,11 +375,15 @@ class AlternSTBlock(nn.Module):
             dropout=dropout,
         ).to(device)
 
-    def forward(self, x, T, group_ids, time_attention_mask=None, group_buckets=None, group_time_mask=None):
+    def forward(self, x, T, group_ids, time_attention_mask=None, group_buckets=None, group_time_mask=None,
+                position_scale=None):
         BK, T_, D = x.shape
 
-        # 1. TIME ATTENTION
+        # 1. TIME ATTENTION. position_scale (BK,): network.rate_aware_time, RoPE positions in units of
+        # 1 / network.time_ref_rate seconds instead of frames; None = frame indices (every run before)
         position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(BK, T)
+        if position_scale is not None:
+            position_ids = position_ids.to(position_scale.dtype) * position_scale[:, None]
         x = self.time_attn(x, attention_mask=time_attention_mask, position_ids=position_ids)
 
         # 2. GROUP (SPATIAL) ATTENTION
@@ -519,6 +530,21 @@ class AlternSTTransformer(nn.Module):
                 in_dim=self.patch_size * (2 + output_size), h_dim=cfg.network.dim_ff, out_dim=self.d_model,
                 **embed_kwargs).to(device)
 
+        # feed_data.transforms.location: where the animal is in its arena at each frame (transforms.Location),
+        # projected and added to every keypoint's token of that frame. Zero-initialised (after
+        # _init_weights, at the end of __init__): the model starts as the one without it.
+        self.location_proj = None
+        if cfg.feed_data.transforms.get('location', False):
+            if self.patch_size is not None:
+                raise ValueError('feed_data.transforms.location is per frame: not available with network.patch_size')
+            self.location_proj = nn.Linear(N_LOCATION_FEATURES, self.d_model).to(device)
+            # Arenas differ between datasets: each dataset the model is trained on adds its own projection
+            # to the shared one (also zero-initialised). A dataset the model was not trained on gets
+            # the shared one alone; fine-tuning on it gives it its own (utils.load_checkpoint).
+            datasets = cfg.dataset.get('group') or [cfg.dataset.name]
+            self.location_dataset = nn.ModuleDict({
+                name.replace('.', '_'): nn.Linear(N_LOCATION_FEATURES, self.d_model) for name in datasets}).to(device)
+
         self.use_rope = getattr(cfg.network, "use_rope", False)
 
         # Only initialize absolute embeddings if RoPE is OFF
@@ -533,6 +559,16 @@ class AlternSTTransformer(nn.Module):
         # True: Chronos-2's single masked N x N attention per frame (N = rows in the batch).
         self.dense_group_attn = bool(getattr(cfg.network, "dense_group_attn", False))
 
+        # Chronos-2's [REG] token (chronos2/model.py, use_reg_token): one learned embedding appended
+        # to every row after its last token, always attended, removed before the output layer. Time
+        # attention can gather a summary of the row's whole window there, and group attention lets
+        # a window's rows exchange those summaries at that position -- a whole-window channel across
+        # the skeleton, where the real positions only mix keypoints frame by frame. Same init as
+        # Chronos-2's embedding (normal, std 1); no time embedding, as in Chronos-2.
+        self.use_reg_token = bool(getattr(cfg.network, "use_reg_token", False))
+        if self.use_reg_token:
+            self.reg_token = nn.Parameter(torch.randn(self.d_model, device=device))
+
         self.blocks = nn.ModuleList([
             AlternSTBlock(
                 d_model=self.d_model,
@@ -544,6 +580,7 @@ class AlternSTTransformer(nn.Module):
                 layer_norm_eps=getattr(cfg.network, "layer_norm_eps", 1e-6),
                 use_rope=getattr(cfg.network, "use_rope", False),
                 rope_theta=getattr(cfg.network, "rope_theta", 10000),
+                qk_norm=bool(getattr(cfg.network, "qk_norm", False)),
                 group_attn_mode=self.group_attn_mode,
                 n_keypoints=self.n_keypoints,
                 device=device,
@@ -564,7 +601,18 @@ class AlternSTTransformer(nn.Module):
             self.output_patch_embedding = ResidualBlock(
                 in_dim=self.d_model, h_dim=cfg.network.dim_ff,
                 out_dim=self.n_quantiles * self.patch_size * output_size, **embed_kwargs).to(device)
-        self._init_weights()
+        # network.rate_aware_time: the time attention's RoPE positions count seconds (in units of 1/time_ref_rate),
+        # so a window at 15 Hz and one at 60 Hz place the same movement at the same distances
+        self.rate_aware_time = bool(getattr(cfg.network, 'rate_aware_time', False))
+        self.time_ref_rate = float(getattr(cfg.network, 'time_ref_rate', 30.0))
+        if self.rate_aware_time and (self.patch_size is not None or not self.use_rope):
+            raise ValueError('network.rate_aware_time scales the RoPE positions of per-frame tokens: '
+                             'it needs network.use_rope=true and no network.patch_size')
+        self._init_weights(getattr(cfg.network, 'init', 'xavier'), float(getattr(cfg.network, 'init_factor', 0.05)))
+        if self.location_proj is not None:
+            for layer in (self.location_proj, *self.location_dataset.values()):
+                nn.init.zeros_(layer.weight)
+                nn.init.zeros_(layer.bias)
 
     @property
     def input_embedding(self) -> nn.Module:
@@ -621,10 +669,63 @@ class AlternSTTransformer(nn.Module):
         return features, patch_valid, pad
 
 
-    def _init_weights(self) -> None:
+    def _init_weights(self, mode: str = 'xavier', factor: float = 0.05) -> None:
+        """network.init. xavier: every weight matrix Xavier-uniform (every run before this option).
+        chronos2: Chronos2Model._init_weights (Mesh TensorFlow / T5), layer type by layer type, with
+        network.init_factor (Chronos-2's initializer_factor, 0.05): norm weights = factor; attention
+        q ~ N(0, factor / sqrt(d_model * head_dim)) -- the 1/sqrt(head_dim) the scores are NOT scaled by
+        (scale=1.0) is folded in here --, k, v ~ N(0, factor / sqrt(d_model)), o ~ N(0, factor /
+        sqrt(n_heads * head_dim)); feed-forward in ~ N(0, factor / sqrt(d_model)), out ~ N(0, factor /
+        sqrt(d_ff)); residual-block layers and the plain in_proj / out_proj (no Chronos-2 counterpart:
+        its input and output are residual blocks) ~ N(0, factor / sqrt(fan_in)), biases 0. Anything
+        else keeps Xavier."""
         for p in self.parameters():
             if p.dim() > 1:
                 xavier_uniform_(p)
+        if mode == 'xavier':
+            return
+        if mode != 'chronos2':
+            raise ValueError(f"network.init must be 'xavier' or 'chronos2', got {mode!r}")
+
+        def normal(linear, std):
+            linear.weight.data.normal_(mean=0.0, std=std)
+            if linear.bias is not None:
+                linear.bias.data.zero_()
+
+        for module in self.modules():
+            if isinstance(module, ChronosRMSNorm):
+                module.weight.data.fill_(factor)
+            elif isinstance(module, ChronosFeedForward):
+                normal(module.linear1, factor * module.linear1.in_features ** -0.5)
+                normal(module.linear2, factor * module.linear2.in_features ** -0.5)
+            elif isinstance(module, ChronosMHA):
+                normal(module.q, factor * (module.d_model * module.head_dim) ** -0.5)
+                normal(module.k, factor * module.d_model ** -0.5)
+                normal(module.v, factor * module.d_model ** -0.5)
+                normal(module.o, factor * (module.num_heads * module.head_dim) ** -0.5)
+            elif isinstance(module, ResidualBlock):
+                for layer in (module.hidden_layer, module.residual_layer, module.output_layer):
+                    normal(layer, factor * layer.in_features ** -0.5)
+        for name in ('in_proj', 'out_proj'):
+            layer = getattr(self, name, None)
+            if isinstance(layer, nn.Linear):
+                normal(layer, factor * layer.in_features ** -0.5)
+
+    def _location_embedding(self, location: torch.Tensor, dataset_names) -> torch.Tensor:
+        """location: (N_tokens, T, features); dataset_names: one per row, '<dataset>' or
+        '<dataset>__<skeleton config>'. Shared projection plus the row's dataset's own (the mean of all of them for an unknown dataset)."""
+        keys = list(self.location_dataset)
+        weight = torch.stack([self.location_dataset[k].weight for k in keys])
+        bias = torch.stack([self.location_dataset[k].bias for k in keys])
+        # last row, for a dataset the model was not trained on: the mean of the known ones. Leaving the
+        # dataset's part out instead would shift the tokens away from everything seen in training
+        weight = torch.cat([weight, weight.mean(0, keepdim=True)])
+        bias = torch.cat([bias, bias.mean(0, keepdim=True)])
+        index = {key: i for i, key in enumerate(keys)}
+        row = torch.tensor([index.get(name.split('__')[0].replace('.', '_'), len(keys)) for name in dataset_names],
+                           device=location.device)
+        own = torch.einsum('ndf,ntf->ntd', weight[row].to(location.dtype), location) + bias[row].to(location.dtype)[:, None]
+        return self.location_proj(location) + own
 
     @staticmethod
     def _expand_and_invert_time_attention_mask(attention_mask: torch.Tensor, floating_type: torch.dtype) -> torch.Tensor:
@@ -685,6 +786,9 @@ class AlternSTTransformer(nn.Module):
         if self.patch_size is None:
             h = torch.nan_to_num(x_tokens, nan=0.0)
             h = self.in_proj(h)
+            if self.location_proj is not None:
+                h = h + self._location_embedding(kwargs['location'].to(h.dtype),
+                                                 kwargs.get('location_datasets') or kwargs['batch_dataset_names'])
         else:
             if attention_mask is None:
                 attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=x_tokens.dtype)
@@ -701,6 +805,11 @@ class AlternSTTransformer(nn.Module):
         if attention_mask is None:
             attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=h.dtype)
 
+        if self.use_reg_token:
+            # one more position per row, always attended (RoPE gives it position T); see __init__
+            h = torch.cat([h, self.reg_token.to(h.dtype).expand(N_tokens, 1, -1)], dim=1)
+            attention_mask = torch.cat([attention_mask, attention_mask.new_ones(N_tokens, 1)], dim=1)
+        T_blocks = h.shape[1]
 
         extended_time_mask = self._expand_and_invert_time_attention_mask(attention_mask, h.dtype)
 
@@ -719,13 +828,25 @@ class AlternSTTransformer(nn.Module):
                 group_buckets = self._group_buckets(group_ids, attention_mask, h.dtype)
 
         # Pass through the blocks EXACTLY ONCE
+        position_scale = None
+        if self.rate_aware_time:
+            frame_rate = kwargs.get('frame_rate')
+            if frame_rate is None:
+                raise ValueError("network.rate_aware_time needs each window's frame_rate (dataset FREQ)")
+            frame_rate = frame_rate.to(device=h.device, dtype=torch.float32).reshape(-1)
+            if not torch.all(frame_rate > 0):
+                raise ValueError(f"network.rate_aware_time: frame_rate must be > 0, got {frame_rate.unique().tolist()}")
+            position_scale = self.time_ref_rate / frame_rate   # (N_tokens,): frames -> 1/ref-rate seconds
+
         for block in self.blocks:
-            h = block(h, T=T, group_ids=group_ids,
+            h = block(h, T=T_blocks, group_ids=group_ids,
                       time_attention_mask=extended_time_mask,
-                      group_buckets=group_buckets, group_time_mask=group_time_mask)
+                      group_buckets=group_buckets, group_time_mask=group_time_mask,
+                      position_scale=position_scale)
 
         if self.norm_first:
             h = self.final_norm(h)
+        h = h[:, :T]   # drops the [REG] position, if any
 
         if self.patch_size is not None:
             # Chronos-2's "b n (q p) -> b q (n p)", with the output_size coordinates innermost:

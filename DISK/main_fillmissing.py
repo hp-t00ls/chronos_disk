@@ -242,48 +242,10 @@ def _report_filename(ds_key, dataset_group=None):
         return 'training_losses.txt'
     return f'training_losses_{_sanitize_report_name(_strip_dataset_prefix(ds_key, dataset_group))}.txt'
 
-@hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
-def my_app(_cfg: DictConfig) -> None:
-    if _cfg.training.seed is not None:
-        torch.manual_seed(_cfg.training.seed)
-        random.seed(0)
-        np.random.seed(0)
-
-    outputdir = os.getcwd()
-    basedir = hydra.utils.get_original_cwd()
-
-    # hydra.run.dir is templated only on (network.type, dataset.alias, training.epochs), so two
-    # launches agreeing on those three share a directory and trample each other. Refuse the second.
-    _run_lock = _acquire_run_dir_lock(outputdir)
-    _refuse_finished_run_dir(_cfg, outputdir, basedir)
-
-    # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
-    torch.autograd.set_detect_anomaly(False)
-    
-    """ LOGGING AND PATHS """
-    drop_unused_quantile_levels(_cfg)
-    logging.info(f'basedir: {basedir}')
-    logging.info(f'{_cfg}')
-
-    net_type = _cfg.network.type.lower()
-    print_every = _cfg.training.get('print_every', 1)
-
-    # set up TensorBoard logging
-    log_dir = os.path.join(outputdir, 'tensorboard')
-    os.makedirs(log_dir, exist_ok=True)
-    writer = SummaryWriter(log_dir=log_dir)
-    # Loss values of different objectives (l1 / l2 / quantile / mu_sigma) are not on one scale, so
-    # the loss tags carry the objective's name and TensorBoard never overlays two of them. RMSE tags
-    # stay shared: RMSE is computed the same way whatever loss trained the model.
-    loss_tb = f'Loss_{loss_tag(_cfg)}'
-
-    # training.comparison: resolved (and the same-val-set check asked, if needed) before any slow
-    # dataset loading, so a Y/n prompt doesn't leave a background job hanging for minutes.
-    comparison_reference = run_comparison.resolve_reference(_cfg, basedir, outputdir)
-    reached_targets = run_comparison.reached_reference_targets(_cfg, comparison_reference)
-
-    """ DATA """
-    # ── NEW DYNAMIC ANCHOR LOGIC ──
+def resolve_dataset_group(_cfg, net_type):
+    """The datasets this run trains on (dataset.group, or dataset.name alone) and chronos_disk's group
+    attention mode (None for every other backbone). Exits on a dataset.name left next to a
+    dataset.group, and on several datasets without chronos_disk."""
     group_attn_mode = resolve_group_attn_mode(_cfg.network) if 'chronos_disk' in net_type else None
     
     # 1. Safely resolve the list of datasets regardless of legacy or new YAML structure.
@@ -317,7 +279,24 @@ def my_app(_cfg: DictConfig) -> None:
             f"multivariate or univariate) to prevent tensor shape mismatches."
         )
         sys.exit(1)
-        
+    return dataset_group, group_attn_mode
+
+
+def enable_tf32(_cfg, device):
+    # network.tf32 (chronos_disk.yaml): fp32 matmuls on the tensor cores in TF32, as Chronos-2's
+    # fine-tuning sets it on sm80+ GPUs (pipeline.fit: tf32=has_sm80 and not use_cpu). Training only, as
+    # in Chronos-2, whose predict leaves it off.
+    if getattr(_cfg.network, 'tf32', False) and device.type == 'cuda' and torch.cuda.get_device_capability()[0] >= 8:
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        logging.info("TF32 matmuls enabled (network.tf32)")
+
+
+def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode, net_type):
+    """Loads every dataset of the group with its own missing-data transforms. Returns the primary
+    dataset's constants, the skeleton file, whether the data holds several skeletons, the train and val
+    datasets with their dataset.group names (val falls back to train when no dataset has a val
+    split), and the model's channel width (the group's widest DIVIDER for chronos_disk)."""
     primary_dataset_name = dataset_group[0]
     
     # 2. Establish the global anchor constants from the primary dataset
@@ -329,10 +308,7 @@ def my_app(_cfg: DictConfig) -> None:
         dataset_constants = read_constants_from_h5(primary_data_file)
     else:
         raise ValueError(f'Neither constants.py nor valid dataset found for {primary_dataset_name}')
-        
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    logging.info("Device: {}".format(device))
-    
+
     # Multi-skeleton = the data holds at least two distinct skeletons (keypoint-name sets), whether
     # they come from several datasets in dataset.group or from several keypoint configs inside one
     # dataset.name (a group of datasets sharing one skeleton is not multi-skeleton; one heterogeneous
@@ -359,6 +335,14 @@ def my_app(_cfg: DictConfig) -> None:
             raise ValueError(f'no skeleton file found in', skeleton_file_path)
     else:
         skeleton_file_path = None
+
+    # feed_data.time_aug: training windows cut afresh from the full recordings (TimeAugDataset)
+    time_aug_cfg = _cfg.feed_data.get('time_aug', None)
+    time_aug = None
+    if time_aug_cfg is not None and time_aug_cfg.get('enabled', False):
+        time_aug = dict(min_length=time_aug_cfg.min_length, max_length=time_aug_cfg.max_length,
+                        min_rate=time_aug_cfg.min_rate, seed=_cfg.feed_data.transforms.add_missing.get('seed', None),
+                        real_gaps=bool(time_aug_cfg.get('real_gaps', False)), min_real=time_aug_cfg.get('min_real', None))
 
     group_dividers = []
     for name in dataset_group:
@@ -447,7 +431,9 @@ def my_app(_cfg: DictConfig) -> None:
             skeleton_file=skeleton_file_path, 
             label_type='all',
             verbose=_cfg.feed_data.verbose,
-            file_format=actual_format
+            file_format=actual_format,
+            time_aug=time_aug,
+            real_gaps_windows=_cfg.feed_data.get('real_gaps_windows', None),
         )
         # Only append valid datasets (filters out missing splits)
         if tr_ds is not None:
@@ -464,54 +450,6 @@ def my_app(_cfg: DictConfig) -> None:
     # primary dataset's own DIVIDER unchanged.
     group_max_divider = max(group_dividers) if 'chronos_disk' in net_type else dataset_constants.DIVIDER
 
-    # A checkpoint loaded to continue or fine-tune training pins that width too: its in_proj /
-    # out_proj were sized for the width it was trained at, so building the model at this
-    # group's width instead makes load_state_dict fail on a size mismatch (fine-tuning a
-    # 3D-trained model on a 2D dataset being the usual case). Build at the checkpoint's width
-    # and let the collate zero-pad this group's coordinates up to it -- the channel_mask
-    # emitted alongside keeps the padded channels out of the loss and the RMSE.
-    # channel_widen, when set, tells load_checkpoint (below, once the model exists) to copy the
-    # checkpoint's narrower in_proj/out_proj weights into the matching channels of the wider
-    # model instead of a strict (shape-mismatched) load -- see widen_and_load_chronos_checkpoint.
-    channel_widen = None
-    checkpoint_to_load = find_checkpoint_file(os.path.join(basedir, _cfg.training.load)) if _cfg.training.load else None
-    if 'chronos_disk' in net_type and checkpoint_to_load is not None:
-        checkpoint_divider = get_checkpoint_model_divider(checkpoint_to_load, device='cpu')
-        if checkpoint_divider is not None and checkpoint_divider != group_max_divider:
-            if checkpoint_divider < group_max_divider:
-                # Opt-in: a checkpoint pretrained on fewer coordinate channels (e.g. 2D) can be
-                # widened onto a group that needs more (e.g. adds a 3D dataset) by keeping the
-                # trained x/y weights and leaving the new z channel at its random init, rather
-                # than refusing outright. Off by default since it changes what "resuming a
-                # checkpoint" means -- the new channel starts cold, it isn't really "resumed".
-                if not _cfg.training.get('allow_channel_widen', False):
-                    logging.error(
-                        f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
-                        f"channels, but this dataset group needs {group_max_divider}. The narrower "
-                        f"checkpoint has no weights for the extra channel(s), so it cannot be loaded here. "
-                        f"Train from scratch on this group, point training.load at a model trained with "
-                        f"at least {group_max_divider} channels, or set training.allow_channel_widen=True "
-                        f"to keep the trained channels and randomly initialize the rest."
-                    )
-                    sys.exit(1)
-                logging.info(
-                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
-                    f"channels and this dataset group needs {group_max_divider}. training.allow_channel_widen "
-                    f"is set: building the model at {group_max_divider} channels, copying the checkpoint's "
-                    f"trained weights into channels 0-{checkpoint_divider - 1} and leaving "
-                    f"{checkpoint_divider}-{group_max_divider - 1} at their random initialization."
-                )
-                channel_widen = (checkpoint_divider, group_max_divider, int(_cfg.feed_data.mask))
-                # group_max_divider stays as this group's own (wider) requirement -- unlike the
-                # branch below, there is no fixed checkpoint width to defer to here.
-            else:
-                logging.info(
-                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
-                    f"channels and this dataset group has {group_max_divider}; building the model with "
-                    f"{checkpoint_divider} channels and zero-padding the data up to it."
-                )
-                group_max_divider = checkpoint_divider
-
     # Failsafe in case nothing loaded at all
     if len(train_datasets) == 0:
         raise ValueError("Failed to load any training datasets. Check if dataset_w-0-nans files exist in your folders.")
@@ -523,13 +461,33 @@ def my_app(_cfg: DictConfig) -> None:
         val_datasets = train_datasets  # Fallback to train data for evaluation
         val_names = train_names
 
-    # Combine datasets if multiple folders were provided 
-    combined_train_ds = torch.utils.data.ConcatDataset(train_datasets) if len(train_datasets) > 1 else train_datasets[0]
-    combined_val_ds = torch.utils.data.ConcatDataset(val_datasets) if len(val_datasets) > 1 else val_datasets[0]
+    return (dataset_constants, skeleton_file_path, is_multi_skeleton, train_datasets, val_datasets,
+            train_names, val_names, group_max_divider)
 
-    # Use the custom collate function ONLY for Chronos
-    collate = functools.partial(chronos_collate_fn, max_divider=group_max_divider) if 'chronos_disk' in net_type else None
 
+def describe_batch(data_full, attention_mask, group_ids, dataset_names, top=6):
+    """training.log_grad_spikes: one line per window of a batch (dataset, real length, largest |coordinate|
+    of the normalised target), the `top` largest coordinates first, for finding what a gradient spike
+    came from."""
+    rows = []
+    valid = attention_mask.bool() if attention_mask is not None else torch.ones(data_full.shape[:2], dtype=torch.bool,
+                                                                                 device=data_full.device)
+    for g in torch.unique(group_ids):
+        r = (group_ids == g).nonzero().flatten()
+        v = valid[r]
+        coords = data_full[r].abs().amax(dim=-1)  # (rows, T)
+        biggest = coords[v].max().item() if v.any() else float('nan')
+        name = dataset_names[int(r[0])] if dataset_names else '?'
+        rows.append((biggest, name.split('_60_')[0], int(v[0].sum()), len(r)))
+    rows.sort(reverse=True)
+    return '; '.join(f'{n} T={t} K={k} max|x|={m:.1f}' for m, n, t, k in rows[:top]) + \
+        f' | batch: {len(rows)} windows, max|x| median {np.median([m for m, *_ in rows]):.1f}'
+
+
+def build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, val_names,
+                  combined_train_ds, combined_val_ds, collate):
+    """The train and val DataLoaders, sized and sampled by training.sampling (see conf_missing.yaml);
+    writes sampling_shares.tsv to outputdir when sampling is on."""
     # Keep the worker pool alive across epochs: each worker opens its own lazy h5 handle on its
     # first read (see SupervisedDataset._get_sample), so respawning them every epoch means
     # tearing down and reopening every handle each time for no benefit. Must stay False when
@@ -685,9 +643,299 @@ def my_app(_cfg: DictConfig) -> None:
                             sampler=val_sampler,
                             num_workers=_cfg.training.n_cpus, collate_fn=collate,
                             persistent_workers=persistent, pin_memory=pin)
+    return train_loader, val_loader
+
+
+def apply_freeze_or_lora(model, _cfg, net_type, device):
+    """network.freeze_w0 / freeze_time_attn, or chronos_disk's LoRA adapters (network.lora). Returns the
+    model (peft-wrapped under LoRA) and LoRA's parameter breakdown for training_perfs.json (None without
+    LoRA)."""
+    freeze_requested = (
+        ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False)) or
+        ('chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False))
+    )
+    lora_cfg = getattr(_cfg.network, 'lora', None) if 'chronos_disk' in net_type else None
+    lora_rank = lora_cfg.get('rank') if lora_cfg else None
+    lora_info = None  # LoRA's parameter breakdown for training_perfs.json, set below when LoRA is on
+    if freeze_requested and lora_rank:
+        raise ValueError(
+            "network.freeze_time_attn and network.lora.rank are both set -- pick one. peft's "
+            "get_peft_model already freezes every parameter that isn't a LoRA target or listed "
+            "in train_head, so combining the two is redundant, not additive."
+        )
+    if freeze_requested:
+        apply_freeze(model, net_type)
+    elif lora_rank:
+        # peft attaches directly to AlternSTTransformer with no custom wrapper -- verified against
+        # the real module tree, not assumed: TimeSelfAttention/GroupSelfAttention's self_attention
+        # submodule matches Chronos-2's own naming, so this mirrors chronos-forecasting's own
+        # Chronos2Pipeline.fit(finetune_mode="lora") default config (same r/alpha convention, same
+        # q/k/v/o target names). Call this AFTER checkpoint loading (Step 1, above) so LoRA wraps
+        # already-pretrained weights -- resuming a checkpoint that is ITSELF LoRA-wrapped isn't
+        # handled (see conf/network/chronos_disk.yaml's lora docstring).
+        from peft import LoraConfig, get_peft_model
+        target_prefixes = {'time_attn': 'time_attn.self_attention.', 'group_attn': 'group_attn.self_attention.'}
+        target_modules = []
+        for t in lora_cfg.get('targets', ['time_attn', 'group_attn']):
+            if t in target_prefixes:
+                target_modules += [f'{target_prefixes[t]}{p}' for p in ('q', 'k', 'v', 'o')]
+            elif t == 'ffn':
+                target_modules += ['ffn.linear1', 'ffn.linear2']
+            else:
+                raise ValueError(f"network.lora.targets entries must be in ['time_attn', 'group_attn', 'ffn'], got {t!r}")
+        lora_alpha = lora_cfg.get('alpha') or 2 * lora_rank
+        # network.lora.train_head: true = in_proj and out_proj fully trained, false = both frozen, or a
+        # list of the ones to train (e.g. [out_proj]: a frozen in_proj lets the backward stop above it).
+        train_head = lora_cfg.get('train_head', True)
+        if isinstance(train_head, bool):
+            modules_to_save = ['in_proj', 'out_proj'] if train_head else None
+        else:
+            modules_to_save = [str(m) for m in train_head] or None
+            unknown = set(modules_to_save or []) - {'in_proj', 'out_proj'}
+            if unknown:
+                raise ValueError(f"network.lora.train_head must be true, false or a subset of "
+                                 f"[in_proj, out_proj], got {list(train_head)}")
+        # network.lora.layers: which blocks (self.blocks[i]) get adapters; the others stay fully frozen.
+        # null = every block. Not peft's layers_to_transform: its layer regex needs a parent module
+        # before the layer list ('model.layers.2'), and 'blocks' sits at this model's root, so it
+        # matches nothing. A regex target_modules (peft full-matches it against each module name)
+        # selects the same modules: blocks.<i>.<target> for the chosen i only.
+        lora_layers = lora_cfg.get('layers', None)
+        peft_targets = target_modules
+        if lora_layers is not None:
+            lora_layers = [int(i) for i in lora_layers]
+            n_blocks = len(model.blocks)
+            if not lora_layers or any(i < 0 or i >= n_blocks for i in lora_layers):
+                raise ValueError(f'network.lora.layers must be block indices in [0, {n_blocks - 1}], got {lora_layers}')
+            peft_targets = (r'blocks\.(' + '|'.join(map(str, lora_layers)) + r')\.('
+                              + '|'.join(re.escape(t) for t in target_modules) + ')')
+        peft_config = LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=peft_targets,
+                                  modules_to_save=modules_to_save)
+        model = get_peft_model(model, peft_config).to(device)  # LoRA params are created off-device by default
+        n_total = sum(p.numel() for p in model.parameters())
+        n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        logging.info(f'[LoRA] rank={lora_rank} alpha={lora_alpha} targets={target_modules + (modules_to_save or [])} '
+                     f'layers={lora_layers if lora_layers is not None else "all"}: '
+                     f'trainable={n_trainable:,}/{n_total:,} ({n_trainable / n_total:.1%})')
+        # The trainable parameters split by peft's own naming: lora_A/lora_B are the adapters,
+        # modules_to_save.* the fully trained head copies. (training_perfs' n_params_total is
+        # counted before this wrap: the base model's size, which merging the adapters keeps.)
+        lora_info = {
+            'rank': lora_rank, 'alpha': lora_alpha, 'targets': target_modules,
+            'layers': lora_layers if lora_layers is not None else list(range(len(model.base_model.model.blocks))),
+            'train_head': modules_to_save or [],
+            'n_params_adapters': sum(p.numel() for n, p in model.named_parameters() if 'lora_' in n),
+            'n_params_head': sum(p.numel() for n, p in model.named_parameters() if 'modules_to_save' in n),
+        }
+    return model, lora_info
+
+
+def write_model_params(model, _cfg, net_type, outputdir, total_params):
+    """Logs the parameter count per part of the model and writes it to outputdir/model_params.json."""
+    if 'hierarchical' in net_type:
+        w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
+        w1_params = sum(p.numel() for p in model.transformer_model.parameters())
+        param_stats = {
+            'Model_Type': _cfg.network.type,
+            'Params_W0': w0_params,
+            'Params_W1': w1_params,
+            'Params_Total': total_params
+        }
+    elif 'chronos_disk' in net_type:
+        time_params  = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
+        space_params = sum(p.numel() for block in model.blocks if hasattr(block, 'group_attn') for p in block.group_attn.parameters())
+        ffn_params   = sum(p.numel() for block in model.blocks for p in block.ffn.parameters())
+        embed_params = sum(p.numel() for p in model.input_embedding.parameters())
+        if hasattr(model, 'time_emb'):
+            embed_params += sum(p.numel() for p in model.time_emb.parameters())
+        norm_params  = sum(p.numel() for p in model.final_norm.parameters()) if hasattr(model, 'final_norm') else 0
+        out_params   = sum(p.numel() for p in model.output_head.parameters())
+
+        param_stats = {
+            'Model_Type'       : _cfg.network.type,
+            'Params_Embed'     : embed_params,
+            'Params_Time_Attn' : time_params,
+            'Params_Space_Attn': space_params,
+            'Params_FFN'       : ffn_params,
+            'Params_Norm_Out'  : norm_params + out_params,
+            'Params_Total'     : total_params,
+        }
+    else:
+        param_stats = {
+            'Model_Type': _cfg.network.type,
+            'Params_Total': total_params
+        }
+
+    logging.info("="*50)
+    logging.info(f" ARCHITECTURE SUMMARY: {param_stats['Model_Type'].upper()}")
+    logging.info("="*50)
+    if 'Params_W0' in param_stats:
+        logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
+        logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
+    elif 'Params_Time_Attn' in param_stats:
+        logging.info(f"  > Input Projection:       {param_stats['Params_Embed']:,} params")
+        logging.info(f"  > Time Attention:         {param_stats['Params_Time_Attn']:,} params")
+        logging.info(f"  > Space Attention:        {param_stats['Params_Space_Attn']:,} params")
+        logging.info(f"  > Feed-Forward (FFN):     {param_stats['Params_FFN']:,} params")
+        logging.info(f"  > Output + Norm:          {param_stats['Params_Norm_Out']:,} params")
+
+        # Sanity check
+        accounted = sum(param_stats[k] for k in param_stats if k.startswith('Params_') and k != 'Params_Total')
+        if accounted != total_params:
+            logging.warning(f"  [!] Unaccounted params: {total_params - accounted:,}")
+    logging.info(f"  > TOTAL PARAMETERS:       {param_stats['Params_Total']:,} params")
+    logging.info("="*50)
+
+    stats_path = os.path.join(outputdir, 'model_params.json')
+    with open(stats_path, 'w') as f:
+        json.dump(param_stats, f, indent=4)
+
+
+def build_scheduler(_cfg, optimizer, steps_per_epoch):
+    """training.model_scheduler's LR scheduler, stepped once per epoch (also by main_fillmissing_trainer.py,
+    through trainer_integration.EpochStepScheduler)."""
+    lambda1 = lambda ith_epoch: (
+        _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
+    )
+    if _cfg.training.model_scheduler.type == 'lambdalr':
+        model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
+    elif _cfg.training.model_scheduler.type == 'linear':
+        # Linear decay from learning_rate to 0 over this launch's epochs, no warmup -- what
+        # Chronos-2's Chronos2Pipeline.fit() uses for fine-tuning (lr_scheduler_type="linear").
+        # Stepped once per epoch, like lambdalr; the epoch count is the training loop's below.
+        decay_epochs = (math.ceil(int(_cfg.training.num_steps) / steps_per_epoch)
+                        if _cfg.training.get('num_steps', None) is not None else int(_cfg.training.epochs))
+        model_scheduler = optim.lr_scheduler.LambdaLR(
+            optimizer, lr_lambda=lambda e: max(0.0, 1.0 - e / decay_epochs))
+    elif _cfg.training.model_scheduler.type == 'transformer':
+        total_steps  = int(_cfg.training.num_steps) if _cfg.training.get('num_steps', None) is not None \
+            else int(_cfg.training.epochs * steps_per_epoch)
+        warmup_steps = int(total_steps / 10)
+        model_scheduler = TransformerLRScheduler(
+            optimizer, init_lr=1e-4, peak_lr=_cfg.training.learning_rate,
+            final_lr=1e-6, final_lr_scale=0.05,
+            warmup_steps=warmup_steps, decay_steps=total_steps - warmup_steps
+        )
+    else:
+        raise NotImplementedError(f'Unknown training.model_scheduler.type: {_cfg.training.model_scheduler.type!r}')
+    return model_scheduler
+
+
+@hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
+def my_app(_cfg: DictConfig) -> None:
+    if _cfg.training.seed is not None:
+        torch.manual_seed(_cfg.training.seed)
+        random.seed(0)
+        np.random.seed(0)
+
+    outputdir = os.getcwd()
+    basedir = hydra.utils.get_original_cwd()
+
+    # hydra.run.dir is templated only on (network.type, dataset.alias, training.epochs), so two
+    # launches agreeing on those three share a directory and trample each other. Refuse the second.
+    _run_lock = _acquire_run_dir_lock(outputdir)
+    _refuse_finished_run_dir(_cfg, outputdir, basedir)
+
+    # Disable PyTorch anomaly detection for better performance, since we are not debugging gradients here
+    torch.autograd.set_detect_anomaly(False)
+    
+    """ LOGGING AND PATHS """
+    drop_unused_quantile_levels(_cfg)
+    logging.info(f'basedir: {basedir}')
+    logging.info(f'{_cfg}')
+
+    net_type = _cfg.network.type.lower()
+    print_every = _cfg.training.get('print_every', 1)
+
+    # set up TensorBoard logging
+    log_dir = os.path.join(outputdir, 'tensorboard')
+    os.makedirs(log_dir, exist_ok=True)
+    writer = SummaryWriter(log_dir=log_dir)
+    # Loss values of different objectives (l1 / l2 / quantile / mu_sigma) are not on one scale, so
+    # the loss tags carry the objective's name and TensorBoard never overlays two of them. RMSE tags
+    # stay shared: RMSE is computed the same way whatever loss trained the model.
+    loss_tb = f'Loss_{loss_tag(_cfg)}'
+
+    # training.comparison: resolved (and the same-val-set check asked, if needed) before any slow
+    # dataset loading, so a Y/n prompt doesn't leave a background job hanging for minutes.
+    comparison_reference = run_comparison.resolve_reference(_cfg, basedir, outputdir)
+    reached_targets = run_comparison.reached_reference_targets(_cfg, comparison_reference)
+
+    """ DATA """
+    dataset_group, group_attn_mode = resolve_dataset_group(_cfg, net_type)
+    primary_dataset_name = dataset_group[0]
+
+    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    logging.info("Device: {}".format(device))
+    enable_tf32(_cfg, device)
+
+    (dataset_constants, skeleton_file_path, is_multi_skeleton, train_datasets, val_datasets,
+     train_names, val_names, group_max_divider) = load_group_datasets(
+        _cfg, basedir, outputdir, dataset_group, group_attn_mode, net_type)
+
+    # A checkpoint loaded to continue or fine-tune training pins the channel width (group_max_divider,
+    # from load_group_datasets) too: its in_proj /
+    # out_proj were sized for the width it was trained at, so building the model at this
+    # group's width instead makes load_state_dict fail on a size mismatch (fine-tuning a
+    # 3D-trained model on a 2D dataset being the usual case). Build at the checkpoint's width
+    # and let the collate zero-pad this group's coordinates up to it -- the channel_mask
+    # emitted alongside keeps the padded channels out of the loss and the RMSE.
+    # channel_widen, when set, tells load_checkpoint (below, once the model exists) to copy the
+    # checkpoint's narrower in_proj/out_proj weights into the matching channels of the wider
+    # model instead of a strict (shape-mismatched) load -- see widen_and_load_chronos_checkpoint.
+    channel_widen = None
+    checkpoint_to_load = find_checkpoint_file(os.path.join(basedir, _cfg.training.load)) if _cfg.training.load else None
+    if 'chronos_disk' in net_type and checkpoint_to_load is not None:
+        checkpoint_divider = get_checkpoint_model_divider(checkpoint_to_load, device='cpu')
+        if checkpoint_divider is not None and checkpoint_divider != group_max_divider:
+            if checkpoint_divider < group_max_divider:
+                # Opt-in: a checkpoint pretrained on fewer coordinate channels (e.g. 2D) can be
+                # widened onto a group that needs more (e.g. adds a 3D dataset) by keeping the
+                # trained x/y weights and leaving the new z channel at its random init, rather
+                # than refusing outright. Off by default since it changes what "resuming a
+                # checkpoint" means -- the new channel starts cold, it isn't really "resumed".
+                if not _cfg.training.get('allow_channel_widen', False):
+                    logging.error(
+                        f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                        f"channels, but this dataset group needs {group_max_divider}. The narrower "
+                        f"checkpoint has no weights for the extra channel(s), so it cannot be loaded here. "
+                        f"Train from scratch on this group, point training.load at a model trained with "
+                        f"at least {group_max_divider} channels, or set training.allow_channel_widen=True "
+                        f"to keep the trained channels and randomly initialize the rest."
+                    )
+                    sys.exit(1)
+                logging.info(
+                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                    f"channels and this dataset group needs {group_max_divider}. training.allow_channel_widen "
+                    f"is set: building the model at {group_max_divider} channels, copying the checkpoint's "
+                    f"trained weights into channels 0-{checkpoint_divider - 1} and leaving "
+                    f"{checkpoint_divider}-{group_max_divider - 1} at their random initialization."
+                )
+                channel_widen = (checkpoint_divider, group_max_divider, int(_cfg.feed_data.mask))
+                # group_max_divider stays as this group's own (wider) requirement -- unlike the
+                # branch below, there is no fixed checkpoint width to defer to here.
+            else:
+                logging.info(
+                    f"Checkpoint {checkpoint_to_load} was trained with {checkpoint_divider} coordinate "
+                    f"channels and this dataset group has {group_max_divider}; building the model with "
+                    f"{checkpoint_divider} channels and zero-padding the data up to it."
+                )
+                group_max_divider = checkpoint_divider
+
+    # Combine datasets if multiple folders were provided 
+    combined_train_ds = torch.utils.data.ConcatDataset(train_datasets) if len(train_datasets) > 1 else train_datasets[0]
+    combined_val_ds = torch.utils.data.ConcatDataset(val_datasets) if len(val_datasets) > 1 else val_datasets[0]
+
+    # Use the custom collate function ONLY for Chronos
+    collate = functools.partial(chronos_collate_fn, max_divider=group_max_divider) if 'chronos_disk' in net_type else None
+
+    train_loader, val_loader = build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, val_names,
+                                             combined_train_ds, combined_val_ds, collate)
     
     # SANITY CHECK: Log average missingness in training data with detailed tables
-    if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton:
+    # (skipped when windows do not all have the same keypoints: several skeletons, or drop_keypoints)
+    if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton \
+            and not _cfg.feed_data.transforms.get('drop_keypoints', 0):
         logging.info("\n" + "="*70)
         logging.info("DATA SANITY CHECK: Missingness Analysis")
         logging.info("="*70)
@@ -792,64 +1040,7 @@ def my_app(_cfg: DictConfig) -> None:
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device, model_divider=group_max_divider)
 
     total_params = sum(p.numel() for p in model.parameters())
-
-    if 'hierarchical' in net_type:
-        w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
-        w1_params = sum(p.numel() for p in model.transformer_model.parameters())
-        param_stats = {
-            'Model_Type': _cfg.network.type,
-            'Params_W0': w0_params,
-            'Params_W1': w1_params,
-            'Params_Total': total_params
-        }
-    elif 'chronos_disk' in net_type:
-        time_params  = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
-        space_params = sum(p.numel() for block in model.blocks if hasattr(block, 'group_attn') for p in block.group_attn.parameters())
-        ffn_params   = sum(p.numel() for block in model.blocks for p in block.ffn.parameters())
-        embed_params = sum(p.numel() for p in model.input_embedding.parameters())
-        if hasattr(model, 'time_emb'):
-            embed_params += sum(p.numel() for p in model.time_emb.parameters())
-        norm_params  = sum(p.numel() for p in model.final_norm.parameters()) if hasattr(model, 'final_norm') else 0
-        out_params   = sum(p.numel() for p in model.output_head.parameters())
-
-        param_stats = {
-            'Model_Type'       : _cfg.network.type,
-            'Params_Embed'     : embed_params,
-            'Params_Time_Attn' : time_params,
-            'Params_Space_Attn': space_params,
-            'Params_FFN'       : ffn_params,
-            'Params_Norm_Out'  : norm_params + out_params,
-            'Params_Total'     : total_params,
-        }
-    else:
-        param_stats = {
-            'Model_Type': _cfg.network.type,
-            'Params_Total': total_params
-        }
-
-    logging.info("="*50)
-    logging.info(f" ARCHITECTURE SUMMARY: {param_stats['Model_Type'].upper()}")
-    logging.info("="*50)
-    if 'Params_W0' in param_stats:
-        logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
-        logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
-    elif 'Params_Time_Attn' in param_stats:
-        logging.info(f"  > Input Projection:       {param_stats['Params_Embed']:,} params")
-        logging.info(f"  > Time Attention:         {param_stats['Params_Time_Attn']:,} params")
-        logging.info(f"  > Space Attention:        {param_stats['Params_Space_Attn']:,} params")
-        logging.info(f"  > Feed-Forward (FFN):     {param_stats['Params_FFN']:,} params")
-        logging.info(f"  > Output + Norm:          {param_stats['Params_Norm_Out']:,} params")
-
-        # Sanity check
-        accounted = sum(param_stats[k] for k in param_stats if k.startswith('Params_') and k != 'Params_Total')
-        if accounted != total_params:
-            logging.warning(f"  [!] Unaccounted params: {total_params - accounted:,}")
-    logging.info(f"  > TOTAL PARAMETERS:       {param_stats['Params_Total']:,} params")
-    logging.info("="*50)
-
-    stats_path = os.path.join(outputdir, 'model_params.json')
-    with open(stats_path, 'w') as f:
-        json.dump(param_stats, f, indent=4)
+    write_model_params(model, _cfg, net_type, outputdir, total_params)
 
 
     # ── loss criterion (no optimizer dependency) ──────────────────────────────
@@ -1013,83 +1204,7 @@ def my_app(_cfg: DictConfig) -> None:
             
 
     # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────
-    freeze_requested = (
-        ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False)) or
-        ('chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False))
-    )
-    lora_cfg = getattr(_cfg.network, 'lora', None) if 'chronos_disk' in net_type else None
-    lora_rank = lora_cfg.get('rank') if lora_cfg else None
-    lora_info = None  # LoRA's parameter breakdown for training_perfs.json, set below when LoRA is on
-    if freeze_requested and lora_rank:
-        raise ValueError(
-            "network.freeze_time_attn and network.lora.rank are both set -- pick one. peft's "
-            "get_peft_model already freezes every parameter that isn't a LoRA target or listed "
-            "in train_head, so combining the two is redundant, not additive."
-        )
-    if freeze_requested:
-        apply_freeze(model, net_type)
-    elif lora_rank:
-        # peft attaches directly to AlternSTTransformer with no custom wrapper -- verified against
-        # the real module tree, not assumed: TimeSelfAttention/GroupSelfAttention's self_attention
-        # submodule matches Chronos-2's own naming, so this mirrors chronos-forecasting's own
-        # Chronos2Pipeline.fit(finetune_mode="lora") default config (same r/alpha convention, same
-        # q/k/v/o target names). Call this AFTER checkpoint loading (Step 1, above) so LoRA wraps
-        # already-pretrained weights -- resuming a checkpoint that is ITSELF LoRA-wrapped isn't
-        # handled (see conf/network/chronos_disk.yaml's lora docstring).
-        from peft import LoraConfig, get_peft_model
-        target_prefixes = {'time_attn': 'time_attn.self_attention.', 'group_attn': 'group_attn.self_attention.'}
-        target_modules = []
-        for t in lora_cfg.get('targets', ['time_attn', 'group_attn']):
-            if t in target_prefixes:
-                target_modules += [f'{target_prefixes[t]}{p}' for p in ('q', 'k', 'v', 'o')]
-            elif t == 'ffn':
-                target_modules += ['ffn.linear1', 'ffn.linear2']
-            else:
-                raise ValueError(f"network.lora.targets entries must be in ['time_attn', 'group_attn', 'ffn'], got {t!r}")
-        lora_alpha = lora_cfg.get('alpha') or 2 * lora_rank
-        # network.lora.train_head: true = in_proj and out_proj fully trained, false = both frozen, or a
-        # list of the ones to train (e.g. [out_proj]: a frozen in_proj lets the backward stop above it).
-        train_head = lora_cfg.get('train_head', True)
-        if isinstance(train_head, bool):
-            modules_to_save = ['in_proj', 'out_proj'] if train_head else None
-        else:
-            modules_to_save = [str(m) for m in train_head] or None
-            unknown = set(modules_to_save or []) - {'in_proj', 'out_proj'}
-            if unknown:
-                raise ValueError(f"network.lora.train_head must be true, false or a subset of "
-                                 f"[in_proj, out_proj], got {list(train_head)}")
-        # network.lora.layers: which blocks (self.blocks[i]) get adapters; the others stay fully frozen.
-        # null = every block. Not peft's layers_to_transform: its layer regex needs a parent module
-        # before the layer list ('model.layers.2'), and 'blocks' sits at this model's root, so it
-        # matches nothing. A regex target_modules (peft full-matches it against each module name)
-        # selects the same modules: blocks.<i>.<target> for the chosen i only.
-        lora_layers = lora_cfg.get('layers', None)
-        peft_targets = target_modules
-        if lora_layers is not None:
-            lora_layers = [int(i) for i in lora_layers]
-            n_blocks = len(model.blocks)
-            if not lora_layers or any(i < 0 or i >= n_blocks for i in lora_layers):
-                raise ValueError(f'network.lora.layers must be block indices in [0, {n_blocks - 1}], got {lora_layers}')
-            peft_targets = (r'blocks\.(' + '|'.join(map(str, lora_layers)) + r')\.('
-                              + '|'.join(re.escape(t) for t in target_modules) + ')')
-        peft_config = LoraConfig(r=lora_rank, lora_alpha=lora_alpha, target_modules=peft_targets,
-                                  modules_to_save=modules_to_save)
-        model = get_peft_model(model, peft_config).to(device)  # LoRA params are created off-device by default
-        n_total = sum(p.numel() for p in model.parameters())
-        n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        logging.info(f'[LoRA] rank={lora_rank} alpha={lora_alpha} targets={target_modules + (modules_to_save or [])} '
-                     f'layers={lora_layers if lora_layers is not None else "all"}: '
-                     f'trainable={n_trainable:,}/{n_total:,} ({n_trainable / n_total:.1%})')
-        # The trainable parameters split by peft's own naming: lora_A/lora_B are the adapters,
-        # modules_to_save.* the fully trained head copies. (training_perfs' n_params_total is
-        # counted before this wrap: the base model's size, which merging the adapters keeps.)
-        lora_info = {
-            'rank': lora_rank, 'alpha': lora_alpha, 'targets': target_modules,
-            'layers': lora_layers if lora_layers is not None else list(range(len(model.base_model.model.blocks))),
-            'train_head': modules_to_save or [],
-            'n_params_adapters': sum(p.numel() for n, p in model.named_parameters() if 'lora_' in n),
-            'n_params_head': sum(p.numel() for n, p in model.named_parameters() if 'modules_to_save' in n),
-        }
+    model, lora_info = apply_freeze_or_lora(model, _cfg, net_type, device)
 
     # ── Step 3: build optimizer against correct requires_grad flags ───────────
     optimizer = torch.optim.Adam(
@@ -1101,28 +1216,7 @@ def my_app(_cfg: DictConfig) -> None:
     n_params_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     # ── Step 4: build scheduler (needs optimizer) ─────────────────────────────
-    lambda1 = lambda ith_epoch: (
-        _cfg.training.model_scheduler.rate ** (ith_epoch // _cfg.training.model_scheduler.steps_epoch)
-    )
-    if _cfg.training.model_scheduler.type == 'lambdalr':
-        model_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
-    elif _cfg.training.model_scheduler.type == 'linear':
-        # Linear decay from learning_rate to 0 over this launch's epochs, no warmup -- what
-        # Chronos-2's Chronos2Pipeline.fit() uses for fine-tuning (lr_scheduler_type="linear").
-        # Stepped once per epoch, like lambdalr; the epoch count is the training loop's below.
-        decay_epochs = (math.ceil(int(_cfg.training.num_steps) / len(train_loader))
-                        if _cfg.training.get('num_steps', None) is not None else int(_cfg.training.epochs))
-        model_scheduler = optim.lr_scheduler.LambdaLR(
-            optimizer, lr_lambda=lambda e: max(0.0, 1.0 - e / decay_epochs))
-    elif _cfg.training.model_scheduler.type == 'transformer':
-        total_steps  = int(_cfg.training.num_steps) if _cfg.training.get('num_steps', None) is not None \
-            else int(_cfg.training.epochs * len(train_loader))
-        warmup_steps = int(total_steps / 10)
-        model_scheduler = TransformerLRScheduler(
-            optimizer, init_lr=1e-4, peak_lr=_cfg.training.learning_rate,
-            final_lr=1e-6, final_lr_scale=0.05,
-            warmup_steps=warmup_steps, decay_steps=total_steps - warmup_steps
-        )
+    model_scheduler = build_scheduler(_cfg, optimizer, len(train_loader))
 
     # ─ Step 5: load optimizer and scheduler state if possible, with handling for freeze changes ─────
     if _cfg.training.load:
@@ -1249,6 +1343,7 @@ def my_app(_cfg: DictConfig) -> None:
         ave_rmse_per_kp_train = None
         ave_loss_train = 0
         ave_rmse_train = 0
+        grad_norms = []  # each step's gradient norm before clipping, logged with the epoch's stats
 
         ### TRAINING LOOP
         try:
@@ -1277,6 +1372,12 @@ def my_app(_cfg: DictConfig) -> None:
                 extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
             if 'channel_mask' in data_dict:
                 extra_kwargs['channel_mask'] = data_dict['channel_mask'].to(device)
+            if 'location' in data_dict:
+                extra_kwargs['location'] = data_dict['location'].to(device)
+            if 'frame_rate' in data_dict:
+                extra_kwargs['frame_rate'] = data_dict['frame_rate'].to(device)
+            if 'target_mask' in data_dict:   # feed_data.time_aug.real_gaps: no loss where the ground truth is missing
+                extra_kwargs['target_mask'] = data_dict['target_mask'].to(device)
             # ADD THIS LINE:
             if 'batch_kp_names' in data_dict:
                 extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
@@ -1338,10 +1439,22 @@ def my_app(_cfg: DictConfig) -> None:
                     if loss_per_kp is not None: ave_loss_per_kp_train += loss_per_kp.detach()
                     if rmse_per_kp is not None: ave_rmse_per_kp_train += rmse_per_kp.detach()
 
-            clip_grad_norm_(
+            grad_norms.append(clip_grad_norm_(
                 [p for p in model.parameters() if p.requires_grad],
-                25, norm_type=2
-            )
+                _cfg.training.get('max_grad_norm', 25), norm_type=2
+            ))
+            spike_factor = _cfg.training.get('log_grad_spikes', None)
+            if spike_factor and len(grad_norms) > 50:
+                recent = torch.stack(grad_norms[-200:]).median()
+                if grad_norms[-1] > spike_factor * recent:
+                    logging.info(f'[grad spike] epoch {ith_epoch} step {step}: norm {grad_norms[-1].item():.1f} '
+                                 f'(recent median {recent.item():.1f}) -- '
+                                 + describe_batch(data_full, extra_kwargs.get('attention_mask'),
+                                                  extra_kwargs['group_ids'], extra_kwargs.get('batch_dataset_names')))
+                elif step % 500 == 0:  # a normal batch, for comparison
+                    logging.info(f'[grad normal] epoch {ith_epoch} step {step}: norm {grad_norms[-1].item():.1f} -- '
+                                 + describe_batch(data_full, extra_kwargs.get('attention_mask'),
+                                                  extra_kwargs['group_ids'], extra_kwargs.get('batch_dataset_names')))
             optimizer.step()
             steps_this_epoch = step + 1
             # Full parameter-tensor NaN scan is expensive (one kernel launch per tensor + a
@@ -1381,6 +1494,11 @@ def my_app(_cfg: DictConfig) -> None:
 
                 logging.info(f'Epoch {ith_epoch:>3}: TrainLoss {ave_loss_train:.6f} EvalLoss {ave_loss_eval:.6f} ')
                 logging.info(f'{"":>11}TrainRMSE {ave_rmse_train:.6f} EvalRMSE {ave_rmse_eval:.6f} ')
+                if grad_norms:
+                    norms = torch.stack(grad_norms).float().cpu()
+                    logging.info(f'{"":>11}GradNorm before clipping: median {norms.median():.3f} max {norms.max():.3f} '
+                                 f'(clipped at {_cfg.training.get("max_grad_norm", 25)} in '
+                                 f'{(norms > _cfg.training.get("max_grad_norm", 25)).float().mean() * 100:.1f}% of steps)')
                 logging.info(f'{"":>11}Time since beginning: {timeSince(start, (ith_epoch - start_epoch) / n_epochs)} '
                              f'-- Completed: {(ith_epoch - start_epoch) / n_epochs * 100:.1f}% \n')
 

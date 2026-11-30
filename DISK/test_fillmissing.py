@@ -23,7 +23,7 @@ from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, _leaf_da
 from DISK.utils.utils import read_constant_file, plot_save, compute_interp, find_holes, read_constants_from_h5, load_proba_from_h5, \
     load_checkpoint, create_model_ranking, compare_model_training, compute_present_timepoints_pct, get_group_max_divider, \
     get_checkpoint_model_divider
-from DISK.utils.transforms import init_transforms, reconstruct_before_normalization
+from DISK.utils.transforms import init_transforms, reconstruct_before_normalization, dataset_extent
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward_list, _rmse, _to_rows
 from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.coordinates_utils import plot_sequence
@@ -38,10 +38,16 @@ def window_rmse(output, full_data, mask_holes):
     numpy (batch, time, keypoints, coordinates), the mask repeated on every coordinate. The
     per-hole rows of the results keep their own pooling (one hole at a time) -- same squared error
     per keypoint, finer breakdown."""
-    tensors = [_to_rows(torch.from_numpy(np.ascontiguousarray(a))) for a in (full_data, output, mask_holes)]
-    B, K = full_data.shape[0], full_data.shape[2]
-    rmse, _ = _rmse(*tensors, torch.arange(B).repeat_interleave(K))
-    return rmse.numpy()
+    # A window with nothing scored (evaluate.real_gaps: a window inside a stretch where every keypoint is missing)
+    # gets NaN instead of stopping the test; otherwise every window has holes, as before.
+    scored = mask_holes.reshape(mask_holes.shape[0], -1).sum(axis=1) > 0
+    out = np.full(full_data.shape[0], np.nan)
+    if scored.any():
+        tensors = [_to_rows(torch.from_numpy(np.ascontiguousarray(a[scored]))) for a in (full_data, output, mask_holes)]
+        B, K = int(scored.sum()), full_data.shape[2]
+        rmse, _ = _rmse(*tensors, torch.arange(B).repeat_interleave(K))
+        out[scored] = rmse.numpy()
+    return out
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
@@ -278,6 +284,8 @@ def evaluate(_cfg: DictConfig) -> None:
         dataset_constants = read_constants_from_h5(primary_data_file)
     else:
         raise ValueError(f'Neither constants.py nor valid dataset found for {primary_dataset_name}')
+    if _cfg.evaluate.get('window_length', None):   # evaluate.window_length: test windows of this length
+        dataset_constants.SEQ_LENGTH = int(_cfg.evaluate.window_length)
 
     if _cfg.dataset.skeleton_file is not None:
         skeleton_file_path = os.path.join(basedir, 'datasets', _cfg.dataset.skeleton_file)
@@ -378,6 +386,8 @@ def evaluate(_cfg: DictConfig) -> None:
             ds_constants = read_constants_from_h5(data_file)
         else:
             ds_constants = dataset_constants
+        if _cfg.evaluate.get('window_length', None):
+            ds_constants.SEQ_LENGTH = int(_cfg.evaluate.window_length)
 
         if ext == 'h5' and os.path.exists(data_file):
             with h5py.File(data_file, 'r') as h5f:
@@ -400,6 +410,25 @@ def evaluate(_cfg: DictConfig) -> None:
             else:
                 proba_df, length_proba_df = None, None
 
+        whole_frame_proba = float(_cfg.evaluate.get('whole_frame_proba', 0))
+        if whole_frame_proba > 0:
+            # evaluate.whole_frame_proba: test windows also get, with this probability, one gap where every keypoint
+            # is missing at once (whole_frame_length frames), on top of the usual holes -- full tracking dropouts
+            from omegaconf import open_dict
+            with open_dict(_cfg):
+                _cfg.feed_data.transforms.add_missing.whole_frame_proba = whole_frame_proba
+                _cfg.feed_data.transforms.add_missing.whole_frame_length = list(
+                    _cfg.evaluate.get('whole_frame_length', [4, 12]))
+                _cfg.feed_data.transforms.add_missing.whole_frame_train_only = False
+
+        gap_scale = float(_cfg.evaluate.get('gap_scale', 1))
+        if gap_scale != 1 and length_proba_df is not None:
+            # evaluate.gap_scale: every hole length x gap_scale (the gaps between holes unchanged): long dropouts
+            length_proba_df = length_proba_df.copy()
+            holes = length_proba_df['keypoint'].astype(str) != 'non_missing'
+            length_proba_df.loc[holes, 'length'] = (length_proba_df.loc[holes, 'length'].astype(float)
+                                                    * gap_scale).round().astype(int)
+
         transforms, _ = init_transforms(
             _cfg, 
             ds_constants.KEYPOINTS, 
@@ -417,7 +446,8 @@ def evaluate(_cfg: DictConfig) -> None:
             dataset_constants=ds_constants,
             transform=transforms,
             dataset_type='full_length',
-            suffix='_w-0-nans',
+            # evaluate.real_gaps: test windows cut from the recordings WITH their real missing values
+            suffix='_w-all-nans' if _cfg.evaluate.get('real_gaps', False) else '_w-0-nans',
             root_path=basedir,
             outputdir=outputdir,
             label_type=None,
@@ -449,6 +479,16 @@ def evaluate(_cfg: DictConfig) -> None:
                 num_workers=_cfg.evaluate.n_cpus)
         for ds in test_ds_list
     ]
+
+    # evaluate.clip_to_arena: imputed coordinates are clipped to the box the dataset's recorded keypoints
+    # never leave, a stand-in for the walls and floor of its arena (dataset_extent).
+    arena = {}
+    if _cfg.evaluate.get('clip_to_arena', False):
+        if not _cfg.evaluate.original_coordinates:
+            raise ValueError('evaluate.clip_to_arena needs evaluate.original_coordinates=true: the box is in recorded units')
+        for name in {leaf.dataset_origin.split('__')[0] for ds in test_ds_list for leaf in _leaf_datasets(ds)}:
+            arena[name] = dataset_extent(basedir, name, dataset_constants.DIVIDER)
+        logging.info(f'Clipping imputed coordinates to the arena: {arena}')
 
     if _cfg.evaluate.original_coordinates:
         # max_dist_bw_keypoints of the first training dataset we loaded; an h5 dataset is a
@@ -502,20 +542,33 @@ def evaluate(_cfg: DictConfig) -> None:
                             # itself was never persisted before, only plotted.
     all_correlation = []   # per-repeat (model, pearson r, p-value) -- likewise saved regardless
                             # of evaluate.plots.uncertainty_correlation; previously only logged.
+    id_sample = 0
     for i_repeat in range(_cfg.evaluate.n_repeat):
         suffix = _cfg.evaluate.suffix + f'_repeat-{i_repeat}'
+        # Each repeat draws its own holes (seeded holes depend on (seed, epoch, sample index), so a
+        # constant epoch made every repeat identical). Repeat 0 keeps the holes and windows of a single test.
+        for leaf in (leaf for ds in test_ds_list for leaf in _leaf_datasets(ds)):
+            leaf.set_epoch(i_repeat)
+            if _cfg.evaluate.shift_windows:
+                leaf.set_window_offset(i_repeat * leaf.stride // _cfg.evaluate.n_repeat)
         """RMSE computation"""
         total_rmse = {'id_sample': [], 'id_hole':[], 'keypoint':[], 'method':[], 'method_param':[],
                       'RMSE':[], 'MPJPE':[], pck_name:[], 'mean_uncertainty':[], 'length_hole':[],
                       'swap_kp_id': [], 'swap_length': [], 'average_dist_bw_swap_kp': []
                       }
     
+        recording_of_sample = {}  # id_sample -> '<skeleton config>/<file>': windows of one recording are not independent
+        n_clipped = n_imputed = 0  # clip_to_arena: imputed coordinates moved, out of all of them
         n_plots = 0
         """Visualization 3D, one timepoint each"""
 
         with torch.no_grad():
             logging.info(f'Starting evaluation...')
-            id_sample = 0
+            # With shifted windows id_sample keeps counting across repeats: repeat 1's window k is
+            # not repeat 0's, and consumers average per id_sample over repeats (paired_test_difference).
+            if not _cfg.evaluate.shift_windows:
+                id_sample = 0
+            saved_windows = {}
             for ds, test_loader in zip(test_ds_list, test_loaders):
                 config_label = ds.group_name.split('/')[-1] if ds.group_name else 'unknown_config'
                 # This dataset's own keypoint list, not the global/primary dataset_constants.KEYPOINTS:
@@ -537,6 +590,12 @@ def evaluate(_cfg: DictConfig) -> None:
                                     else np.zeros((_cfg.evaluate.batch_size, data_dict['X'].shape[1], len(ds_keypoints), dataset_constants.DIVIDER)) * np.nan
                     swap_bool = True if 'x_swap' in data_dict else False
                     assert not torch.any(torch.isnan(data_with_holes))
+                    # evaluate.real_gaps: a real missing value is masked in the input like a hole but has no ground
+                    # truth: it is never scored (score mask below); its NaN target is set to 0, never read.
+                    target_valid_np = None
+                    if _cfg.evaluate.get('real_gaps', False):
+                        target_valid_np = (~torch.isnan(data_full).any(dim=-1)).cpu().numpy()
+                        data_full = torch.nan_to_num(data_full, nan=0.0)
                     assert not torch.any(torch.isnan(data_full))
 
             
@@ -549,6 +608,14 @@ def evaluate(_cfg: DictConfig) -> None:
                     # Retrieve attention_mask if present
                     if 'attention_mask' in data_dict:
                         extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
+                    if 'location' in data_dict:
+                        extra_kwargs['location'] = data_dict['location'].to(device)
+                    if 'frame_rate' in data_dict:
+                        extra_kwargs['frame_rate'] = data_dict['frame_rate'].to(device)
+                        model_rate = _cfg.evaluate.get('model_frame_rate', None)
+                        if model_rate is not None:   # the rate the MODEL is told (network.rate_aware_time); the data keeps its own
+                            extra_kwargs['frame_rate'] = torch.full_like(extra_kwargs['frame_rate'], float(model_rate))
+                        extra_kwargs['location_datasets'] = list(data_dict['dataset_origin'])  # one per window
 
                     # Forward pass (train_fillmissing.py will handle dynamic group_ids and flattening natively!)
                     de_outs, uncertainty_estimates, _, _, _ = feed_forward_list(
@@ -577,6 +644,9 @@ def evaluate(_cfg: DictConfig) -> None:
 
                     """Linear interpolation"""
                     mask_holes_np = mask_holes.detach().cpu().numpy()
+                    input_mask_np = mask_holes_np   # what the model and the interpolation baselines see as missing
+                    if target_valid_np is not None:  # scored: only the holes on observed values
+                        mask_holes_np = mask_holes_np * target_valid_np.astype(mask_holes_np.dtype)
 
                     ### put everything we need in numpy
                     indices_sample = data_dict['index'].detach().cpu().numpy()
@@ -589,6 +659,13 @@ def evaluate(_cfg: DictConfig) -> None:
                     if _cfg.evaluate.original_coordinates:
                         x_outputs_np = [reconstruct_before_normalization(out, data_dict, transforms)
                                 for out in x_outputs_np]
+                    if arena:
+                        low, high = arena[ds.dataset_origin.split('__')[0]]
+                        clipped = [np.clip(out, low, high) for out in x_outputs_np]
+                        n_clipped += sum(int(((new != out) & (reshaped_mask_holes > 0)).sum())
+                                         for new, out in zip(clipped, x_outputs_np))
+                        n_imputed += len(clipped) * int(reshaped_mask_holes.sum())
+                        x_outputs_np = clipped
 
                     # List(number of models) of tensors of size (batch, time, keypoints, 3D) if mu_sigma GRU or transformer model
                     ## TODO: need to scale this in case of original coordinates!!
@@ -613,6 +690,18 @@ def evaluate(_cfg: DictConfig) -> None:
                                         for out in x_outputs_np]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
                     # Whole-window RMSE, one per sample and model: the shared training/eval implementation.
                     window_rmse_models = [window_rmse(out, full_data_np, reshaped_mask_holes) for out in x_outputs_np]
+                    # evaluate.save_windows: N > 0 saves the raw arrays of the first N windows of each config (for figures)
+                    n_save = int(_cfg.evaluate.get('save_windows', 0) or 0)
+                    saved = saved_windows.setdefault(config_label, 0)
+                    if n_save and saved < n_save:
+                        k = min(n_save - saved, full_data_np.shape[0])
+                        np.savez(os.path.join(outputdir, f'windows_{config_label}_{saved}.npz'),
+                                 full=full_data_np[:k], input_mask=input_mask_np[:k], scored_mask=mask_holes_np[:k],
+                                 target_valid=(target_valid_np[:k] if target_valid_np is not None
+                                               else np.ones(mask_holes_np[:k].shape, bool)),
+                                 outputs=np.stack([o[:k] for o in x_outputs_np]), models=np.array(model_name),
+                                 keypoints=np.array(ds_keypoints), frame_rate=float(dataset_constants.FREQ))
+                        saved_windows[config_label] = saved + k
 
                     # No-training baselines, scored like the models: each fills the holes from the keypoint's own
                     # observed frames (see compute_interp). They need a frame on both sides of every hole, so
@@ -621,7 +710,7 @@ def evaluate(_cfg: DictConfig) -> None:
                     if np.min(_cfg.feed_data.transforms.add_missing.pad) > 0:
                         for baseline_name, kind in (('linear_interp', 'linear'), ('cubic_spline', 'cubic'),
                                                     ('pchip_spline', 'pchip')):
-                            filled = compute_interp(data_with_holes_np, mask_holes_np, ds_keypoints,
+                            filled = compute_interp(data_with_holes_np, input_mask_np, ds_keypoints,
                                                     dataset_constants.DIVIDER, kind=kind)
                             sq_err = np.sum(((filled - full_data_np) ** 2) * reshaped_mask_holes, axis=3)  # (batch, time, keypoint)
                             baselines[baseline_name] = dict(data=filled, sq_err=sq_err, euclidean=np.sqrt(sq_err),
@@ -653,21 +742,22 @@ def evaluate(_cfg: DictConfig) -> None:
                             bandexcess[i_model] = be[n_missing > 0] / be[n_missing > 0]
 
                     for i_sample_in_batch in range(data_with_holes_np.shape[0]):
+                        if n_missing[i_sample_in_batch] == 0:   # evaluate.real_gaps: a window with nothing to score
+                            continue
                         swapped_kp_ids = np.unique(
                             np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
                                 1])
                         swap_times = np.unique(
                             np.where(data_swapped_np[i_sample_in_batch, ..., 0] != full_data_np[i_sample_in_batch, ..., 0])[
                                 0])
-                        swap_length = np.max(swap_times) - np.min(swap_times) + 1
-                        # euclidean distance between keypoints that are swapped during the swap
-                        logging.debug(
-                            f'[DEBUG] {data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids].shape} should be (Tbis, 2, 3) -- ')
-                        swap_dist = np.mean(np.sqrt(np.sum((data_swapped_np[i_sample_in_batch, swap_times][:,
-                                                            swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:,
-                                                                            swapped_kp_ids]) ** 2, axis=-1)))
-                        logging.debug(
-                            f'{np.sum((data_swapped_np[i_sample_in_batch, swap_times][:, swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:, swapped_kp_ids])**2, axis=-1).shape} should be (T, 2)')
+                        if len(swap_times) == 0:   # nothing differs from the swap reference (no swap in this window)
+                            swap_length, swap_dist = 0, np.nan
+                        else:
+                            swap_length = np.max(swap_times) - np.min(swap_times) + 1
+                            # euclidean distance between keypoints that are swapped during the swap
+                            swap_dist = np.mean(np.sqrt(np.sum((data_swapped_np[i_sample_in_batch, swap_times][:,
+                                                                swapped_kp_ids] - full_data_np[i_sample_in_batch, swap_times][:,
+                                                                                swapped_kp_ids]) ** 2, axis=-1)))
 
                         ## gives the length of a hole, one keypoint at a time, a sample can have multiple holes one after the other:
                         id_hole = 0
@@ -746,6 +836,7 @@ def evaluate(_cfg: DictConfig) -> None:
                             total_rmse['swap_kp_id'].append(tuple(swapped_kp_ids))
                             total_rmse['swap_length'].append(swap_length)
                             total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
+                        recording_of_sample[id_sample] = f"{config_label}/{int(data_dict['indices_file'][i_sample_in_batch])}"
                         id_sample += 1
 
                     """VISUALIZATION, only first batch"""
@@ -842,7 +933,12 @@ def evaluate(_cfg: DictConfig) -> None:
                         gc.collect()
 
         logging.info(f'Finished with iterating the dataset')
+        if arena:
+            logging.info(f'clip_to_arena: {n_clipped} of {n_imputed} imputed coordinates were outside the arena '
+                         f'({100 * n_clipped / max(n_imputed, 1):.3f}%)')
         total_rmse = pd.DataFrame.from_dict(total_rmse)
+        if _cfg.evaluate.save_recording_id:
+            total_rmse['recording'] = total_rmse['id_sample'].map(recording_of_sample)
         total_rmse = total_rmse.reset_index().convert_dtypes()
         logging.info(f'n lines in result df: {total_rmse.shape[0]}')
         logging.info(f"RMSE per sample averaged: \n"

@@ -294,6 +294,7 @@ class ChronosMHA(nn.Module):
         dropout: float = 0.0,
         use_rope: bool = True,
         rope_theta: float = 10000,
+        qk_norm: bool = False,
     ):
         super().__init__()
         assert d_model % num_heads == 0, "d_model must be divisible by num_heads"
@@ -310,6 +311,14 @@ class ChronosMHA(nn.Module):
 
         if use_rope:
             self.rope = ChronosRoPE(dim=self.head_dim, base=rope_theta)
+        # network.qk_norm: an RMSNorm over each head's queries and keys (QK-norm, e.g. Dehghani et al. 2023,
+        # Wortsman et al. 2023). The scores are not scaled by 1/sqrt(head_dim) (scale=1.0, as Chronos-2/T5), so
+        # without it the query and key weights can grow until the softmax saturates -- what made the first
+        # block's time attention diverge in long runs with normalizecube_stat=body. Off: the Chronos-2 attention.
+        self.qk_norm = qk_norm
+        if qk_norm:
+            self.q_norm = ChronosRMSNorm(self.head_dim)
+            self.k_norm = ChronosRMSNorm(self.head_dim)
 
     def _shape(self, x):
         return rearrange(x, "b s (h d) -> b h s d", h=self.num_heads, d=self.head_dim)
@@ -324,6 +333,8 @@ class ChronosMHA(nn.Module):
         q = self._shape(self.q(hidden_states))
         k = self._shape(self.k(hidden_states))
         v = self._shape(self.v(hidden_states))
+        if self.qk_norm:
+            q, k = self.q_norm(q), self.k_norm(k)
 
         if self.use_rope:
             cos, sin = self.rope(v, position_ids)

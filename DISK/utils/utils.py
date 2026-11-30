@@ -355,6 +355,21 @@ def widen_and_load_chronos_checkpoint(model, state_dict, old_divider, new_divide
     )
 
 
+def match_location_datasets(model, state_dict):
+    """The location embedding has one projection per training dataset (AlternSTTransformer.location_dataset).
+    A model fine-tuned on other datasets than its checkpoint's has other ones: the checkpoint's are
+    left out, and the model's own start from their mean, which is what the checkpoint's model uses for a
+    dataset it does not know. Everything else loads strictly."""
+    own = model.state_dict()
+    matched = {k: v for k, v in state_dict.items() if not k.startswith('location_dataset.') or k in own}
+    for kind in ('weight', 'bias'):
+        known = [v for k, v in state_dict.items() if k.startswith('location_dataset.') and k.endswith('.' + kind)]
+        for k, v in own.items():
+            if k.startswith('location_dataset.') and k.endswith('.' + kind) and k not in matched:
+                matched[k] = torch.stack(known).mean(0) if known else v
+    return matched
+
+
 def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_weights=True, cfg=None,
                      channel_widen=None):
     """
@@ -366,11 +381,12 @@ def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_w
     data = torch.load(PATH, map_location=torch.device(device))
 
     if load_model_weights:
+        state_dict = match_location_datasets(model, data['model_state_dict'])
         if channel_widen is not None:
             old_divider, new_divider, has_mask = channel_widen
-            widen_and_load_chronos_checkpoint(model, data['model_state_dict'], old_divider, new_divider, has_mask)
+            widen_and_load_chronos_checkpoint(model, state_dict, old_divider, new_divider, has_mask)
         else:
-            model.load_state_dict(data['model_state_dict'])
+            model.load_state_dict(state_dict)
             logging.info(f"Loaded full model state dict from {PATH}.")
 
     if optimizer is not None:

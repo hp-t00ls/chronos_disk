@@ -219,6 +219,15 @@ def _per_keypoint_loss(row_loss_sum, row_n_missing, batch_kp_names, batch_datase
             loss_per_kp_dict[k] = val
     return loss_per_kp_dict
 
+
+def _to_fp32(out):
+    """bf16 tensors in a model's output (a tensor, or tuples/lists of them) back to fp32."""
+    if torch.is_tensor(out):
+        return out.float() if out.dtype == torch.bfloat16 else out
+    if isinstance(out, (tuple, list)):
+        return type(out)(_to_fp32(o) for o in out)
+    return out
+
 def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full=None, criterion_seq=None, **kwargs):
     """
@@ -245,14 +254,26 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                     without clamping and scaling
     rmse : [optional, only if ground truth data_full is not None] rmse per sample
     """
+    # feed_data.time_aug.real_gaps: (N_tokens, T) 1 where the ground truth exists; the model never sees it
+    target_mask = kwargs.pop('target_mask', None)
 
     uncertainty_estimate = None
     out_distribution = None
 
+    # training.bf16: the model's forward runs under bf16 autocast (weights stay fp32; on a transformer
+    # without an attention mask, SDPA can then pick FlashAttention). Its outputs are cast back to fp32
+    # here, so the loss, RMSE and every caller downstream see fp32 as before. Missing from the configs
+    # of models trained before the flag existed -> fp32.
+    bf16 = cfg.training.get('bf16', False)
+    def forward(*args, **model_kwargs):
+        with torch.autocast(input_tensor_with_holes.device.type, dtype=torch.bfloat16, enabled=bf16):
+            out = model(*args, **model_kwargs)
+        return _to_fp32(out) if bf16 else out
+
     if cfg.network.type in ['GRU', 'BiGRU']:
         input_tensor_with_holes = input_tensor_with_holes.view(
             (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1))
-        de_out, _ = model(input_tensor_with_holes, **kwargs)
+        de_out, _ = forward(input_tensor_with_holes, **kwargs)
 
         if cfg.training.mu_sigma:
             de_out, uncertainty_estimate = de_out
@@ -271,24 +292,24 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
 
     elif cfg.network.type == 'ST_GCN':
         inputs = torch.unsqueeze(torch.moveaxis(input_tensor_with_holes, -1, 1), -1)
-        de_out = model(inputs, **kwargs)
+        de_out = forward(inputs, **kwargs)
         de_out = torch.squeeze(torch.moveaxis(de_out, 1, 3), -1)
 
     elif cfg.network.type == 'TCN':
         inputs = torch.moveaxis(input_tensor_with_holes.view(
             (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1)), 1, 2)
-        de_out = model(inputs, **kwargs)
+        de_out = forward(inputs, **kwargs)
         de_out = torch.moveaxis(de_out, 1, 2)
         de_out = de_out.view(
                 (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1, n_dim))
 
     elif cfg.network.type == 'STS_GCN':
-        de_out = model(torch.moveaxis(input_tensor_with_holes, 3, 1), **kwargs)
+        de_out = forward(torch.moveaxis(input_tensor_with_holes, 3, 1), **kwargs)
         de_out = torch.moveaxis(de_out, 3, 2)\
             .reshape(input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], -1, n_dim)
 
     elif cfg.network.type in 'transformer':
-        de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
+        de_out = forward(input_tensor_with_holes, mask_holes, **kwargs)
         if cfg.training.mu_sigma:
             de_out, uncertainty_estimate = de_out
             uncertainty_estimate = uncertainty_estimate.view(
@@ -312,7 +333,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         model_kwargs.pop('attention_mask', None)
         model_kwargs.pop('channel_mask', None)  # consumed below for loss/RMSE masking, not by the model
 
-        de_out = model(input_tensor_with_holes, mask_holes, group_ids=group_ids,
+        de_out = forward(input_tensor_with_holes, mask_holes, group_ids=group_ids,
                     attention_mask=attention_mask, **model_kwargs)
 
         if cfg.training.loss.get('type') == 'quantile':
@@ -331,7 +352,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
     # we need to handle the hierarchical disk and standalone pk_encoder cases
     # because the output shape is different (they don't have the mask channel)
     elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
-        de_out = model(input_tensor_with_holes, mask_holes, **kwargs)
+        de_out = forward(input_tensor_with_holes, mask_holes, **kwargs)
         if cfg.training.mu_sigma:
             # Note: For PKEncoderStandalone, mu_sigma logic might need adjustment if you use it,
             # but standard L1/MSE loss will pass through the else block perfectly.
@@ -365,6 +386,9 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
         return de_out, uncertainty_estimate
     else:
         mask_holes_tensor = torch.repeat_interleave(mask_holes, n_dim, dim=-1).reshape(data_full.shape)
+        if target_mask is not None:   # a hole on a real missing value has no target: no loss, no RMSE there
+            mask_holes_tensor = mask_holes_tensor * torch.repeat_interleave(
+                target_mask.to(mask_holes_tensor.dtype), n_dim, dim=-1).reshape(data_full.shape)
 
         if cfg.network.type == 'chronos_disk':
             group_ids_local = kwargs.get('group_ids', None)
@@ -532,6 +556,20 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
             input_tensor_with_holes = _pad_coords(data_with_holes[..., :n_dim].float())
         input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
 
+    # feed_data.transforms.location, (windows or rows, time, features): shifted by one frame like the coordinates above
+    if kwargs.get('location') is not None:
+        location = kwargs['location'].clone()
+        location[:, 1:] = kwargs['location'][:, :-1]
+        if is_4d:  # one per window: repeated for each of its keypoint rows, as the flattening below orders them
+            location = location.repeat_interleave(input_tensor_with_holes.shape[2], dim=0)
+            kwargs['location_datasets'] = [name for name in kwargs['location_datasets']
+                                           for _ in range(input_tensor_with_holes.shape[2])]
+        kwargs['location'] = location
+
+    # network.rate_aware_time: one frame rate per window, repeated for its keypoint rows on 4D (test) batches
+    if kwargs.get('frame_rate') is not None and is_4d:
+        kwargs['frame_rate'] = kwargs['frame_rate'].reshape(-1).repeat_interleave(input_tensor_with_holes.shape[2])
+
     # 2. Auto-reshape 4D test data to 3D for chronos_disk
     reshaped_for_chronos = False
     if is_4d and cfg.network.type == 'chronos_disk':
@@ -629,6 +667,12 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
             extra_kwargs['attention_mask'] = data_dict['attention_mask'].to(device)
         if 'channel_mask' in data_dict:
             extra_kwargs['channel_mask'] = data_dict['channel_mask'].to(device)
+        if 'location' in data_dict:
+            extra_kwargs['location'] = data_dict['location'].to(device)
+        if 'frame_rate' in data_dict:
+            extra_kwargs['frame_rate'] = data_dict['frame_rate'].to(device)
+        if 'target_mask' in data_dict:   # feed_data.time_aug.real_gaps: no loss where the ground truth is missing
+            extra_kwargs['target_mask'] = data_dict['target_mask'].to(device)
         if 'batch_kp_names' in data_dict:
             extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']
         if 'batch_dataset_names' in data_dict:

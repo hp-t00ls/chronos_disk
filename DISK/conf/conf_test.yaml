@@ -57,17 +57,42 @@ feed_data:
         - ${dataset.name}/proba_missing_length.csv
       # null (default): holes are drawn from the uncontrolled global RNG -- two invocations of
       # this script, or the same invocation at different evaluate.n_cpus/batch_size, score on
-      # different holes. Set to an int to pin the draw to (this seed, sample index), independent
+      # different holes. Set to an int to pin the draw to (this seed, repeat, sample index), independent
       # of process topology. Scoring several checkpoints in one evaluate.checkpoints=[...] call
       # already guarantees identical holes across those models without needing this.
       seed: null
     # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
     # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
-    # from the window's direction of motion when it is straight enough. Evaluate a checkpoint with
+    # from the window's direction of motion when it is straight enough (a minority of windows).
+    # oriented: ViewInvariant_oriented, the sign taken on every window from its pose, using which
+    # keypoints the dataset's own straight walks show to be in front. Evaluate a checkpoint with
     # the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
+    # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
+    # on real data. false: before them (all runs up to step26), which lets the centring and rotation
+    # read the values the model has to impute. A checkpoint can be tested either way.
+    viewinvariant_on_observed: true
+    # training-only augmentation (never applied to test windows); here so auto_test can forward it
+    rotation: 0
+    # give the model where the animal is in its arena at each frame (body centre across the range it
+    # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
+    # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
+    location: false
     normalize: false
-    normalizecube: true
+    # window: centre each window on its bounding box and divide by its own largest extent (true =
+    # window, false = none). dataset: same centring, divided by one amplitude per dataset (the median
+    # of the window amplitudes over its training windows), so windows keep their relative size.
+    # global: no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm).
+    normalizecube: window
+    # statistics NormalizeCube uses (window and dataset modes). minmax: centre of the bounding box,
+    # largest extent. z: mean of the observed points, their RMS distance to it (one scale for all axes).
+    normalizecube_stat: minmax
+    # normalizecube_stat=local: the centre follows the animal (box of the normalizecube_local_seconds around
+    # each frame), one scale per window (median of those boxes' extents). Keep it <= the shortest window in
+    # seconds anywhere (60 frames at 60 Hz = 1 s): every window is then normalized with full neighbourhoods.
+    normalizecube_local_seconds: 1.0
+    # arcsinh after NormalizeCube, as the checkpoint was trained (see conf_missing.yaml).
+    normalizecube_arcsinh: false
     swap: false
   verbose: 0
 
@@ -132,6 +157,9 @@ evaluate:
   size: 2.5
   only_holes: true
   original_coordinates: false
+  # clip the imputed coordinates to the box the dataset's recorded keypoints never leave (its arena:
+  # walls and floor). Needs original_coordinates: true.
+  clip_to_arena: false
   suffix: ''
   name_items:
   - - network
@@ -141,6 +169,30 @@ evaluate:
   merge: false
   merge_sets_file: ''
   n_repeat: 4
+  # Every repeat draws new holes. true: every repeat also cuts new windows from the same test
+  # recordings, starting repeat * stride / n_repeat frames later (stride 30, 5 repeats: 0, 6, 12,
+  # 18, 24). Repeat 0 is always the standard windows. Windows still overlap and come from the same
+  # recordings, so this does not add independent data.
+  shift_windows: false
+  # Test windows of this many frames instead of the dataset's SEQ_LENGTH (cut from the full test recordings with
+  # dataset.stride). null = SEQ_LENGTH. The hole sampler fills each window end to end, so longer windows get more holes.
+  window_length: null
+  # Multiply every hole length by this (the spacing between holes unchanged): longer dropouts. 1 = as the dataset.
+  gap_scale: 1
+  # real_gaps: test windows from the recordings WITH their real missing values (dataset_w-all-nans.h5); real gaps
+  # are masked in the input and never scored, only holes on observed values are. Needs
+  # ++feed_data.transforms.add_missing.holes_on_real_gaps=true (otherwise windows with a gap get no holes).
+  real_gaps: false
+  # frame rate given to the model instead of the data's own (network.rate_aware_time models only; null = the data's).
+  # Set it to the model's network.time_ref_rate to feed frame-index positions, as a model without rate-aware time.
+  model_frame_rate: null
+  # Probability that a test window also gets one gap with EVERY keypoint missing at once (a full tracking dropout),
+  # of a length uniform in whole_frame_length frames, on top of the usual holes. 0 = off (the standard test).
+  whole_frame_proba: 0
+  whole_frame_length: [4, 12]
+  # true: total_metrics gets a 'recording' column ('<skeleton config>/<file>'), to resample whole
+  # recordings when computing a CI, since windows of one recording are not independent.
+  save_recording_id: false
   # Which plots to generate -- set any to false to skip it. This only skips the matplotlib
   # rendering: the metric TSVs each plot is built from (total_metrics, mean_metrics,
   # keypoint_metrics, length_hole_metrics, correlation_metrics, thresholding_metrics) are always

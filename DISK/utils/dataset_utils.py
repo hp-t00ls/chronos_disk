@@ -1,3 +1,5 @@
+import functools
+import zlib
 import bisect
 import time
 import json
@@ -361,10 +363,14 @@ class HoleCopiesDataset(data.Dataset):
 
 
 def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supervised',
-                   root_path='', file_format=None, return_per_config=False, **kwargs):
+                   root_path='', file_format=None, return_per_config=False, time_aug=None, real_gaps_windows=None,
+                   **kwargs):
     """
     Supports both legacy .npz files and new hierarchical .h5 files.
     :param file_format: 'h5', 'npz', or None (auto-detects based on file existence)
+    :param time_aug: None, or TimeAugDataset's keyword arguments (min_length, max_length, min_rate,
+        seed): the training split is then cut from the full recordings at every draw
+        (feed_data.time_aug); validation and test keep their fixed windows. h5 'supervised' only.
     """
     data_path = os.path.join(root_path, 'datasets', dataset_name)
     
@@ -379,18 +385,19 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
         h5_filename = f'dataset{suffix}.h5' if os.path.exists(os.path.join(data_path, f'dataset{suffix}.h5')) else f'dataset{suffix.replace("_", "")}.h5'
         h5_path = os.path.join(data_path, h5_filename)
 
-        def get_h5_datasets(split_name, DatasetClass):
+        def get_h5_datasets(split_name, DatasetClass, path=None):
+            path = path or h5_path
             datasets = []
             skipped_configs = []
-            if os.path.exists(h5_path):
-                with h5py.File(h5_path, 'r') as f:
+            if os.path.exists(path):
+                with h5py.File(path, 'r') as f:
                     if split_name in f:
                         for config_name in f[split_name].keys():
                             grp = f[split_name][config_name]
                             if len(grp.keys()) == 0:
                                 skipped_configs.append((config_name, 'empty group'))
                                 continue
-                            ds = DatasetClass(h5_path, dataset_constants, group_name=f"{split_name}/{config_name}", **kwargs)
+                            ds = DatasetClass(path, dataset_constants, group_name=f"{split_name}/{config_name}", **kwargs)
                             if len(ds) > 0:
                                 datasets.append(ds)
                             else:
@@ -398,7 +405,23 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
             return datasets, skipped_configs
 
         if dataset_type == 'supervised':
-            train_ds_list, train_skipped = get_h5_datasets('train', SupervisedDataset)
+            if time_aug:
+                # time_aug real_gaps: the full recordings WITH their real missing values (w-all-nans): they stay
+                # NaN (masked input, no loss) instead of being cut out, so a recording is not split at every gap
+                train_path = os.path.join(data_path, 'dataset_w-all-nans.h5') if time_aug.get('real_gaps') else None
+                if train_path is not None and not os.path.exists(train_path):
+                    raise FileNotFoundError(f'feed_data.time_aug.real_gaps needs {train_path}')
+                train_ds_list, train_skipped = get_h5_datasets(
+                    'fulllength_train', functools.partial(TimeAugDataset, **time_aug), path=train_path)
+            elif real_gaps_windows is not None:
+                # feed_data.real_gaps_windows: the fixed training windows of dataset_w-all-nans.h5 (real missing
+                # values kept: masked in the input, no loss), those with >= real_gaps_windows of frames observed;
+                # validation and test keep the gap-free windows
+                train_ds_list, train_skipped = get_h5_datasets(
+                    'train', functools.partial(SupervisedDataset, min_observed=real_gaps_windows),
+                    path=os.path.join(data_path, 'dataset_w-all-nans.h5'))
+            else:
+                train_ds_list, train_skipped = get_h5_datasets('train', SupervisedDataset)
             val_ds_list, val_skipped = get_h5_datasets('val', SupervisedDataset)
             test_ds_list, test_skipped = get_h5_datasets('test', SupervisedDataset)
 
@@ -444,6 +467,8 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
             raise ValueError(f'[load_datasets] dataset_type = {dataset_type} not recognized for H5.')
 
     else:
+        if time_aug:
+            raise ValueError('feed_data.time_aug needs the h5 dataset format (full recordings in fulllength_train)')
         # --- LEGACY NPZ PIPELINE ---
         def get_npz_dataset(DatasetClass, filename):
             filepath = os.path.join(data_path, filename)
@@ -544,6 +569,8 @@ class ParentDataset(data.Dataset):
         self.h5_file = None  # Worker-specific file handle for lazy loading
         self.is_lazy = False # Flag for downstream child classes
         self.keypoint_names = dataset_constants.KEYPOINTS
+        # frames per second of this dataset's windows (network.rate_aware_time); TimeAugDataset overrides it per window
+        self.frame_rate = float(getattr(dataset_constants, 'FREQ', 0) or 0)
         
         if file.endswith('.npz'):
             # --- LEGACY NPZ LOADING (EAGER) ---
@@ -661,8 +688,10 @@ class ParentDataset(data.Dataset):
                             'max_sample': self.max_per_sample[index],
                             'index': index,
                             'epoch': self.epoch.value,
+                            'frame_rate': sample.get('frame_rate', self.frame_rate),  # normalizecube_stat=local
                             'copy': kwargs.get('copy', 0),  # HoleCopiesDataset: which hole draw of this window
                             'split': self.split,
+                            'keypoints': self.keypoint_names,  # of this skeleton, for ViewInvariant_oriented
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})
@@ -671,11 +700,18 @@ class ParentDataset(data.Dataset):
         if self.transform is not None and len(self.transform) > 0:
             x_coordinates, x_supp, self.kwargs = transform_x(x_coordinates, self.transform, **self.kwargs)
 
+        keypoint_names = self.keypoint_names
+        keep = self.kwargs.get('keep_keypoints')  # DropKeypoints: the keypoints left in this training window
+        if keep is not None:
+            x_coordinates, m = x_coordinates[:, keep], m[:, keep]
+            x_supp = tuple(xx[:, keep] for xx in x_supp)
+            keypoint_names = [name for name, kept in zip(self.keypoint_names, keep) if kept]
+
         # Fill the holes with the given placeholder (0.0 for neural network)
         mask_holes = np.isnan(x_coordinates)[..., 0] 
         x_coordinates[mask_holes] = self.kwargs['fillvalue_coordinates']
         
-        final_x = np.zeros((timepoints, self.n_keypoints, self.divider))
+        final_x = np.zeros((timepoints, x_coordinates.shape[1], self.divider))
         final_x[..., :x_coordinates.shape[-1]] = x_coordinates
 
         final_x = torch.from_numpy(final_x).type(torch.float)
@@ -694,19 +730,37 @@ class ParentDataset(data.Dataset):
                       index=torch_index,
                       min_sample=torch_min,
                       max_sample=torch_max,
-                      keypoints=self.keypoint_names,
-                      dataset_origin=self.dataset_origin)
+                      keypoints=keypoint_names,
+                      dataset_origin=self.dataset_origin,
+                      frame_rate=torch.tensor([sample.get('frame_rate', self.frame_rate)], dtype=torch.float))
 
         if 'VI_angle' in self.kwargs:
             torch_angle = torch.from_numpy(np.array([self.kwargs['VI_angle']])).type(torch.float)
             torch_barycenter = torch.from_numpy(self.kwargs['VI_barycenter']).type(torch.float)
             output['VI_angle'] = torch_angle
             output['VI_barycenter'] = torch_barycenter
+        if 'nc_offset' in self.kwargs:  # NormalizeCube local, for untransform
+            output['nc_offset'] = torch.from_numpy(np.asarray(self.kwargs['nc_offset'])).type(torch.float64)
+            output['nc_amplitude'] = torch.tensor(float(self.kwargs['nc_amplitude']), dtype=torch.float64)
         if 'rot_angle' in self.kwargs:  # RandomRotation, for untransform
             output['rot_angle'] = torch.tensor([self.kwargs['rot_angle']], dtype=torch.float)
+        if 'location' in self.kwargs:  # Location, for the model's location embedding
+            output['location'] = torch.from_numpy(self.kwargs['location']).type(torch.float)
+        if 'mirrored' in self.kwargs:  # Mirror, for untransform
+            output['mirrored'] = torch.tensor([self.kwargs['mirrored']], dtype=torch.bool)
+        if 'scale_factor' in self.kwargs:  # ScaleJitter, for untransform
+            output['scale_factor'] = torch.tensor([self.kwargs['scale_factor']], dtype=torch.float)
 
         if x_supp is not None and len(x_supp) > 0:
-            output['x_supp'] = torch.from_numpy(x_supp[0]).type(torch.float)
+            # target_mask: 1 where the ground truth exists. Real missing values (feed_data.time_aug.real_gaps) are
+            # NaN in the target too: they stay masked in the input (mask_holes) but get no loss; NaN -> 0 here.
+            # Training splits only: validation and test keep their targets exactly as before.
+            if str(self.split).endswith('train'):
+                target_missing = np.isnan(x_supp[0]).any(axis=-1)
+                output['target_mask'] = torch.from_numpy(~target_missing).type(torch.int)
+                output['x_supp'] = torch.from_numpy(np.nan_to_num(x_supp[0], nan=0.0)).type(torch.float)
+            else:
+                output['x_supp'] = torch.from_numpy(x_supp[0]).type(torch.float)
             if len(x_supp) == 2:
                 output['x_swap'] = torch.from_numpy(x_supp[1]).type(torch.float)
                 output['swap'] = sample['swap']
@@ -759,7 +813,8 @@ class LazySampleStats:
         return len(self.dataset)
 
 class SupervisedDataset(ParentDataset):
-    def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0, **kwargs):
+    def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0,
+                 min_observed=None, **kwargs):
         super(SupervisedDataset, self).__init__(
             file=file, 
             dataset_constants=dataset_constants, 
@@ -813,13 +868,33 @@ class SupervisedDataset(ParentDataset):
             self.min_per_sample = LazySampleStats(self, 'min')
             self.max_per_sample = LazySampleStats(self, 'max')
 
+        # min_observed (feed_data.real_gaps_windows): windows with real missing values are kept, but only those where at
+        # least this share of the frames has an observed keypoint (a window inside a long fully-missing stretch has
+        # nothing to impute). None = every window, as before.
+        self._valid = None
+        if min_observed is not None and getattr(self, 'is_lazy', False):
+            keep = []
+            with h5py.File(self.file_path, 'r') as f:
+                X = f[self.group_name]['X']                       # (windows, K, T, D)
+                for a in range(0, X.shape[0], 4096):
+                    chunk = X[a:a + 4096]
+                    frame_ok = ~np.isnan(chunk).all(axis=(1, 3))  # (windows, T): any keypoint observed
+                    keep.append(np.where(frame_ok.mean(axis=1) >= float(min_observed))[0] + a)
+            self._valid = np.concatenate(keep) if keep else np.zeros(0, dtype=int)
+            logging.info(f'[SupervisedDataset] {self.group_name}: {len(self._valid)} of {X.shape[0]} windows have '
+                         f'>= {float(min_observed):.0%} frames observed')
+
         self.kwargs = dict(min_coordinates_dataset=self.min_dataset, max_coordinates_dataset=self.max_dataset, max_dist_bw_keypoints=max_dist_bw_keypoints)
         self.kwargs.update(kwargs)
 
     def __len__(self):
+        if getattr(self, '_valid', None) is not None:
+            return len(self._valid)
         return self.dataset_len if getattr(self, 'is_lazy', False) else self.X.shape[0]
 
     def _get_sample(self, index):
+        if getattr(self, '_valid', None) is not None:
+            index = int(self._valid[index])
         if getattr(self, 'is_lazy', False):
             # Worker-safe lazy loading
             if self.h5_file is None:
@@ -845,7 +920,134 @@ class SupervisedDataset(ParentDataset):
         self._last_x = x
         
         return sample
-    
+
+
+class TimeAugDataset(ParentDataset):
+    """
+    feed_data.time_aug: the training windows of one config, cut afresh at every draw from its full
+    recordings (the h5's fulllength_train group) instead of read from the fixed windows of 'train'.
+    Each draw takes
+      - a frame-rate divisor, uniform in 1 .. FREQ // min_rate (every k-th recorded frame, never an
+        interpolated one: 50 Hz -> 50, 25, 16.7, 12.5, 10 Hz; 30 Hz -> 30, 15, 10 Hz for min_rate 10),
+      - a length, log-uniform in [min_length, max_length] frames (short windows, the tests' format,
+        stay common),
+      - a start, uniform over every position where the crop's (length - 1) * divisor + 1 recorded
+        frames lie inside one unbroken stretch of a recording (the w-0-nans recordings have their
+        frames with missing keypoints cut out, which leaves breaks in their time stamps).
+    It has as many windows as the config's fixed training windows, so dataset sizes, train_alpha
+    shares and the epoch are unchanged; a window index only keys the draw, (seed, epoch, index, copy),
+    so runs are reproducible and every epoch and hole copy cuts a new crop. A crop that fits nowhere
+    (a recording shorter than its span) falls back to divisor 1, then to min_length.
+    """
+    def __init__(self, file: str, dataset_constants: object, min_length: int = 60, max_length: int = 300,
+                 min_rate: float = 10., seed=None, transform: list = None, skeleton_file: str = None,
+                 outputdir: str = '', verbose: int = 0, real_gaps: bool = False, min_real=None, **kwargs):
+        super().__init__(file=file, dataset_constants=dataset_constants, transform=transform,
+                         outputdir=outputdir, skeleton_file=skeleton_file, verbose=verbose, **kwargs)
+        if not self.is_lazy or 'fulllength' not in self.group_name:
+            raise ValueError(f'TimeAugDataset reads an h5 fulllength group, got {file}:{self.group_name}')
+        self.freq = float(dataset_constants.FREQ)
+        self.min_length, self.max_length = int(min_length), int(max_length)
+        self.max_divisor = max(1, int(self.freq / float(min_rate) + 1e-9))
+        self.seed = seed
+        self._copy = 0
+        # min_real (feed_data.time_aug.min_real): None = a crop lies inside one unbroken stretch (every frame real).
+        # A fraction f = the crop may overhang the stretch's ends as long as >= f of its frames are real; the part
+        # outside is dropped (the crop is then shorter), as Chronos-2 shortens a context cut near a series' start.
+        # real_gaps is read by load_datasets (which file the recordings come from), not here.
+        self.min_real = None if min_real is None else float(min_real)
+
+        # The unbroken stretches of every recording, then the padded time array is dropped (it is
+        # recordings x longest recording, 1.6 GB for s_DANNCE_RAT).
+        seg_file, seg_start, seg_len = [], [], []
+        for i_file, t in enumerate(self.data_dict.pop('time')):
+            t = t[t > -1]
+            if len(t) == 0:
+                continue
+            cuts = np.where(np.diff(t) > 1.5 / self.freq)[0] + 1
+            starts = np.concatenate([[0], cuts])
+            seg_file.append(np.full(len(starts), i_file))
+            seg_start.append(starts)
+            seg_len.append(np.diff(np.concatenate([starts, [len(t)]])))
+        self.seg_file, self.seg_start, self.seg_len = (np.concatenate(a).astype(np.int64)
+                                                      for a in (seg_file, seg_start, seg_len))
+
+        train_group = 'train/' + self.group_name.split('/', 1)[1]
+        with h5py.File(self.file_path, 'r') as f:
+            if train_group not in f:   # full recordings but no fixed training windows (e.g. bogna config_07):
+                self.dataset_len = 0   # an empty dataset, skipped by load_datasets like any config without windows
+                return
+            grp = f[train_group]
+            self.dataset_len = grp['X'].shape[0]
+            self.max_dataset = grp.attrs.get('max_dataset', np.ones(self.original_divider))
+            self.min_dataset = grp.attrs.get('min_dataset', np.zeros(self.original_divider))
+            max_dist_bw_keypoints = grp.attrs.get('max_dist_bw_keypoints', 1.0)
+        self.min_per_sample = LazySampleStats(self, 'min')
+        self.max_per_sample = LazySampleStats(self, 'max')
+        self.kwargs = dict(min_coordinates_dataset=self.min_dataset, max_coordinates_dataset=self.max_dataset,
+                           max_dist_bw_keypoints=max_dist_bw_keypoints)
+        self.kwargs.update(kwargs)
+
+    def __len__(self):
+        return self.dataset_len
+
+    def __getitem__(self, index: int, **kwargs):
+        self._copy = kwargs.get('copy', 0)  # HoleCopiesDataset: a copy is a new crop too
+        return super().__getitem__(index, **kwargs)
+
+    def draw_crop(self, index, attempt=0):
+        """(recording position, first frame, divisor, length) of this draw of window `index`."""
+        # the dataset is in the key too, or windows with the same index in different datasets of a
+        # group would draw the same length, rate and start position
+        key = [int(self.seed), int(self.epoch.value), int(index), 11, zlib.crc32(self.dataset_origin.encode())] \
+            + ([int(self._copy)] if self._copy else []) + ([13, int(attempt)] if attempt else [])
+        rng = np.random.default_rng(key) if self.seed is not None else np.random.default_rng()
+        divisor = int(rng.integers(1, self.max_divisor + 1))
+        length = int(round(np.exp(rng.uniform(np.log(self.min_length), np.log(self.max_length)))))
+        for divisor, length in ((divisor, length), (1, length), (1, self.min_length)):
+            span = (length - 1) * divisor + 1                      # recorded frames the crop covers
+            if self.min_real is None:
+                need, overhang = span, 0
+            else:                                                   # recorded frames that must be real
+                need = (max(1, int(np.ceil(self.min_real * length))) - 1) * divisor + 1
+                overhang = span - need                              # how far the crop may stick out at each end
+            starts = np.where(self.seg_len >= need, self.seg_len - need + overhang + 1, 0)
+            total = int(starts.sum())
+            if total > 0:
+                break
+        else:
+            raise ValueError(f'{self.dataset_origin}: no unbroken stretch of {self.min_length} frames')
+        position = int(rng.integers(total))
+        cumulative = np.cumsum(starts)
+        segment = int(np.searchsorted(cumulative, position, side='right'))
+        a = position - (int(cumulative[segment - 1]) if segment > 0 else 0) - overhang   # crop start, may be < 0
+        seg_len = int(self.seg_len[segment])
+        j0 = -(a // divisor) if a < 0 else 0                        # first crop frame inside: ceil(-a / divisor)
+        j1 = min(length - 1, (seg_len - 1 - a) // divisor)          # last crop frame inside the stretch
+        return int(self.seg_file[segment]), int(self.seg_start[segment] + a + j0 * divisor), divisor, int(j1 - j0 + 1)
+
+    def _get_sample(self, index):
+        if self.h5_file is None:
+            self.h5_file = h5py.File(self.file_path, 'r')
+            self.h5_group = self.h5_file[self.group_name]
+        # With real gaps (w-all-nans) a crop can fall in a long stretch where every keypoint is missing: draw again
+        # (a new key per attempt) until at least min_real (default 0.75) of its frames have an observed keypoint.
+        need = self.min_real if self.min_real is not None else 0.75
+        for attempt in range(50):
+            i_file, start, divisor, length = self.draw_crop(index, attempt)
+            raw_x = self.h5_group[f'X_{self.fulllength_key_suffixes[i_file]}'][
+                :, start: start + (length - 1) * divisor + 1: divisor, :]
+            x = np.transpose(raw_x, (1, 0, 2))  # (K, T, C) -> (T, K, C)
+            if np.mean(~np.isnan(x).all(axis=(1, 2))) >= need:
+                break
+        sample = {'x': x, 'm': ~np.isnan(x), 'y': None, 'z': np.array([length]), 'frame_rate': self.freq / divisor,
+                  'swap': 'swap_length' in self.kwargs,
+                  'swap_gt': self.kwargs.get('swap_gt', np.zeros(x.shape) * np.nan)}
+        self._last_index = index
+        self._last_x = x
+        return sample
+
+
 class FullLengthDataset(ParentDataset):
     def __init__(self,
                  file: str,
@@ -875,21 +1077,11 @@ class FullLengthDataset(ParentDataset):
         self.length_sample = length_sample
 
         self.kwargs = kwargs
-        self.possible_indices = self.get_possible_indices()
-
-        self.possible_times = []
-        for index in self.possible_indices:
-            self.possible_times.append(self.time[index[0], index[1]])
+        self.window_offset = 0  # frames added to the start of every window, see set_window_offset
+        self._index_windows()
 
         if not self.is_lazy:
             # --- LEGACY NPZ INIT ---
-            self.min_per_sample = [np.nanmin(
-                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
-                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
-            self.max_per_sample = [np.nanmax(
-                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
-                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
-
             subsample = self.X[self.time > -1]
             subsample = subsample[np.random.choice(len(subsample), min(10000, len(subsample)), replace=False)]\
                 .reshape((-1, self.n_keypoints, self.original_divider))
@@ -910,6 +1102,24 @@ class FullLengthDataset(ParentDataset):
         self.kwargs = dict(max_dist_bw_keypoints=max_dist_bw_keypoints)
         self.kwargs.update(kwargs)
 
+    def _index_windows(self):
+        """Where the windows are, and what depends on it (lazy datasets read min/max from the window itself)."""
+        self.possible_indices = self.get_possible_indices()
+        self.possible_times = [self.time[index[0], index[1]] for index in self.possible_indices]
+        if not self.is_lazy:
+            self.min_per_sample = [np.nanmin(
+                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
+                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
+            self.max_per_sample = [np.nanmax(
+                self.X[pi[0], pi[1]: pi[1] + self.length_sample].reshape(-1, self.n_keypoints, self.original_divider),
+                axis=(0, 1))[..., :self.divider] for pi in self.possible_indices]
+
+    def set_window_offset(self, offset):
+        """Cut the windows `offset` frames later in each segment: same recordings, different cuts
+        (evaluate.shift_windows). A segment too short for the offset loses its last window."""
+        self.window_offset = int(offset)
+        self._index_windows()
+
     def get_possible_indices(self):
         logging.debug('calling get_possible_indices from FullLengthDataset')
         possible_indices = []
@@ -928,7 +1138,7 @@ class FullLengthDataset(ParentDataset):
             good_segments = np.where(np.diff(breakpoints) >= self.length_sample)[0]
 
             for index_good_segment in good_segments:
-                good_times = np.arange(breakpoints[index_good_segment] + 1,
+                good_times = np.arange(breakpoints[index_good_segment] + 1 + self.window_offset,
                                        breakpoints[index_good_segment + 1] - self.length_sample, self.stride,
                                        dtype=int)
                 if len(good_times) > 0:
@@ -1203,6 +1413,9 @@ def chronos_collate_fn(samples, max_divider=None):
     max_T = max(s['X'].shape[0] for s in samples)
     batch_max_divider = max_divider if max_divider is not None else max(s['X'].shape[-1] for s in samples)
     x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
+    location_rows = []
+    target_mask_rows = []  # one per keypoint-row: 1 where the ground truth exists (time_aug real_gaps)
+    frame_rate_rows = []   # one per keypoint-row: the window's frames per second (network.rate_aware_time)
     batch_kp_names = []
     batch_dataset_names = []  # one entry per keypoint-row, mirrors batch_kp_names
     indices = []  # <--- NEW: one entry per sample, not per keypoint-row
@@ -1228,6 +1441,7 @@ def chronos_collate_fn(samples, max_divider=None):
             indices.append(s['index'].reshape(-1))  # s['index'] is shape (1,) from torch_index
 
         x_supp_i = s['x_supp'].permute(1, 0, 2) if 'x_supp' in s else None
+        location_i = s['location'] if 'location' in s else None  # (T_i, F): one per frame, shared by the keypoints
 
         # Right-pad temporal dimension if this sequence is shorter than max_T
         if T_i < max_T:
@@ -1240,6 +1454,8 @@ def chronos_collate_fn(samples, max_divider=None):
             valid = torch.cat([valid, pad_valid], dim=1)
             if x_supp_i is not None:
                 x_supp_i = torch.cat([x_supp_i, torch.zeros(K_i, pad_len, C)], dim=1)
+            if location_i is not None:
+                location_i = torch.cat([location_i, torch.zeros(pad_len, location_i.shape[1])], dim=0)
 
         # Zero-pad coordinate channels up to the group's shared width, and record which
         # channels are real vs padding (consumed downstream to keep padded channels out of
@@ -1265,11 +1481,20 @@ def chronos_collate_fn(samples, max_divider=None):
 
         if x_supp_i is not None:
             x_supp_rows.append(x_supp_i)
+        if location_i is not None:
+            location_rows.append(location_i.unsqueeze(0).expand(K_i, -1, -1))
+        if 'frame_rate' in s:
+            frame_rate_rows.append(s['frame_rate'].reshape(1).expand(K_i))
 
         om = s['original_mask'].permute(1, 0)
         if T_i < max_T:
             om = torch.cat([om, torch.zeros(K_i, max_T - T_i, dtype=om.dtype)], dim=1)
         orig_mask_rows.append(om)
+        if 'target_mask' in s:
+            tm = s['target_mask'].permute(1, 0)
+            if T_i < max_T:
+                tm = torch.cat([tm, torch.zeros(K_i, max_T - T_i, dtype=tm.dtype)], dim=1)
+            target_mask_rows.append(tm)
 
     batch = {
         'X': torch.cat(x_rows, dim=0),
@@ -1281,6 +1506,12 @@ def chronos_collate_fn(samples, max_divider=None):
     }
     if x_supp_rows:
         batch['x_supp'] = torch.cat(x_supp_rows, dim=0)
+    if location_rows:
+        batch['location'] = torch.cat(location_rows, dim=0)  # (N_tokens, T, F)
+    if frame_rate_rows:
+        batch['frame_rate'] = torch.cat(frame_rate_rows, dim=0)  # (N_tokens,)
+    if target_mask_rows and len(target_mask_rows) == len(samples):
+        batch['target_mask'] = torch.cat(target_mask_rows, dim=0)  # (N_tokens, T)
     if batch_kp_names:
         batch['batch_kp_names'] = batch_kp_names
     if batch_dataset_names:

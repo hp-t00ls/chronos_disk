@@ -1,3 +1,5 @@
+import functools
+import warnings
 import numpy as np
 import plotly.graph_objects as go
 import os
@@ -8,7 +10,7 @@ import logging
 from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 
-VIEW_INVARIANT_MODES = ('none', 'plain', 'fixed')
+VIEW_INVARIANT_MODES = ('none', 'plain', 'fixed', 'oriented')
 
 
 def view_invariant_mode(value):
@@ -22,16 +24,196 @@ def view_invariant_mode(value):
     return value
 
 
+NORMALIZE_CUBE_MODES = ('none', 'window', 'dataset', 'global')
+GLOBAL_SCALE = 300.  # normalizecube=global: every dataset divided by this, in its units (mm)
+
+
+def normalize_cube_mode(value):
+    """feed_data.transforms.normalizecube -> 'none' | 'window' | 'dataset' | 'global'.
+    Booleans are the original form of the flag: true = 'window', false = 'none'."""
+    if isinstance(value, bool) or value is None:
+        return 'window' if value else 'none'
+    if value not in NORMALIZE_CUBE_MODES:
+        raise ValueError(f"feed_data.transforms.normalizecube must be one of {NORMALIZE_CUBE_MODES} "
+                         f"(or true/false), got {value!r}")
+    return value
+
+
+NC_STATISTICS = ('minmax', 'z', 'body', 'local')
+
+
+def window_box(x, statistic):
+    """(low, high), each (..., D), over the time and keypoint axes of x (..., T, K, D), NaN = missing.
+    minmax: the window's bounding box. z: centre = mean of the observed points, half-width = their
+    root-mean-square distance to it, the same on every axis (so the scale is isotropic). body: the
+    same centre, half-width = the RMS distance of the keypoints to their OWN frame's centroid, so the
+    animal's size and posture spread but not how far it travels in the window: the scale stays the
+    same whatever the window's length or frame rate (feed_data.time_aug), where minmax and z grow
+    with the distance covered. NormalizeCube centres on (low + high) / 2 and divides by the largest
+    high - low, so for z and body it computes (x - mean) / half-width, and its untransform needs no
+    other statistics."""
+    if statistic == 'minmax':
+        return np.nanmin(x, axis=(-3, -2)), np.nanmax(x, axis=(-3, -2))
+    centre = np.nanmean(x, axis=(-3, -2))
+    if statistic == 'body':
+        frame_centre = np.nanmean(x, axis=-2, keepdims=True)  # (..., T, 1, D)
+        radius = np.sqrt(np.nanmean(np.sum((x - frame_centre) ** 2, axis=-1), axis=(-2, -1)))
+    else:
+        radius = np.sqrt(np.nanmean(np.sum((x - centre[..., None, None, :]) ** 2, axis=-1), axis=(-2, -1)))
+    return centre - radius[..., None], centre + radius[..., None]
+
+
+def local_window_box(x, neighbourhood):
+    """Local min-max statistics of one window x (T, K, D), NaN = missing, for windows of any length.
+    Every frame t gets the bounding box of the `neighbourhood` frames around it (a block of that many
+    frames, centred on t and shifted inward at the window's ends); returns
+      offset (T, D): the centre of frame t's box, so the centring follows the animal through the window;
+      amplitude (scalar): the median over frames of their box's largest extent, one scale for the window.
+    (x - offset) * 2 / amplitude keeps the pose geometry linear (a shift per frame, one scale) and the values
+    bounded however long the window is. A window of at most `neighbourhood` frames has a single box, the
+    whole window: exactly NormalizeCube minmax. Frames whose box holds no observed point (a gap longer than
+    the neighbourhood) take their offset by linear interpolation from the nearest frames that have one."""
+    T = x.shape[0]
+    n = max(1, min(int(neighbourhood), T))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)   # all-NaN frames / blocks
+        frame_min, frame_max = np.nanmin(x, axis=1), np.nanmax(x, axis=1)          # (T, D)
+        block_min = np.nanmin(np.lib.stride_tricks.sliding_window_view(frame_min, n, axis=0), axis=-1)
+        block_max = np.nanmax(np.lib.stride_tricks.sliding_window_view(frame_max, n, axis=0), axis=-1)
+    start = np.clip(np.arange(T) - n // 2, 0, T - n)                                # each frame's block
+    low, high = block_min[start], block_max[start]                                  # (T, D)
+    offset = (low + high) / 2
+    amplitude = float(np.nanmedian(np.max(high - low, axis=-1)))
+    missing = np.isnan(offset).any(axis=-1)
+    if missing.any() and not missing.all():
+        frames = np.arange(T)
+        for d in range(offset.shape[-1]):
+            offset[missing, d] = np.interp(frames[missing], frames[~missing], offset[~missing, d])
+    return offset, amplitude
+
+
+def dataset_cube_amplitude(basedir, dataset_name, divider, statistic='minmax', max_windows=50000, chunk=4096):
+    """Median, over the dataset's training windows, of the amplitude NormalizeCube would divide
+    that window by (its largest extent over the axes, from window_box): one scale for the whole dataset.
+    Configs with more than max_windows windows are read with an even stride (deterministic)."""
+    import h5py
+    path = os.path.join(basedir, 'datasets', dataset_name, 'dataset_w-0-nans.h5')
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"normalizecube=dataset needs {path} to measure the dataset's scale")
+    amplitudes = []
+    with h5py.File(path, 'r') as f:
+        for config in f['train'].values():
+            X = config['X']  # (windows, keypoints, time, D)
+            step = -(-X.shape[0] // max_windows)
+            for start in range(0, X.shape[0], chunk * step):
+                x = X[start: start + chunk * step: step][..., :divider]   # (windows, K, T, D)
+                low, high = window_box(x, statistic)
+                amplitudes.append(np.max(high - low, axis=1))
+    amplitude = float(np.median(np.concatenate(amplitudes)))
+    logging.info(f'[NormalizeCube] {dataset_name}: dataset amplitude ({statistic}) {amplitude:.4g} '
+                 f'(median over {sum(len(a) for a in amplitudes)} training windows)')
+    return amplitude
+
+
+def dataset_extent(basedir, dataset_name, divider):
+    """(low, high), each (divider,): per axis, the smallest and largest coordinate recorded in the
+    dataset, over every split and skeleton config (the min_dataset / max_dataset attributes written
+    at dataset creation). The box its keypoints never leave: a stand-in for the arena."""
+    import h5py
+    low, high = [], []
+    with h5py.File(os.path.join(basedir, 'datasets', dataset_name, 'dataset_w-0-nans.h5'), 'r') as f:
+        for split in ('train', 'val', 'test'):
+            for config in f[split].values() if split in f else ():
+                if 'min_dataset' in config.attrs:
+                    low.append(config.attrs['min_dataset'][:divider])
+                    high.append(config.attrs['max_dataset'][:divider])
+    return np.min(low, axis=0), np.max(high, axis=0)
+
+
+@functools.lru_cache(maxsize=None)
+def dataset_arena(basedir, dataset_name, divider, percentiles=(0.5, 99.5), max_windows=20000):
+    """(low, high), each (divider,): per axis, the range the animal's body centre (mean of its keypoints
+    at a frame) stays in over the dataset's training windows -- where the walls and the floor let it
+    go. Percentiles instead of the extremes: a few mistracked frames stretch the stored
+    min_dataset / max_dataset far beyond the arena. One box per dataset: the recordings of a dataset
+    are not told apart in its file. Configs with more than max_windows windows are read with an even
+    stride (deterministic)."""
+    import h5py
+    path = os.path.join(basedir, 'datasets', dataset_name, 'dataset_w-0-nans.h5')
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"feed_data.transforms.location needs {path} to measure the arena")
+    centres = []
+    with h5py.File(path, 'r') as f:
+        for config in f['train'].values():
+            if 'X' not in config or config['X'].shape[0] == 0:
+                continue
+            X = config['X']  # (windows, keypoints, time, D)
+            centres.append(np.nanmean(X[::-(-X.shape[0] // max_windows)][..., :divider], axis=1).reshape(-1, divider))
+    low, high = np.nanpercentile(np.concatenate(centres), percentiles, axis=0)
+    logging.info(f'[Location] {dataset_name}: arena of the body centre, low {np.round(low, 1)}, high {np.round(high, 1)}')
+    return low, high
+
+
+@functools.lru_cache(maxsize=None)
+def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_windows=20000):
+    """{keypoint name: how far in front of the body's centre it sits, in the dataset's units}, measured
+    once per dataset for ViewInvariant_oriented. On the training windows whose path is straight
+    enough (ViewInvariant_fixed's criterion), each keypoint's offset from the barycenter at the
+    middle frame is projected on the direction of travel, and averaged: positive for the head end,
+    negative for the tail end, without naming any keypoint. Configs with more than max_windows windows
+    are read with an even stride (deterministic)."""
+    import h5py
+    import json
+    path = os.path.join(basedir, 'datasets', dataset_name, 'dataset_w-0-nans.h5')
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"viewinvariant=oriented needs {path} to measure which keypoints are in front")
+    total, count = {}, {}
+    with h5py.File(path, 'r') as f:
+        for config in f['train'].values():
+            if 'X' not in config or config['X'].shape[0] == 0:
+                continue
+            names = json.loads(config.attrs['keypoints'])
+            X = config['X']  # (windows, keypoints, time, D)
+            x = X[::-(-X.shape[0] // max_windows)][..., :2]
+            centre = np.nanmean(x, axis=1)                                         # (windows, time, 2)
+            path_length = np.linalg.norm(np.diff(centre, axis=1), axis=-1).sum(1)
+            net = centre[:, -1] - centre[:, 0]
+            distance = np.linalg.norm(net, axis=-1)
+            straight = distance >= min_straightness * np.maximum(path_length, 1e-9)
+            middle = x.shape[2] // 2
+            offset = x[straight, :, middle] - centre[straight, middle][:, None]    # (windows, keypoints, 2)
+            ahead = (offset * (net[straight] / distance[straight, None])[:, None]).sum(-1)
+            for k, name in enumerate(names):
+                total[name] = total.get(name, 0.) + np.nansum(ahead[:, k])
+                count[name] = count.get(name, 0) + np.isfinite(ahead[:, k]).sum()
+    frontness = {name: float(total[name] / count[name]) if count[name] else 0. for name in total}
+    logging.info(f'[ViewInvariant_oriented] {dataset_name}: front to rear '
+                 + ', '.join(f'{k} {v:.3g}' for k, v in sorted(frontness.items(), key=lambda kv: -kv[1])))
+    return frontness
+
+
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
     transforms = []
+    seed = _cfg.feed_data.transforms.add_missing.get('seed', None) if 'add_missing' in _cfg.feed_data.transforms else None
+    time_stretch = _cfg.feed_data.transforms.get('time_stretch', 0)
+    if time_stretch:
+        transforms.append(TimeStretch(min_fraction=time_stretch, proba=1, divider=divider, verbose=0,
+                                      outputdir=outputdir, seed=seed))
     vi_mode = view_invariant_mode(_cfg.feed_data.transforms.viewinvariant)
     if vi_mode != 'none':
-        vi_class = ViewInvariant_fixed if vi_mode == 'fixed' else ViewInvariant
-        transforms.append(vi_class(proba=1, divider=divider, verbose=0,
-                                   index_frame=int(length_input_seq / 2),
-                                   outputdir=outputdir))
+        vi_class = {'plain': ViewInvariant, 'fixed': ViewInvariant_fixed, 'oriented': ViewInvariant_oriented}[vi_mode]
+        vi_kwargs = {}
+        if vi_mode == 'oriented':
+            vi_kwargs['frontness'] = dataset_frontness(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider)
+        vi_transform = vi_class(proba=1, divider=divider, verbose=0, outputdir=outputdir, **vi_kwargs)
+    # viewinvariant_on_observed: true -> ViewInvariant runs after the holes are drawn, so its centring and
+    # rotation see only the coordinates the model is given; false -> before (every run up to step26), when
+    # the middle frame's barycentre, body axis and front/back sign also read the values about to be hidden.
+    vi_on_observed = _cfg.feed_data.transforms.get('viewinvariant_on_observed', False)
+    if vi_mode != 'none' and not vi_on_observed:
+        transforms.append(vi_transform)
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
         d_name = dataset_name if dataset_name else _cfg.dataset.name
@@ -98,9 +280,23 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                 indep_keypoints=indep_keypoints,
                 pad=_cfg.feed_data.transforms.add_missing.pad,
                 seed=add_missing_seed,
+                whole_frame_proba=_cfg.feed_data.transforms.add_missing.get('whole_frame_proba', 0),
+                whole_frame_length=_cfg.feed_data.transforms.add_missing.get('whole_frame_length', (4, 12)),
+                whole_frame_train_only=_cfg.feed_data.transforms.add_missing.get('whole_frame_train_only', True),
+                holes_on_real_gaps=_cfg.feed_data.transforms.add_missing.get('holes_on_real_gaps', False),
                 verbose=0, proba=1, outputdir=outputdir
             )
             transforms.append(addmissing_transform)
+    if vi_mode != 'none' and vi_on_observed:
+        transforms.append(vi_transform)
+
+    if _cfg.feed_data.transforms.get('location', False):
+        # right after the holes are drawn: it reads the coordinates ViewInvariant left, before any other change
+        if _cfg.feed_data.transforms.get('rotation', 0) or _cfg.feed_data.transforms.get('mirror', 0):
+            raise ValueError("feed_data.transforms.location cannot be combined with rotation or mirror: "
+                             "they move the animal without moving the arena")
+        transforms.append(Location(arena=dataset_arena(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider),
+                                   proba=1, divider=divider, verbose=0, outputdir=outputdir))
 
     rotation = _cfg.feed_data.transforms.get('rotation', 0)
     if rotation:
@@ -112,14 +308,65 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
 
     if _cfg.feed_data.transforms.normalize:
         transforms.append(Normalize(proba=1, divider=divider, verbose=0, outputdir=outputdir))
-    if _cfg.feed_data.transforms.normalizecube:
-        transforms.append(NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir))
+    nc_mode = normalize_cube_mode(_cfg.feed_data.transforms.normalizecube)
+    if nc_mode == 'global':
+        transforms.append(GlobalScale(proba=1, divider=divider, verbose=0, outputdir=outputdir))
+    elif nc_mode != 'none':
+        statistic = _cfg.feed_data.transforms.get('normalizecube_stat', 'minmax')
+        if statistic not in NC_STATISTICS:
+            raise ValueError(f"feed_data.transforms.normalizecube_stat must be one of {NC_STATISTICS}, got {statistic!r}")
+        if statistic == 'local' and nc_mode != 'window':
+            raise ValueError("normalizecube_stat=local is per window: it needs feed_data.transforms.normalizecube=window")
+        amplitude = dataset_cube_amplitude(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider,
+                                           statistic) if nc_mode == 'dataset' else None
+        nc_transform = NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir,
+                                     amplitude=amplitude, statistic=statistic,
+                                     local_seconds=_cfg.feed_data.transforms.get('normalizecube_local_seconds', 1.0))
+        transforms.append(nc_transform)
+        if add_missing and amplitude is None:   # per-window scale: holes must leave it one (AddMissing._has_scale)
+            addmissing_transform.scale_of = nc_transform.scale
+        if _cfg.feed_data.transforms.get('normalizecube_arcsinh', False):
+            transforms.append(Arcsinh(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     if 'swap' in _cfg.feed_data.transforms.keys() and _cfg.feed_data.transforms.swap > 0:
         swap_seed = _cfg.feed_data.transforms.add_missing.get('seed', None)
         transforms.append(Swap2Kp(proba=_cfg.feed_data.transforms.swap, divider=divider, verbose=0,
                                   outputdir=outputdir, seed=swap_seed))
 
+    mirror = _cfg.feed_data.transforms.get('mirror', 0)
+    if mirror:
+        transforms.append(Mirror(proba=mirror, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
+    scale_jitter = _cfg.feed_data.transforms.get('scale_jitter', 0)
+    if scale_jitter:
+        transforms.append(ScaleJitter(max_change=scale_jitter, proba=1, divider=divider, verbose=0,
+                                      outputdir=outputdir, seed=seed))
+    jitter = _cfg.feed_data.transforms.get('jitter', 0)
+    if jitter:
+        transforms.append(Jitter(sigma=jitter, window_proba=_cfg.feed_data.transforms.get('jitter_proba', 1),
+                                 proba=1, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
+    drop_keypoints = _cfg.feed_data.transforms.get('drop_keypoints', 0)
+    if drop_keypoints:
+        if 'chronos_disk' not in _cfg.network.type:
+            raise ValueError("feed_data.transforms.drop_keypoints needs network=chronos_disk: "
+                             "the other networks take a fixed number of keypoints")
+        transforms.append(DropKeypoints(proba=drop_keypoints,
+                                        window_proba=_cfg.feed_data.transforms.get('drop_keypoints_proba', 1),
+                                        divider=divider, verbose=0, outputdir=outputdir, seed=seed))
+
     return transforms, proba_n_missing
+
+
+def train_rng(seed, salt, kwargs):
+    """The generator of a training-only augmentation for this window, or None on val and test.
+    seed=None: an uncontrolled draw; an int: a function of (seed, epoch, window index, hole copy),
+    salted so each augmentation draws its own sequence (AddMissing_LengthProba: none, Swap2Kp: 1,
+    RandomRotation: 2)."""
+    if not str(kwargs.get('split', '')).endswith('train'):
+        return None
+    if seed is None:
+        return np.random.default_rng()
+    copy = kwargs.get('copy', 0)
+    return np.random.default_rng([int(seed), int(kwargs.get('epoch', 0)), int(kwargs.get('index', 0)), salt]
+                                 + ([int(copy)] if copy else []))
 
 
 class Transform(object):
@@ -164,27 +411,34 @@ class ViewInvariant(Transform):
     """
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.index_frame = kwargs['index_frame']
-        
+        # None (what init_transforms passes): the middle frame of each window, whatever its length
+        # (feed_data.time_aug draws windows of several lengths); an int: that frame, or the last one
+        # of a shorter window. For a SEQ_LENGTH window both give SEQ_LENGTH // 2.
+        self.index_frame = kwargs.get('index_frame')
+
     def __str__(self):
         return 'ViewInvariant'
+
+    def reference_frame(self, x):
+        """The frame the rotation is computed on: see index_frame in __init__."""
+        return x.shape[0] // 2 if self.index_frame is None else min(self.index_frame, x.shape[0] - 1)
+
+    def svd_frame(self, x):
+        """The frame the SVD is taken on: the frame nearest reference_frame with at least 3 observed
+        keypoints (all of them for a smaller skeleton), or failing that, nearest with the most.
+        With the holes already drawn (viewinvariant_on_observed) the reference frame can be partly or
+        entirely missing; on a hole-free window it is always the reference frame."""
+        n_observed = np.sum(~np.any(np.isnan(x), axis=2), axis=1)                 # (time,)
+        enough = n_observed >= min(3, x.shape[1])
+        candidates = np.where(enough if enough.any() else n_observed == n_observed.max())[0]
+        return candidates[np.argmin(np.abs(candidates - self.reference_frame(x)))]
 
     def compute_transform(self, x):
         """Compute the transform"""
         # indices_for_barycenter = np.arange(0, 6, dtype=int) # back, coord, & hips # changed 2022-07-07
         # x is of shape (timepoints, n_keypoints , 3)
-        if x.shape[0] <= self.index_frame:
-            idx = x.shape[0] - 1
-        else:
-            idx = self.index_frame
-        points = x[idx, :, :]
-        mask_na_points = np.any(np.isnan(points), axis=1)
-        if np.all(mask_na_points):
-            idces = np.where(np.sum(np.isnan(x), axis=(1, 2)) == 0)[0]
-            idx = idces[np.argmin(np.abs(idces - self.index_frame))]
-            points = x[idx, :, :]
-            mask_na_points = np.any(np.isnan(points), axis=1)
-        points = points[~mask_na_points]
+        points = x[self.svd_frame(x), :, :]
+        points = points[~np.any(np.isnan(points), axis=1)]
 
         barycenter, A = compute_svd(points)
 
@@ -224,7 +478,7 @@ class ViewInvariant(Transform):
         return x_prime
 
     def make_visualization(self, x, barycenter, A, index_vectx, x_prime, **kwargs):
-        a = create_skeleton_plot(x[self.index_frame], kwargs['skeleton_graph'], color='darkblue', name='Original')
+        a = create_skeleton_plot(x[self.reference_frame(x)], kwargs['skeleton_graph'], color='darkblue', name='Original')
         names = ['chosen' if index_vectx == i else 'not' for i in range(3)]
         scale = (kwargs['max_sample'] - kwargs['min_sample'])/2
         if self.divider > 2:
@@ -287,7 +541,7 @@ class ViewInvariant(Transform):
         fig = go.Figure(data=a, layout=layout)
         fig.write_html(os.path.join(self.outputdir, f"data_before_view_invariant_{kwargs['index']}.html"))
 
-        a1 = create_skeleton_plot(x_prime[self.index_frame, :].reshape(-1, self.divider), kwargs['skeleton_graph'],
+        a1 = create_skeleton_plot(x_prime[self.reference_frame(x_prime), :].reshape(-1, self.divider), kwargs['skeleton_graph'],
                                   color='darkblue', name=f'Transformed index {index_vectx}')
         if self.divider > 2:
             a1.append(go.Scatter3d(x=[0, scale[0]], y=[0, 0],  z=[0, 0],  line=dict(color='blue', width=2)))
@@ -434,6 +688,84 @@ class ViewInvariant_fixed(ViewInvariant):
         return barycenter, A, index_vect, angle
 
 
+class ViewInvariant_oriented(ViewInvariant):
+    """Same SVD-based rotation as ViewInvariant, with the sign of the body axis decided on every
+    window, from the pose: the axis is flipped when it points away from the window's own
+    rear-to-front vector, sum over keypoints of frontness[k] * (keypoint k - barycenter) at the
+    frame the SVD is taken on. frontness (dataset_frontness) says how far in front of the body's
+    centre each keypoint sits on average; it is measured once per dataset from the direction of
+    travel, which ViewInvariant_fixed applies window by window and so only where the animal walks
+    straight (16 to 57% of the windows of the rat datasets)."""
+    def __init__(self, frontness, **kwargs):
+        super().__init__(**kwargs)
+        self.frontness = frontness  # {keypoint name: value}: a dataset can hold several skeletons
+        self.skeleton_frontness = {}
+        self.window_frontness = None
+
+    def __str__(self):
+        return 'ViewInvariant_oriented'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        names = tuple(kwargs['keypoints'])  # of this window's skeleton, from ParentDataset.__getitem__
+        if names not in self.skeleton_frontness:
+            # a keypoint no straight training window contains says nothing about the front: weight 0
+            self.skeleton_frontness[names] = np.array([self.frontness.get(str(name), 0.) for name in names])
+        self.window_frontness = self.skeleton_frontness[names]
+        return super().__call__(x, *args, x_supp=x_supp, **kwargs)
+
+    def compute_transform(self, x):
+        barycenter, A, index_vect, angle = super().compute_transform(x)
+        offset = x[self.svd_frame(x), :, :2] - barycenter[:2]                # (keypoints, 2), NaN = missing
+        front = np.nansum(self.window_frontness[:, None] * offset, axis=0)
+        if np.dot(A[:2, index_vect], front) < 0:
+            angle = angle + np.pi  # see ViewInvariant_fixed
+        return barycenter, A, index_vect, angle
+
+
+N_LOCATION_FEATURES = 5
+
+
+class Location(Transform):
+    """Where the animal is in its arena, frame by frame, for the model's location embedding
+    (feed_data.transforms.location; AlternSTTransformer.location_proj). Leaves the window untouched and
+    stores kwargs['location'], (time, 5):
+      - the body centre on each axis, -1 to 1 across the arena (dataset_arena; 0 on the third axis
+        of a 2D dataset). The body centre is the mean of the keypoints observed at that frame, so a
+        hidden keypoint's position does not leak in; a frame with none takes the window's mean.
+      - cos and sin of the direction the body axis points to in the arena. ViewInvariant rotates every
+        window onto that axis, so without it the model could not tell which side a wall is on.
+        Both 0 when ViewInvariant is off: the window is then still in arena axes.
+    Runs right after the holes are drawn, on the coordinates ViewInvariant left (rotated by
+    VI_angle about VI_barycenter), which it maps back to the arena."""
+    def __init__(self, arena, **kwargs):
+        self.low, self.high = arena
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'Location'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', category=RuntimeWarning)  # frames whose keypoints are all hidden
+            centre = np.nanmean(x, axis=1)                                   # (time, D), in the window's frame
+        centre = np.where(np.isnan(centre), np.nanmean(centre, axis=0), centre)
+        location = np.zeros((x.shape[0], N_LOCATION_FEATURES))
+        if 'VI_angle' in kwargs:  # ViewInvariant.apply_transform: x' = R(angle) (x - barycenter)
+            angle = kwargs['VI_angle']
+            c, s = np.cos(angle), np.sin(angle)
+            arena_centre = np.array(centre)
+            arena_centre[:, 0] = c * centre[:, 0] + s * centre[:, 1]
+            arena_centre[:, 1] = -s * centre[:, 0] + c * centre[:, 1]
+            centre = arena_centre + kwargs['VI_barycenter'][:x.shape[2]]
+            location[:, 3], location[:, 4] = c, -s                           # R(-angle) applied to the body axis (1, 0)
+        location[:, :x.shape[2]] = 2 * (centre - self.low) / (self.high - self.low) - 1
+        kwargs['location'] = location
+        return x, x_supp, kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x
+
+
 class RandomRotation(Transform):
     """Augmentation as in BehaVERT (Shin et al., IJCV 2026, §3.3): rotate the window by a uniform
     random angle about the vertical axis (in the x-y plane, the plane ViewInvariant works in).
@@ -482,6 +814,187 @@ class RandomRotation(Transform):
         return self.rotate(np.asarray(x), -angle)
 
 
+class TimeStretch(Transform):
+    """Augmentation: slow the movement down, as a higher frame rate would. A segment covering a
+    fraction of the window, uniform in [min_fraction, 1], starting anywhere, is stretched to the
+    window's length by linear interpolation (0.5 = up to twice slower). Speeding up would need frames
+    from outside the window. Runs first, so the holes are drawn on the stretched window with their
+    usual lengths. Training windows only; windows with missing values in the data are left as they are."""
+    def __init__(self, min_fraction, seed=None, **kwargs):
+        self.min_fraction = min_fraction
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'TimeStretch'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        rng = train_rng(self.seed, 5, kwargs)
+        if rng is None or np.isnan(x).any():
+            return x, x_supp, kwargs
+        T = x.shape[0]
+        span = rng.uniform(self.min_fraction, 1) * (T - 1)  # in frames, between the first and last one read
+        position = rng.uniform(0, T - 1 - span) + np.linspace(0, span, T)
+        before = np.minimum(position.astype(int), T - 2)
+        weight = (position - before).reshape((T,) + (1,) * (x.ndim - 1))
+        return (1 - weight) * x[before] + weight * x[before + 1], x_supp, kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x
+
+
+class Arcsinh(Transform):
+    """feed_data.transforms.normalizecube_arcsinh: x -> arcsinh(x) right after NormalizeCube, as Chronos-2's
+    InstanceNorm(use_arcsinh=True) does after its standardisation. About linear within +-1 (arcsinh(1) = 0.88),
+    logarithmic beyond (2 -> 1.44, 8 -> 2.78, 12 -> 3.18): windows where the animal travels far stay moderate but
+    distinct, and the map is exactly invertible (sinh). NaN holes stay NaN. Every window, train and test."""
+    def __str__(self):
+        return 'Arcsinh'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        return np.arcsinh(x), tuple(np.arcsinh(xx) for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return np.sinh(np.asarray(x))
+
+
+class Mirror(Transform):
+    """Augmentation: with probability proba, reflect the window left to right (y -> -y, the axis
+    across the body once ViewInvariant has put the body axis on x). Keypoints keep their rows: the
+    result is the mirror-image animal. Training windows only."""
+    def __init__(self, seed=None, **kwargs):
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'Mirror'
+
+    @staticmethod
+    def reflect(x):
+        x_prime = np.array(x)
+        x_prime[..., 1] = -x_prime[..., 1]
+        return x_prime
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        rng = train_rng(self.seed, 6, kwargs)
+        kwargs['mirrored'] = rng is not None and rng.random() < self.proba  # always set: self.kwargs persists
+        if not kwargs['mirrored']:
+            return x, x_supp, kwargs
+        return self.reflect(x), tuple(self.reflect(xx) for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        mirrored = kwargs.get('mirrored', False)
+        if torch.is_tensor(mirrored):
+            mirrored = mirrored.detach().cpu().numpy()
+        sign = np.where(np.asarray(mirrored, dtype=bool), -1., 1.)
+        if x.ndim == 4:  # batch, time, keypoints, 2D or 3D: one flag per window
+            sign = sign.reshape(-1, 1, 1)
+        x_prime = np.array(x)
+        x_prime[..., 1] = sign * x_prime[..., 1]
+        return x_prime
+
+
+class ScaleJitter(Transform):
+    """Augmentation: multiply the window by a factor drawn log-uniformly in
+    [1 / (1 + max_change), 1 + max_change], as a smaller or larger animal would give. Runs after
+    NormalizeCube, which centres the window. Training windows only."""
+    def __init__(self, max_change, seed=None, **kwargs):
+        self.max_change = max_change
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'ScaleJitter'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        rng = train_rng(self.seed, 7, kwargs)
+        limit = np.log1p(self.max_change)
+        factor = 1. if rng is None else float(np.exp(rng.uniform(-limit, limit)))
+        kwargs['scale_factor'] = factor  # always set: self.kwargs persists from one sample to the next
+        if factor == 1.:
+            return x, x_supp, kwargs
+        return x * factor, tuple(xx * factor for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        factor = kwargs.get('scale_factor', 1.)
+        if torch.is_tensor(factor):
+            factor = factor.detach().cpu().numpy()
+        factor = np.asarray(factor, dtype=float)
+        if x.ndim == 4:  # batch, time, keypoints, 2D or 3D: one factor per window
+            factor = factor.reshape(-1, 1, 1, 1)
+        return np.asarray(x) / factor
+
+
+class Jitter(Transform):
+    """Augmentation: Gaussian noise of standard deviation sigma on every coordinate the model is given,
+    independent across frames, keypoints and axes. The target (x_supp) stays clean, so the model
+    learns to impute from noisy tracking. Runs after NormalizeCube: sigma is in its units (the cube
+    is 2 wide), last of all so the noise is not rescaled. Only a window_proba share of the training
+    windows is jittered (1 = all). Training windows only."""
+    def __init__(self, sigma, window_proba=1., seed=None, **kwargs):
+        self.sigma = sigma
+        self.window_proba = window_proba
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'Jitter'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        rng = train_rng(self.seed, 3, kwargs)
+        if rng is None or (self.window_proba < 1 and rng.random() >= self.window_proba):
+            return x, x_supp, kwargs
+        return x + rng.normal(0, self.sigma, x.shape), x_supp, kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x
+
+
+class DropKeypoints(Transform):
+    """Augmentation: each keypoint without a hole is left out of a training window with probability
+    proba, so the model sees skeletons of varying composition. Only decides which keypoints stay
+    (kwargs['keep_keypoints'], None = all): ParentDataset.__getitem__ removes the others once every
+    transform has run, so the holes and the window's normalisation are those of the full skeleton.
+    Keypoints with a hole always stay: they are what the loss is computed on. Only a window_proba
+    share of the training windows loses keypoints (1 = all); the others keep the full skeleton."""
+    def __init__(self, window_proba=1., seed=None, **kwargs):
+        self.window_proba = window_proba
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'DropKeypoints'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        kwargs['keep_keypoints'] = None  # always set: self.kwargs persists from one sample to the next
+        rng = train_rng(self.seed, 4, kwargs)
+        if rng is not None and (self.window_proba >= 1 or rng.random() < self.window_proba):
+            has_hole = np.isnan(x).any(axis=(0, 2))
+            keep = has_hole | (rng.random(x.shape[1]) >= self.proba)
+            if not keep.any():  # a window without holes whose keypoints were all drawn
+                keep[rng.integers(x.shape[1])] = True
+            if not keep.all():
+                kwargs['keep_keypoints'] = keep
+        return x, x_supp, kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x
+
+
+class GlobalScale(Transform):
+    """normalizecube=global: no centring, no per-window or per-dataset scale, every coordinate of every
+    dataset divided by the same GLOBAL_SCALE. Only brings the numbers to the range the network is
+    trained in, so that position, size and orientation stay as recorded."""
+    def __str__(self):
+        return 'Global_Scale'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        return x / GLOBAL_SCALE, tuple(xx / GLOBAL_SCALE for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x * GLOBAL_SCALE
+
+
 class NormalizeCube(Transform):
     """
     See: https://github.com/shlizee/Predict-Cluster/blob/master/ucla_demo.ipynb
@@ -489,19 +1002,54 @@ class NormalizeCube(Transform):
 
     Normalization per sample, outputs between -1 and 1
     for the 3 axes.
+
+    amplitude=None: each window is divided by its own largest extent (cancels the animal's size
+    and how much it moves). amplitude=<float>: every window of the dataset is divided by that one
+    number (dataset_cube_amplitude), so windows keep their relative size; the centring is unchanged.
     """
-    def __init__(self, **kwargs):
+    def __init__(self, amplitude=None, statistic='minmax', local_seconds=1.0, **kwargs):
+        # statistic='local' (local_window_box): the centre follows the animal frame by frame (the box of the
+        # local_seconds around each frame), one scale per window; needs the window's frame rate (kwargs['frame_rate'])
+        # and stores the per-frame centre and the scale as kwargs['nc_offset'] (T, D) and kwargs['nc_amplitude'].
+        self.amplitude = amplitude
+        self.statistic = statistic
+        self.local_seconds = float(local_seconds)
         super().__init__(**kwargs)
 
     def __str__(self):
         return 'Normalize_Cube'
 
+    def window_amplitude(self, extent):
+        """extent: (..., D) max - min per axis -> the divisor, (...) or the dataset's scalar."""
+        return np.max(extent, axis=-1) if self.amplitude is None else self.amplitude
+
+    def scale(self, x, **kwargs):
+        """The divisor __call__ will use for window x (NaN = missing): 0 or NaN when what is visible has no extent."""
+        if self.statistic == 'local':
+            frame_rate = float(kwargs.get('frame_rate') or 0)
+            if frame_rate <= 0:
+                raise ValueError('normalizecube_stat=local needs the window frame rate (dataset FREQ)')
+            return local_window_box(np.asarray(x, dtype=float), int(round(self.local_seconds * frame_rate)))[1]
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
+            min_, max_ = window_box(np.asarray(x, dtype=float), self.statistic)
+        return float(self.window_amplitude(max_ - min_))
+
     def __call__(self, x, *args, x_supp=(), **kwargs):
         """Compute the transform"""
         # x of shape (time points, keypoints,  3)
-        max_ = np.nanmax(x, axis=(0, 1))  # should be of shape 3 (for the x, y, and z axes)
-        min_ = np.nanmin(x, axis=(0, 1))  # same
-        amplitude = np.max(max_ - min_)  # same for every axis
+        if self.statistic == 'local':
+            frame_rate = float(kwargs.get('frame_rate') or 0)
+            if frame_rate <= 0:
+                raise ValueError('normalizecube_stat=local needs the window frame rate (dataset FREQ)')
+            offset, amplitude = local_window_box(x, int(round(self.local_seconds * frame_rate)))
+            kwargs['nc_offset'], kwargs['nc_amplitude'] = offset, amplitude
+            kwargs['min_sample'], kwargs['max_sample'] = window_box(x, 'minmax')   # informational only
+            x_prime = 2 * (x - offset[:, None, :]) / amplitude
+            x_supp_prime = tuple(2 * (xx - offset[:, None, :]) / amplitude for xx in x_supp)
+            return x_prime, x_supp_prime, kwargs
+        min_, max_ = window_box(x, self.statistic)  # each of shape 3 (for the x, y, and z axes)
+        amplitude = self.window_amplitude(max_ - min_)  # same for every axis
         kwargs['min_sample'] = min_
         kwargs['max_sample'] = max_
         if np.any(np.isnan(min_)) or np.any(np.isnan(max_)):
@@ -518,6 +1066,14 @@ class NormalizeCube(Transform):
         return x_prime, tuple(x_supp_prime), kwargs
 
     def untransform(self, x, *args, **kwargs):
+        if self.statistic == 'local':
+            offset, amplitude = (np.asarray(v.detach().cpu().numpy() if torch.is_tensor(v) else v, dtype=np.float64)
+                                 for v in (kwargs['nc_offset'], kwargs['nc_amplitude']))
+            if len(x.shape) == 3:      # (T, K, D), offset (T, D), amplitude scalar
+                return amplitude.reshape(()) / 2 * x + offset[:, None, :]
+            if len(x.shape) == 4:      # (B, T, K, D), offset (B, T, D), amplitude (B,)
+                return amplitude.reshape(-1, 1, 1, 1) / 2 * x + offset[:, :, None, :]
+            raise ValueError
         if torch.is_tensor(kwargs['min_sample']):
             min_sample = kwargs['min_sample'].detach().cpu().numpy()
             max_sample = kwargs['max_sample'].detach().cpu().numpy()
@@ -530,7 +1086,7 @@ class NormalizeCube(Transform):
             min_tiled = np.tile(np.tile(min_sample, x.shape[1]), x.shape[0]).reshape(x.shape)
             max_tiled = np.tile(np.tile(max_sample, x.shape[1]), x.shape[0]).reshape(x.shape)
 
-            amplitude = np.max(max_sample - min_sample) # scalar
+            amplitude = self.window_amplitude(max_sample - min_sample)  # scalar
 
         elif len(x.shape) == 4:
             # x shape: batch, time, keypoints, 2D or 3D
@@ -538,7 +1094,8 @@ class NormalizeCube(Transform):
             min_tiled = np.array([np.tile(np.tile(m,  x.shape[2]), x.shape[1]) for m in min_sample]).reshape(x.shape)
             max_tiled = np.array([np.tile(np.tile(m,  x.shape[2]), x.shape[1]) for m in max_sample]).reshape(x.shape)
 
-            amplitude = np.repeat(np.repeat(np.repeat(np.max(max_sample - min_sample, axis=1), x.shape[3]),  x.shape[2]), x.shape[1]).reshape(x.shape)
+            amplitude = np.broadcast_to(np.reshape(self.window_amplitude(max_sample - min_sample), (-1, 1, 1, 1)),
+                                        x.shape)
         else:
             raise ValueError
 
@@ -695,7 +1252,19 @@ class AddMissing_LengthProba(Transform):
     ### - it needs to be applied differently for each sample at each epoch
 
     def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True,
-                 proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), seed=None, **kwargs):
+                 proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), seed=None,
+                 whole_frame_proba=0., whole_frame_length=(4, 12), whole_frame_train_only=True,
+                 holes_on_real_gaps=False, **kwargs):
+        # whole_frame_proba: in TRAINING windows only, the probability of one extra gap where every keypoint is
+        # missing at once (a full tracking dropout, as MICE's span masking), of a length uniform in
+        # whole_frame_length (frames, both ends included). 0 = off: the holes are exactly as before.
+        self.whole_frame_proba = float(whole_frame_proba)
+        self.whole_frame_length = tuple(int(v) for v in whole_frame_length)
+        self.whole_frame_train_only = bool(whole_frame_train_only)
+        # holes_on_real_gaps: add the holes even when the window already has real missing values (time_aug
+        # real_gaps); False keeps the old rule (a window with any NaN gets no holes). A hole falling on a real gap
+        # adds nothing (no ground truth there: the loss skips it, ParentDataset's target_mask).
+        self.holes_on_real_gaps = bool(holes_on_real_gaps)   # False: also val/test windows (evaluate.whole_frame_proba)
         # seed=None (default): draw from the process-global RNG, same as before this option
         # existed -- every epoch/worker/n_cpus combination gets a different, uncontrolled draw.
         # seed=<int>: holes become a pure function of (seed, epoch, sample index), so they no
@@ -725,6 +1294,37 @@ class AddMissing_LengthProba(Transform):
         super().__init__(**kwargs)
 
     def __call__(self, x, *args, x_supp=(), **kwargs):
+        if not self.holes_on_real_gaps:
+            return self._draw(x, *args, x_supp=x_supp, **kwargs)
+        # With real gaps a draw can put every hole on values that are already missing (no ground truth, nothing
+        # to score): draw again (a new key per attempt) until a hole lands on an observed value; after 20 tries,
+        # hide one observed value at random so the window always has something to impute.
+        observed = ~np.isnan(np.asarray(x)).any(axis=-1)
+        for attempt in range(20):
+            x_with_holes, x_supp_out, kw = self._draw(x, *args, x_supp=x_supp, hole_attempt=attempt, **kwargs)
+            missing = np.isnan(x_with_holes).any(axis=-1)
+            # accepted: something to score (a hole on an observed value) AND enough left visible to normalise the
+            # window: the holes must not leave the normalisation a zero or undefined scale (one visible point, or
+            # visible points that all sit alone in their 1 s boxes), which would turn every target into inf
+            if (missing & observed).any() and (~missing).any() and self._has_scale(x_with_holes, **kwargs):
+                return x_with_holes, x_supp_out, kw
+        x_with_holes = np.array(x, dtype=np.float32)   # fallback: one hidden observed value, the rest kept
+        candidates = np.argwhere(observed[self.pad_before:x_with_holes.shape[0] - self.pad_after])
+        if len(candidates):
+            rng = np.random.default_rng([int(self.seed or 0), int(kwargs.get('epoch', 0)), int(kwargs.get('index', 0)), 5])
+            t, k = candidates[rng.integers(len(candidates))]
+            x_with_holes[t + self.pad_before, k] = np.nan
+        return x_with_holes, x_supp_out, kw
+
+    def _has_scale(self, x_with_holes, **kwargs):
+        """True if the window normalisation that follows (scale_of: NormalizeCube.scale, set by init_transforms) gets a
+        positive scale from the values left visible; True when there is no per-window normalisation."""
+        if getattr(self, 'scale_of', None) is None:
+            return True
+        scale = self.scale_of(np.asarray(x_with_holes, dtype=float)[..., :3], **kwargs)
+        return bool(np.isfinite(scale) and scale > 0)
+
+    def _draw(self, x, *args, x_supp=(), hole_attempt=0, **kwargs):
         # x of shape (time points, keypoints, 3 or 4)
         verbose_sample = kwargs.get('verbose_sample', False)
         x_with_holes = np.array(x, dtype=np.float32)
@@ -745,10 +1345,11 @@ class AddMissing_LengthProba(Transform):
         # copy > 0: a window read again with its own holes (HoleCopiesDataset,
         # training.sampling.train_hole_copies / val_hole_copies); copy 0 keeps the key every run has always used.
         copy = kwargs.get('copy', 0)
-        rng = np.random.default_rng([int(self.seed), int(epoch), int(index)] + ([2, int(copy)] if copy else [])) \
+        rng = np.random.default_rng([int(self.seed), int(epoch), int(index)] + ([2, int(copy)] if copy else [])
+                                    + ([3, int(hole_attempt)] if hole_attempt else [])) \
             if self.seed is not None else np.random.default_rng()
 
-        if np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
+        if not self.holes_on_real_gaps and np.max(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=1)) > 0:
             if self.verbose == 2 or verbose_sample:
                 print('[AddMissing Transform] There is already a missing keypoint in the sequence. Not adding more')
         else:
@@ -870,6 +1471,16 @@ class AddMissing_LengthProba(Transform):
                                     idx = int(rng.integers(0, actual_num_kps))
 
                                 x_with_holes[start_missing:end_missing, idx, :] = missing_values_placeholder
+
+            if self.whole_frame_proba > 0 \
+                    and (not self.whole_frame_train_only or str(kwargs.get('split', '')).endswith('train')) \
+                    and rng.random() < self.whole_frame_proba:
+                low, high = self.whole_frame_length
+                room = x.shape[0] - self.pad_before - self.pad_after
+                length = min(int(rng.integers(low, high + 1)), room)
+                if length > 0:
+                    start = self.pad_before + int(rng.integers(0, room - length + 1))
+                    x_with_holes[start:start + length] = missing_values_placeholder
 
             if self.verbose == 2 or verbose_sample:
                 print("nb of missing kp:", np.sum(np.sum(np.any(np.isnan(x_with_holes), axis=2), axis=0) > 0))

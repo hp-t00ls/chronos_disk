@@ -115,7 +115,20 @@ training: # a priori not to be changed
   batch_size: 32
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
+  # Gradient clipping: the gradient's L2 norm over the trained parameters is scaled down to at most this
+  # before every optimizer step. 25 is what every run used before this option existed (practically no
+  # clipping); Chronos-2 fits with Hugging Face Trainer's default, 1.0. Each epoch logs the norm's
+  # median and max before clipping and how often it was clipped.
+  max_grad_norm: 25
+  # Diagnostics: a step whose gradient norm exceeds this many times the median of the last 200 steps logs
+  # its batch (dataset, length and largest normalised coordinate of every window), and every 500th
+  # ordinary step logs one for comparison. null = off.
+  log_grad_spikes: null
   seed: 42
+  # true: the model's forward runs in bf16 mixed precision (torch.autocast; weights, loss and metrics
+  # stay fp32). ~2x faster steps, and FlashAttention for the transformer, at ~3 significant digits in
+  # the matmuls. Saved with the run, so test/impute evaluate the model the way it was trained.
+  bf16: false
   # load can be used to continue a training
   # if a valid path is given, then the saved model will be loaded
   # instead of starting from a random initialization of the weights
@@ -321,15 +334,91 @@ feed_data:
       # n_cpus/batch_size/what-ran-before -- e.g. to compare a from-scratch run against a
       # fine-tune resumed from a checkpoint on the same dataset epoch-for-epoch.
       seed: 42
+      # Training windows only: the probability of one extra gap with EVERY keypoint missing at once (a full tracking
+      # dropout, as MICE's span masking), of a length uniform in whole_frame_length frames. 0 = off.
+      whole_frame_proba: 0
+      whole_frame_length: [4, 12]
+      # holes_on_real_gaps: add holes even to windows that already have real missing values (time_aug.real_gaps)
+      holes_on_real_gaps: false
     # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
     # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
-    # from the window's direction of motion when it is straight enough. Evaluate a checkpoint with
+    # from the window's direction of motion when it is straight enough (a minority of windows).
+    # oriented: ViewInvariant_oriented, the sign taken on every window from its pose, using which
+    # keypoints the dataset's own straight walks show to be in front. Evaluate a checkpoint with
     # the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
+    # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
+    # on real data. false: before them (all runs up to step26), which lets the centring and rotation
+    # read the values the model has to impute. A checkpoint can be tested either way.
+    viewinvariant_on_observed: true
     # probability of rotating a training window by a uniform random angle about the vertical axis
     # (BehaVERT-style augmentation; val/test untouched). 0 = off. Needs viewinvariant: none.
     rotation: 0
+    # standard deviation of the Gaussian noise added to the coordinates given to the model in training
+    # windows (the target stays clean), in NormalizeCube units (the cube is 2 wide). 0 = off.
+    jitter: 0
+    # probability that a training window gets the jitter above (1 = every window).
+    jitter_proba: 1
+    # probability of leaving each keypoint without a hole out of a training window, so the model sees
+    # skeletons of varying composition (chronos_disk only). 0 = off.
+    drop_keypoints: 0
+    # probability that a training window gets the keypoint drop above (1 = every window; the others
+    # keep the full skeleton).
+    drop_keypoints_proba: 1
+    # slow training windows down, as a higher frame rate would: a segment covering a fraction of the
+    # window, uniform in [time_stretch, 1], is stretched to its length (0.5 = up to twice slower). 0 = off.
+    time_stretch: 0
+    # probability of reflecting a training window left to right (y -> -y). 0 = off.
+    mirror: 0
+    # multiply each training window by a factor log-uniform in [1 / (1 + scale_jitter), 1 + scale_jitter],
+    # after NormalizeCube. 0 = off.
+    scale_jitter: 0
+    # give the model where the animal is in its arena at each frame (body centre across the range it
+    # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
+    # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
+    location: false
     normalize: false
-    normalizecube: true
+    # window: centre each window on its bounding box and divide by its own largest extent (true =
+    # window, false = none). dataset: same centring, divided by one amplitude per dataset (the median
+    # of the window amplitudes over its training windows), so windows keep their relative size.
+    # global: no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm).
+    normalizecube: window
+    # statistics NormalizeCube uses (window and dataset modes). minmax: centre of the bounding box,
+    # largest extent. z: mean of the observed points, their RMS distance to it (one scale for all axes).
+    # body: same centre, scale = RMS distance of the keypoints to their own frame's centroid (the
+    # animal's size, not how far it travels: unchanged by the window length or rate of time_aug).
+    normalizecube_stat: minmax
+    # normalizecube_stat=local: the centre follows the animal (box of the normalizecube_local_seconds around
+    # each frame), one scale per window (median of those boxes' extents). Keep it <= the shortest window in
+    # seconds anywhere (60 frames at 60 Hz = 1 s): every window is then normalized with full neighbourhoods.
+    normalizecube_local_seconds: 1.0
+    # arcsinh after NormalizeCube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
+    # Keeps the large values of long windows moderate (with normalizecube_stat=body, up to ~8-12 otherwise).
+    normalizecube_arcsinh: false
     swap: 0
+  # Time augmentation of the TRAINING windows (pretraining with several datasets or one): instead of
+  # the fixed windows of each dataset's 'train' split, every draw cuts a new window from its full
+  # recordings (fulllength_train) -- a random start, a length log-uniform in [min_length, max_length]
+  # frames and a frame rate divided by a random integer, down to min_rate Hz (every k-th recorded
+  # frame, nothing interpolated). Dataset sizes and epochs are those of the fixed windows. Holes
+  # follow the window: the hole sampler fills it end to end, so a longer window gets more of them.
+  # Validation and test keep their fixed windows. h5 datasets only.
+  time_aug:
+    enabled: false
+    min_length: 60
+    max_length: 300
+    min_rate: 10
+    # real_gaps: cut the crops from the recordings WITH their real missing values (dataset_w-all-nans.h5) instead
+    # of the ones with those frames removed: real gaps stay masked in the input and get no loss (no ground truth),
+    # as Chronos-2 handles NaNs; recordings are no longer split at every gap. Needs add_missing.holes_on_real_gaps.
+    real_gaps: false
+    # min_real: null = a crop lies inside one unbroken stretch. A fraction (e.g. 0.75) = it may overhang a
+    # stretch's ends if at least that share of its frames is real; the outside part is dropped (shorter crop),
+    # so frames near the ends of recordings are drawn about as often as the others.
+    min_real: null
+  # real_gaps_windows: without time_aug, train on the fixed windows of dataset_w-all-nans.h5 (real missing values kept,
+  # masked in the input, no loss on them) that have at least this share of frames with an observed keypoint (e.g.
+  # 0.75); validation and test keep the gap-free windows. null = the gap-free windows (w-0-nans), as before.
+  # Needs feed_data.transforms.add_missing.holes_on_real_gaps=true.
+  real_gaps_windows: null
   verbose: 0
