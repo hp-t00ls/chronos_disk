@@ -1,0 +1,12 @@
+type: 'pk_encoder' 
+norm_first: True
+activation: 'relu'
+attn_type: 'standard'
+norm: 'layer'
+
+pk_encoder:
+  num_layers: 4
+  d_model: 128
+  dim_ff: 128
+  d_latent: 64
+  num_heads: 8

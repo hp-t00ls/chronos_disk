@@ -1,0 +1,19 @@
+type: 'hierarchical_disk'
+input_type: 'independent'
+encoding: 'fixed'
+num_layers: 2
+dim_ff: 64
+d_model: 64
+num_heads: 4
+activation: 'relu'
+norm_first: True
+attn_type: 'standard'
+norm: 'layer'
+dropout: 0
+
+pk_encoder:
+  num_layers: 2
+  d_model: 128
+  dim_ff: 128
+  d_latent: 64  # Expanded from 32
+  num_heads: 8

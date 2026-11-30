@@ -1,0 +1,20 @@
+# XS W1 < XL W0
+type: 'hierarchical_disk'
+input_type: 'independent'
+encoding: 'fixed'
+num_layers: 1
+dim_ff: 32
+d_model: 32
+num_heads: 1
+activation: 'relu'
+norm_first: True
+attn_type: 'standard'
+norm: 'layer'
+dropout: 0
+
+pk_encoder:
+  num_layers: 4
+  d_model: 64
+  dim_ff: 64
+  d_latent: 64  # Expanded from 32
+  num_heads: 8

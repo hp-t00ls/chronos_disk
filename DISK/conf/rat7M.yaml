@@ -1,0 +1,11 @@
+# rat7M -- Marshall/Olveczky/Dunn single-rat 3D mocap dataset (mat_dannce file_type).
+# One cohort, one group: this dataset isn't split into sub-cohorts.
+data_salad:
+  rat7M:
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s1-d1.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d1.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s2-d2.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s3-d1.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s4-d1.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d1.mat
+  - /home/hippolyte/projects/behavior_data/rat7M_raw_data/mocap-s5-d2.mat

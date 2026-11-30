@@ -1,0 +1,14 @@
+# CalMS21 -- Kennedy, Anderson, Yue & Perona (Caltech) 2D mouse social behavior
+# benchmark (calms21_json file_type). One group per task split (task1: classic
+# classification, task2: annotation styles, task3: new behaviors) -- each already
+# bundles its own train/test json.
+data_salad:
+  CalMS21_task1:
+  - /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json
+  - /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json
+  CalMS21_task2:
+  - /home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_train.json
+  - /home/hippolyte/projects/behavior_data/CalMS21/task2_annotation_styles/calms21_task2_test.json
+  CalMS21_task3:
+  - /home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_train.json
+  - /home/hippolyte/projects/behavior_data/CalMS21/task3_new_behaviors/calms21_task3_test.json

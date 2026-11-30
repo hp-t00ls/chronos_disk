@@ -1,0 +1,21 @@
+type: 'hierarchical_disk'
+input_type: 'independent'
+encoding: 'fixed'
+norm_first: True
+activation: 'relu'
+attn_type: 'standard'
+norm: 'layer'
+num_layers: 2
+dim_ff: 64
+d_model: 64
+num_heads: 4
+
+w0_weights_path: '/home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_4_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_rotated_baked_fixed_VI_1000_epochs' # Loads W0
+freeze_w0: True # Freezes W0 so only W1 learns
+
+pk_encoder:
+  num_layers: 2
+  d_model: 128
+  dim_ff: 128
+  d_latent: 32
+  num_heads: 8

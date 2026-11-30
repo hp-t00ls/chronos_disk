@@ -1,0 +1,9 @@
+# CalMS21 task 1 (classic classification) input files -- single source, not data_salad, so this
+# is a plain `input_files:` list (see input_files.yaml's header comment for the data_salad vs.
+# plain-input_files distinction). Copy the list below under input_files: in conf_create_dataset.yaml
+# (with file_type: calms21_json) to rebuild CalMS21_task_1_stride30_length60_30Hz_to_30Hz -- see
+# that dataset's .hydra/config.yaml for the exact settings used (format: h5, original_freq: 30,
+# subsampling_freq: 30, length: 60, stride: 30, fill_gap: 20).
+input_files:
+- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_test.json
+- /home/hippolyte/projects/behavior_data/CalMS21/task1_classic_classification/calms21_task1_train.json

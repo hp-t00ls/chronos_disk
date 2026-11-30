@@ -1,0 +1,115 @@
+type: 'chronos_disk'
+input_size: 4 
+num_layers: 4
+dim_ff: 128
+d_model: 128
+num_heads: 8
+activation: 'relu'
+norm_first: True
+norm: 'layer'
+dropout: 0
+layer_norm_eps: 1e-6
+use_rope: True
+# RMSNorm over each head's queries and keys before the scores (QK-norm). The scores are not scaled by
+# 1/sqrt(head_dim), as in Chronos-2/T5, so without it the query/key weights can grow until the softmax
+# saturates: long runs with normalizecube_stat=body diverged that way in the first block's time attention.
+# false = Chronos-2's attention (and every checkpoint trained before this option).
+qk_norm: false
+# Weight initialisation. xavier: every weight matrix Xavier-uniform (every run before this option).
+# chronos2: Chronos-2's own (T5 / Mesh TensorFlow) init, scaled by init_factor (Chronos-2's
+# initializer_factor): its attention scores are not scaled by 1/sqrt(head_dim), and this init is what
+# compensates (queries start ~1/sqrt(head_dim) smaller); with xavier the initial scores are ~1600x larger.
+init: xavier
+init_factor: 0.05
+# Time attention positions in seconds rather than frames (RoPE positions x time_ref_rate / the window's frame rate):
+# windows of different frame rates (feed_data.time_aug, or test datasets at 50-60 Hz) place a movement at the same
+# temporal distances, as Falcon-X / Moirai make their time encoding frequency-aware. false = frame indices.
+rate_aware_time: false
+time_ref_rate: 30
+# Training runs fp32 matmuls in TF32 (10-bit mantissa, fp32 range and storage) on Ampere+ GPUs, as
+# Chronos-2's fine-tuning does (pipeline.fit sets tf32 on sm80+). Under training.bf16 the matmuls are
+# already bf16 and this only reaches the ones autocast keeps in fp32. Measured on the transformer at
+# d_model 128: ~2-4% faster steps, since these matmuls are bound by memory traffic, not arithmetic.
+tf32: true
+# How the group-attention sublayer (attention across the keypoints of a sample) delimits its groups:
+#   multivariate : each sample's keypoints attend to each other (groups from group_ids), any keypoint
+#                  count per sample, so this is the one multi-skeleton training needs, and a model trained
+#                  on one skeleton can be run on another. Computed as one K x K attention per sample and
+#                  frame, batched by keypoint count: the cost of fixed_k, sum(K^2) scores per frame. (Up
+#                  to commit 9972d3f it was Chronos-2's dense N x N attention over all the batch's rows
+#                  with a block-diagonal mask: same output, N^2 scores, about 3x the step time and memory
+#                  of fixed_k at batch 32, 17 keypoints.)
+#   fixed_k       : reshape to (T*B, K, D) and attend among the K keypoints of each sample. Cheaper, but
+#                  K, the keypoint count the model is built with, must be the same for every sample:
+#                  no multi-skeleton training, and the model can only be evaluated on that skeleton.
+#   univariate    : Chronos-2's univariate mode: multivariate with group_ids = arange (Chronos-2's
+#                  default), so every keypoint is its own group and attends to no other keypoint: no
+#                  cross-keypoint mixing. Costs N scores per frame (one per keypoint, not the N^2 of
+#                  Chronos-2's masked attention) and works with any keypoint count. The group_attn weights are
+#                  still built (same param count), but with a single key per group the q/k projections
+#                  get a negligible gradient (~1e-8 of the value/output ones', measured); only those
+#                  two learn.
+# Runs saved before this key existed carry the boolean use_group_attn instead (false -> fixed_k, else
+# multivariate), and runs saved with the earlier spelling group_id_mask read as multivariate; see
+# resolve_group_attn_mode in models/transformer.py.
+group_attn_mode: 'multivariate'  # 'multivariate', 'fixed_k', or 'univariate'
+# How 'multivariate' / 'univariate' group attention is computed -- the same output either way:
+# false (default): the groups of each size gathered into one attention, so only the sum(K^2)
+#   within-group scores are computed (K = keypoints of a window).
+# true: Chronos-2's own computation, one attention per frame over all N rows of the batch with a
+#   block-diagonal mask -- N^2 scores, ~97% masked on an rat_FM batch, and an N^2 mask. Kept as the
+#   exact reference and for comparisons; slower everywhere measured so far.
+dense_group_attn: false
+rope_theta: 10000
+# Chronos-2's [REG] token: one learned embedding appended to every keypoint row (after its last
+# frame or patch), always attended and dropped before the output. A per-row summary slot for time
+# attention, exchanged across the window's keypoints by group attention. Adds a parameter, so a
+# checkpoint trained with it only loads into a model with it, and vice versa.
+use_reg_token: false
+freeze_time_attn: false
+# LoRA (Low-Rank Adaptation) fine-tuning, via HF peft's get_peft_model -- mirrors
+# chronos-forecasting's own Chronos2Pipeline.fit(finetune_mode="lora") default config (same
+# r/alpha, same self_attention.{q,k,v,o} target naming: TimeSelfAttention/GroupSelfAttention's
+# self.self_attention submodule matches Chronos-2's own naming, so peft's target_modules attach
+# the same way with no custom wrapper needed). null rank = off. Mutually exclusive with
+# freeze_time_attn above: peft already freezes every parameter it doesn't target or list in
+# modules_to_save, so setting both is redundant rather than additive -- main_fillmissing.py
+# errors if both are set, rather than silently letting one win.
+# Known gap: this covers starting a LoRA fine-tune from a plain (non-LoRA) pretrained checkpoint.
+# Resuming a checkpoint that is ITSELF already LoRA-wrapped isn't handled -- training.load's
+# checkpoint loading (Step 1) runs before LoRA wrapping (Step 2), so a LoRA-shaped state dict
+# would fail to load onto the not-yet-wrapped base model.
+lora:
+  rank: 4                   # e.g. 8 (Chronos-2's fit() default, with alpha 16); null disables LoRA entirely
+  alpha: null                         # null = 2 * rank (the common default, and Chronos-2's own)
+  # Chronos-2's own default targets q/k/v/o only, no FFN. time_attn and group_attn both name their
+  # ChronosMHA submodule 'self_attention' identically, so which one(s) get adapted is controlled
+  # by prefixing the target path with 'time_attn.'/'group_attn.' (a bare 'self_attention.q' with
+  # no prefix, as Chronos-2 itself uses, would match BOTH indiscriminately -- verified against a
+  # real AlternSTTransformer, not assumed).
+  targets: [time_attn, group_attn]    # any subset of [time_attn, group_attn, ffn]
+  layers: null                        # block indices that get adapters (e.g. [0, 1] = lower, [2, 3] = upper);
+                                       # the other blocks stay fully frozen. null = every block (peft layers_to_transform)
+  train_head: true                    # keep in_proj/out_proj trainable too, via peft's modules_to_save; false = both
+                                       # frozen, or a list of the ones to train, e.g. [out_proj]
+                                       # (dataset-shape-specific: coordinate divider, quantile head width)
+# Chronos-2's patch embedding. null (default) keeps the per-timestep in_proj / out_proj. An integer P
+# cuts every keypoint's sequence into patches of P timesteps and makes each patch ONE token, as Chronos-2
+# does: input_patch_embedding (a ResidualBlock: one hidden layer of width dim_ff plus a linear skip)
+# maps [time encoding | values | observed mask] of a patch (P * (2 + coordinates) numbers) to d_model,
+# the blocks attend over the T / P patch tokens instead of the T timesteps, and output_patch_embedding
+# (a ResidualBlock) decodes each token into P timesteps (x quantiles, when training.loss.type is
+# quantile). The sequence is left-padded to a multiple of P, as Chronos-2's Patch does. Chronos-2 uses
+# P = 16 for series of thousands of steps; the DISK sequences are 60 long, so P = 4 (15 tokens) or 5
+# (12 tokens) is the sensible range. The stride equals P (Chronos-2's released models do too), which
+# is what lets the patches tile the sequence and every timestep be decoded once.
+# Differences from Chronos-2, both forced by imputation: a patch is attended to when it holds at
+# least one real (non-padding) frame, not one observed value, because a patch whose values are all
+# holes must still be predicted; and there is no instance normalisation (DISK normalises in the data
+# pipeline: normalizecube / viewinvariant). A checkpoint trained with a patch_size cannot be loaded
+# into a model without one, or with another patch_size (the layers differ).
+patch_size: null  # null, or an integer P >= 2
+# The time encoding's divisor: every timestep is given its index counted back from the end of the
+# (padded) sequence, [-T', ..., -1], divided by this. null = the dataset's sequence length, as
+# Chronos-2 defaults it to its context length. Only read when patch_size is set.
+time_encoding_scale: null
