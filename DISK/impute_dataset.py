@@ -535,7 +535,6 @@ def evaluate(_cfg: DictConfig) -> None:
                         if matching_orig_paths:
                             orig_file_path = matching_orig_paths[0]
                             
-                            # ---> PASS orig_file_path AS THE 6TH ARGUMENT HERE <---
                             save_data_original_format(
                                 dataset.X[i_f],
                                 dataset.time[i_f],

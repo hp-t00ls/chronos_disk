@@ -1,3 +1,12 @@
+"""
+Model construction, forward pass and losses, shared by training and evaluation.
+
+construct_NN_model builds the network named by network.type; apply_model runs one forward pass on a batch
+(input with holes, mask channel, target mask) and returns predictions and uncertainty;
+_loss computes the training loss on artificial holes over observed values only (pinball loss for quantile
+heads, Gaussian NLL for mu_sigma, L1/L2 otherwise); feed_forward wraps both for one batch; compute_loss runs
+a whole loader (validation).
+"""
 from chronos.chronos2 import model
 import numpy as np
 import torch
@@ -78,7 +87,7 @@ def _rmse(data, de_out, mask_holes_tensor, group_ids, batch_kp_names=None, batch
     _require_missing(group_n_missing, '_rmse')
     rmse = torch.sqrt(group_sq_err / group_n_missing)
 
-    # NEW: Dictionary aggregation for multi-skeleton
+    # Multi-skeleton: losses aggregated per dataset
     rmse_per_kp_dict = None
     if batch_kp_names is not None:
         # Move both tensors to host ONCE (2 syncs total) rather than calling .item() per row --
@@ -342,7 +351,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
     
     elif cfg.network.type == 'chronos_disk':
         group_ids = kwargs.get('group_ids', None)
-        attention_mask = kwargs.get('attention_mask', None)   # NEW: (N_tokens, T) validity, optional
+        attention_mask = kwargs.get('attention_mask', None)   # (N_tokens, T) validity, optional
 
         if group_ids is None:
             raise ValueError("chronos_disk requires group_ids for tokenized training.")
@@ -636,6 +645,9 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
 
 
 def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_steps=None):
+    """Validation: the model over a whole loader (or max_steps batches) without gradients. Returns the
+    mean loss, mean RMSE, the loss in original units, and per-keypoint loss / RMSE (keyed by
+    (dataset, keypoint) for chronos_disk)."""
     total_loss = 0
     total_rmse = 0
     loss_original = 0

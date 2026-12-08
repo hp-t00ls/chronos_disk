@@ -1,3 +1,11 @@
+"""
+Per-window transforms: augmentation, artificial holes, normalisation.
+
+init_transforms builds the ordered pipeline from feed_data.transforms (the order matters: holes are drawn
+before every normalisation, so hidden values never leak into it); transform_x runs it on (x, x_supp), x being
+the model input with holes and x_supp the ground truth. Each normalising transform has an untransform that maps
+predictions back to the original coordinates. ARCHITECTURE.md §3-4 lists every option.
+"""
 import functools
 import warnings
 import numpy as np
@@ -195,6 +203,10 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
+    """The ordered transform pipeline of feed_data.transforms: TimeStretch -> ViewInvariant -> holes
+    (AddMissing_LengthProba, when add_missing) -> Location -> RandomRotation -> Normalize -> NormalizeCube /
+    GlobalScale -> Arcsinh -> Swap2Kp -> Mirror -> ScaleJitter -> Jitter -> DropKeypoints, each included only
+    when its option is on. Returns the list and the hole transform's probability tables."""
     transforms = []
     seed = _cfg.feed_data.transforms.add_missing.get('seed', None) if 'add_missing' in _cfg.feed_data.transforms else None
     time_stretch = _cfg.feed_data.transforms.get('time_stretch', 0)
@@ -439,7 +451,6 @@ class ViewInvariant(Transform):
 
     def compute_transform(self, x):
         """Compute the transform"""
-        # indices_for_barycenter = np.arange(0, 6, dtype=int) # back, coord, & hips # changed 2022-07-07
         # x is of shape (timepoints, n_keypoints , 3)
         points = x[self.svd_frame(x), :, :]
         points = points[~np.any(np.isnan(points), axis=1)]
@@ -642,8 +653,7 @@ class ViewInvariant_fixed(ViewInvariant):
     """
     Same SVD-based view-invariant rotation as ViewInvariant, but resolves the SVD sign
     ambiguity using the animal's own direction of motion instead of hardcoded keypoint
-    identities (unlike transforms_fixed_VI.py's ViewInvariant, which hardcodes which keypoint
-    is at the front/back via front_idx/post_idx).
+    identities (front/back keypoint indices).
 
     THE AMBIGUITY: SVD/PCA returns a principal AXIS (a line), not a directed vector -- the sign
     of each singular vector is arbitrary (numerically, A[:, k] and -A[:, k] are equally valid
@@ -1285,11 +1295,16 @@ class Swap2Kp(Transform):
 
 
 class AddMissing_LengthProba(Transform):
-    ### FR - 2022-06-07:
-    ### should be first transform, it is not checked automatically though
-    ### this is implemented as a transform because
-    ### - it needs to be applied first before other normlization to  not leak data through the normalization
-    ### - it needs to be applied differently for each sample at each epoch
+    """Artificial holes drawn from a dataset's real missingness statistics: per-keypoint probability of
+    being missing (init_proba_df) and gap-length distribution (length_proba_df). x gets NaN in the holes,
+    x_supp keeps the ground truth; the loss is computed on these holes.
+
+    A transform (not a dataset step) because it must run before every normalisation, so the hidden values
+    never leak into the centring and scale, and because each sample gets new holes at each epoch (or
+    fixed ones under seed). init_transforms places it accordingly.
+    With holes_on_real_gaps, windows with real missing values also get holes; see __call__ for the
+    acceptance rules (a hole on an observed value, something left visible, a positive NormalizeCube scale).
+    """
 
     def __init__(self, length_proba_df, list_keypoints, init_proba_df, indep_keypoints=True,
                  proba_n_missing=None, n_distinct_missing=None, pad=(0, 0), seed=None,
@@ -1297,7 +1312,7 @@ class AddMissing_LengthProba(Transform):
                  holes_on_real_gaps=False, **kwargs):
         # whole_frame_proba: in TRAINING windows only, the probability of one extra gap where every keypoint is
         # missing at once (a full tracking dropout, as MICE's span masking), of a length uniform in
-        # whole_frame_length (frames, both ends included). 0 = off: the holes are exactly as before.
+        # whole_frame_length (frames, both ends included). 0 = off.
         self.whole_frame_proba = float(whole_frame_proba)
         self.whole_frame_length = tuple(int(v) for v in whole_frame_length)
         self.whole_frame_train_only = bool(whole_frame_train_only)
@@ -1562,7 +1577,6 @@ def transform_x(x, transformations, **kwargs):
         elif isinstance(t, Swap2Kp):
             x, x_supp, kwargs = t(x, x_supp=x_supp, **kwargs)
         else:
-            #x = transformations[0](x, **kwargs)
             x, x_supp, kwargs = t(x, x_supp=x_supp, **kwargs)
 
     return x, x_supp, kwargs

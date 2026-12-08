@@ -1,3 +1,14 @@
+"""
+Training entry point: python DISK/main_fillmissing.py (Hydra, DISK/conf/conf_missing.yaml +
+conf/network/<network>.yaml).
+
+The setup functions (resolve_dataset_group, load_group_datasets, build_loaders, apply_freeze_or_lora,
+write_model_params, build_scheduler) build the datasets of dataset.group, their samplers and loaders, the model,
+LoRA or freezing and the LR schedule; my_app then runs the training loop: one forward/loss per batch through
+train_fillmissing.feed_forward, an eval on the fixed val set every print_every epochs, best checkpoint and early
+stopping, per-dataset loss reports (training_losses_*.txt), training cost (training_perfs.json), and auto_test.
+See ARCHITECTURE.md for how a training sample is built.
+"""
 import numpy as np
 import math
 import os
@@ -809,6 +820,8 @@ def build_scheduler(_cfg, optimizer, steps_per_epoch):
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_missing")
 def my_app(_cfg: DictConfig) -> None:
+    """Hydra entry point: one training run (from scratch, resumed, or a transfer with training.load) in the
+    Hydra run directory. See the module docstring."""
     if _cfg.training.seed is not None:
         torch.manual_seed(_cfg.training.seed)
         random.seed(0)

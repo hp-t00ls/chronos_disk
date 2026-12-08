@@ -1,3 +1,9 @@
+"""
+Models. chronos_disk = AlternSTTransformer: a Chronos-2-style encoder whose blocks (AlternSTBlock) alternate
+time attention (each keypoint along its own trajectory, RoPE) and group attention (the keypoints of one
+skeleton at one frame), then an FFN; output = quantiles (or a point / Gaussian prediction) at every position.
+TransformerModel is the original DISK model (one token per frame, all keypoints together).
+"""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -53,11 +59,6 @@ class InputEncodingIndependent(InputEncoding):
         k = self.keypoints_emb(self.keypoints_pos.repeat(self.max_seq_len))
         missing_mask = missing_mask.view(missing_mask.shape[0], self.max_seq_len * self.n_keypoints)
         
-        # DEBUG
-        # #print(f"mask dtype:  {missing_mask.dtype}")
-        # #print(f"mask shape:  {missing_mask.shape}")
-        # #print(f"mask unique: {missing_mask.unique()}")
-        # #print(f"mask min/max: {missing_mask.min()} / {missing_mask.max()}")
 
         x = x + t + k + self.given_emb(missing_mask)
         return x
@@ -130,6 +131,9 @@ class TransformerModel(nn.Module):
 
 ###### The following classes are for the Chronos2-style transformer, which uses RMSNorm and RoPE. ######
 class TimeSelfAttention(nn.Module):
+    """Chronos-2's time attention sublayer: each row (one keypoint of one window) attends along its own
+    trajectory. Pre-norm (RMSNorm) residual: x + dropout(MHA(norm(x))). attention_mask hides padded frames;
+    position_ids feed RoPE (frame indices, or seconds with network.rate_aware_time)."""
     def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, use_rope=False, rope_theta=10000,
                  qk_norm=False):
         super().__init__()
@@ -155,6 +159,9 @@ class TimeSelfAttention(nn.Module):
 
 
 class GroupSelfAttention(nn.Module):
+    """Chronos-2's group attention sublayer: at one frame, the rows of one group (the keypoints of one
+    skeleton) attend to each other. Same pre-norm residual as TimeSelfAttention, no positional encoding
+    (keypoints have no order). AlternSTBlock decides which rows form a group."""
     def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, qk_norm=False):
         super().__init__()
         self.layer_norm = ChronosRMSNorm(d_model, eps=layer_norm_eps)
@@ -201,6 +208,12 @@ def resolve_group_attn_mode(network_cfg) -> str:
 
 
 class AlternSTBlock(nn.Module):
+    """One chronos_disk block, as a Chronos-2 encoder block: time attention -> group attention -> FFN.
+    x is (rows, T, D), one row per keypoint of each window. group_attn_mode (network.group_attn_mode):
+    'multivariate' = the keypoints of the same window form a group (group_ids), any skeleton size;
+    'univariate' = every row its own group (no attention across keypoints); 'fixed_k' = consecutive
+    blocks of n_keypoints rows (original DISK layout, one skeleton size). time_only (network.time_only_blocks)
+    drops the group attention."""
     def __init__(
         self,
         d_model: int,
@@ -330,7 +343,9 @@ class ResidualBlock(nn.Module):
 
 class AlternSTTransformer(nn.Module):
     """
-    Chronos2-style DISK encoder with 4-Channel Input (3D + Mask) and Absolute Time.
+    Chronos-2-style DISK encoder. Input per (keypoint, frame) token: the coordinates (padded to the batch's
+    widest dimension) + the mask channel. Time positions: RoPE (network.use_rope, default) or a learned
+    absolute embedding.
     freeze_time_attn: if True, all TimeSelfAttention parameters are frozen at init.
 
     Output head is a point projection (output_size per token) unless

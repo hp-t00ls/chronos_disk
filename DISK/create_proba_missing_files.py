@@ -584,7 +584,7 @@ def create_proba_missing_files(_cfg: DictConfig) -> None:
                         except Exception as e:
                             logging.debug(f"Could not store proba in h5: {e}")
 
-            if not h5_mode or not h5_write_success:                    # <-- ADD THIS BLOCK
+            if not h5_mode or not h5_write_success:
                 csv_path = os.path.join(outputdir, f'proba_missing_length{suffix}.csv')
                 proba_sorted.to_csv(csv_path, index=False)
                 logging.info(f"Wrote CSV (legacy): {csv_path}")

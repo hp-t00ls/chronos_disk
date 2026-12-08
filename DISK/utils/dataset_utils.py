@@ -1,3 +1,13 @@
+"""
+Data side of training and evaluation.
+
+load_datasets picks a dataset's h5 file (dataset_w-0-nans / w-all-nans) and builds its train/val/test datasets:
+SupervisedDataset (fixed windows), TimeAugDataset (random crops of whole recordings: length, rate and start),
+FullLengthDataset / ImputeDataset (whole recordings, for impute_dataset.py). ParentDataset assembles one sample
+(transforms, hole mask, target mask, normalisation outputs). Samplers and sampling maths balance the datasets
+of a group (training.sampling); chronos_collate_fn turns a batch of windows into one row per keypoint with
+group_ids for chronos_disk.
+"""
 import functools
 import zlib
 import bisect
@@ -449,7 +459,7 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
             test_dataset = data.ConcatDataset(test_ds_list) if test_ds_list else None
 
             if return_per_config:
-                return train_dataset, val_dataset, test_dataset, test_ds_list   # <-- NEW
+                return train_dataset, val_dataset, test_dataset, test_ds_list
             
         elif dataset_type == 'impute':
             train_ds_list, train_skipped = get_h5_datasets('fulllength_train', ImputeDataset)
@@ -540,6 +550,10 @@ def read_h5_skeletons(h5_path, dataset_constants, splits=('train', 'val')):
 
 
 class ParentDataset(data.Dataset):
+    """Base of every dataset: reads a dataset file (h5, lazily, or legacy npz) and assembles one sample from
+    a window of coordinates (T, K, D): runs the transform pipeline (holes, augmentation, normalisation), fills
+    the holes with the placeholder and returns x (input), x_supp (ground truth), mask_holes (1 = hidden from the
+    model), target_mask (1 = ground truth exists; real gaps 0, no loss) and what untransform needs."""
     def __init__(self,
                  file: str,
                  dataset_constants: object,
@@ -578,7 +592,7 @@ class ParentDataset(data.Dataset):
                 self.data_dict = {key: data[key] for key in data.files}
             self.X = self.data_dict['X']
             self.n_keypoints = dataset_constants.N_KEYPOINTS
-            self.keypoint_names = dataset_constants.KEYPOINTS # <--- Safe for legacy
+            self.keypoint_names = dataset_constants.KEYPOINTS
             self.mask = self.get_mask()
             
         elif file.endswith('.h5'):
@@ -817,6 +831,8 @@ class LazySampleStats:
         return len(self.dataset)
 
 class SupervisedDataset(ParentDataset):
+    """The fixed windows of an h5 split (60 frames, stride 30). min_observed (feed_data.real_gaps_windows):
+    keep only windows with at least that share of observed frames, from the w-all-nans file."""
     def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0,
                  min_observed=None, **kwargs):
         super(SupervisedDataset, self).__init__(
@@ -1065,6 +1081,7 @@ class TimeAugDataset(ParentDataset):
 
 
 class FullLengthDataset(ParentDataset):
+    """Whole recordings (h5 'fulllength_*' groups) cut into consecutive windows, for imputing full files."""
     def __init__(self,
                  file: str,
                  dataset_constants: object,
@@ -1264,7 +1281,6 @@ class ImputeDataset(FullLengthDataset):
                     continue
                 mask = np.any(np.isnan(self.X[recording]), axis=1)[start: stop]
                 holes = find_holes(mask[:, np.newaxis], ['all'], indep=False, target_val=True)
-                # logging.debug(f'holes {holes}')
                 n_total += np.sum([h[1] for h in holes])
 
                 for ihole in range(len(holes)):
@@ -1317,7 +1333,6 @@ class ImputeDataset(FullLengthDataset):
                                 stop_segment = stop_segment + possible_extension_right
 
                         len_sample = stop_segment - start_segment
-                        # logging.debug(f'{ihole}, {start_segment}, {stop_segment}, {len_sample}')
                         n_imputed += holes[ihole][1]
                         assert len_sample <= self.seq_length
                         assert np.all(~mask[start_segment: start_segment + self.padding[0]])
@@ -1361,8 +1376,6 @@ class ImputeDataset(FullLengthDataset):
         m[:len_] = self.mask[i_file, i_pos: i_pos + len_] # False when missing
         logging.debug(f'[WARNING] Updating {i_file} at pos {i_pos + 1}: {i_pos + len_} '
                      f'with vector with {np.sum(np.isnan(x[:len_])) // 4} NaN')
-        # if not np.all(~np.isnan(x[0])):
-        #     raise ValueError(f'no missing data in sample')
         z = np.array([len_])  # we add this to fit the other supervised dataset item format
         sample = {'x': x,
                   'm': m,
@@ -1434,7 +1447,7 @@ def chronos_collate_fn(samples, max_divider=None):
     frame_rate_rows = []   # one per keypoint-row: the window's frames per second (network.rate_aware_time)
     batch_kp_names = []
     batch_dataset_names = []  # one entry per keypoint-row, mirrors batch_kp_names
-    indices = []  # <--- NEW: one entry per sample, not per keypoint-row
+    indices = []  # one entry per sample, not per keypoint row
 
     for group_id, s in enumerate(samples):
         T_i, K_i, C = s['X'].shape
@@ -1533,6 +1546,6 @@ def chronos_collate_fn(samples, max_divider=None):
     if batch_dataset_names:
         batch['batch_dataset_names'] = batch_dataset_names
     if indices:
-        batch['index'] = torch.cat(indices, dim=0)  # <--- NEW: shape (n_samples_in_batch,)
+        batch['index'] = torch.cat(indices, dim=0)  # (n_samples_in_batch,)
 
     return batch

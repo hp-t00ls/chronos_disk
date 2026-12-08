@@ -4,10 +4,8 @@ hydra:
   run:
     dir: datasets/${dataset_name}
 
-dataset_name: s_DANNCE_RAT_60_stride30_50Hz
-# big_bogna_60_stride30_300Hz_to_60Hz
+dataset_name: s_DANNCE_RAT_60_stride30_50Hz  # output name for the created dataset
 format: h5
-# INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_bis # output name for the created dataset
 
 # frequencies (in Hz):
 # original frequency of your data
@@ -53,37 +51,10 @@ sequential: false
 # NOTE the acquisition rate differs per cohort -- set original_freq to match:
 #   pairs_csv 30 | mars_json 30 | calms21_json 30 | mabe_npy 30 | crim13_csv 30 | sdannce_mat 50 | mat_qualisys 300 | rodent3d_csv unknown, check source
 file_type: sdannce_mat
-#mat_dannce
-#mat_dannce
 
 
 # Automatically generate probability missing files after dataset creation
 auto_create_proba_missing_files: true
-
-# Automatically generate interactive skeleton visualizations (HTML) after dataset creation.
-# One link is generated for: no transforms, each individual transform alone, and (if more than
-# one is listed) all of them combined -- e.g. transforms: [NC, VI] produces 4 links (none, NC,
-# VI, NC+VI). Cloud-mode (all sample points) links are always generated; avg_mode: true
-# additionally generates the mean-skeleton version of each of those same links (additive, not
-# a replacement for cloud mode).
-visual_skeleton:
-  enabled: true
-  # if true, skip dataset creation entirely (can take minutes) and just (re-)generate
-  # visualizations for a dataset that already exists at datasets/${dataset_name} -- for
-  # iterating on transforms/avg_mode/num_samples below without re-running the full pipeline.
-  only: false
-  # list from 'VI' (ViewInvariant), 'VI-fixed', 'VI-rot', 'NC' (NormalizeCube) -- only one of the
-  # VI variants is applied per link even if several are listed together (VI-rot > VI-fixed > VI
-  # priority), NC stacks on top of whichever VI variant is present.
-  transforms:
-  - VI
-  - NC
-  - VI-fixed
-  avg_mode: false
-  # number of samples (sequences) randomly drawn from the dataset for each visualization link
-  num_samples: 50
-  # random seed for which samples get drawn -- same seed gives the same samples across runs
-  seed: 42
 
 # Empty/null (default) disables data_salad. Set to a filename under DISK/conf/ (e.g.
 # data_salad.yaml) to enable it and read sources from that file, overriding input_files below --

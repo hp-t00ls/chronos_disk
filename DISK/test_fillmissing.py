@@ -1,3 +1,14 @@
+"""
+Evaluation entry point: python DISK/test_fillmissing.py (Hydra, DISK/conf/conf_test.yaml).
+
+evaluate() loads each checkpoint of evaluate.checkpoints with its own training config, draws holes on the test
+windows of dataset.name (hole seed feed_data.transforms.add_missing.seed, evaluate.n_repeat draws), scores the
+models against linear / cubic / PCHIP interpolation, and writes the tables to the run folder:
+mean_metrics_<n>_repeats.tsv (RMSE, MPJPE, PCK), per keypoint, per hole length, per window
+(total_metrics_repeat-<i>.tsv) and, for mu_sigma / quantile models, uncertainty scores
+(correlation_metrics_<n>_repeats.tsv). Options: realistic test (evaluate.real_gaps), window length,
+smaller skeletons (evaluate.keep_keypoints), saved windows for figures (evaluate.save_windows).
+"""
 import os, sys
 from glob import glob
 from pathlib import Path
@@ -252,6 +263,8 @@ def predictive_quantiles(unc, x_output, sigma, cfg_model, n_dim, untransform):
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_test")
 def evaluate(_cfg: DictConfig) -> None:
+    """Hydra entry point: test every checkpoint of evaluate.checkpoints on dataset.name (see the module
+    docstring for what is written)."""
     import random
     seed = 0
     torch.manual_seed(seed)
@@ -407,8 +420,7 @@ def evaluate(_cfg: DictConfig) -> None:
     # assignment, or a separately-computed husl palette per function), so the same checkpoint
     # could render in a different color from one plot to the next. Sorted alphabetically (not by
     # evaluate.checkpoints order) so the mapping doesn't reshuffle if the config list is reordered.
-    # The no-training baselines are pinned to greys (linear_interp's grey matches the convention
-    # barplot_RMSE_keypoint already used before this).
+    # The no-training baselines are pinned to greys.
     _sorted_model_names = sorted(model_name)
     _shared_palette = sns.color_palette('deep', n_colors=max(len(_sorted_model_names), 8))
     shared_model_colors = {name: _shared_palette[i] for i, name in enumerate(_sorted_model_names)}
@@ -611,11 +623,10 @@ def evaluate(_cfg: DictConfig) -> None:
     os.makedirs(visualize_val_outputdir, exist_ok=True)
 
     mean_RMSE = []
-    all_thresholding = []  # per-repeat thresholding_df, tagged with 'repeat' -- saved regardless
-                            # of evaluate.plots.uncertainty_thresholding, since thresholding_df
-                            # itself was never persisted before, only plotted.
-    all_correlation = []   # per-repeat (model, pearson r, p-value) -- likewise saved regardless
-                            # of evaluate.plots.uncertainty_correlation; previously only logged.
+    all_thresholding = []  # per-repeat thresholding_df, tagged with 'repeat' -- saved whether or
+                            # not evaluate.plots.uncertainty_thresholding draws it
+    all_correlation = []   # per-repeat (model, pearson r, p-value) -- saved whether or not
+                            # evaluate.plots.uncertainty_correlation draws it
     id_sample = 0
     for i_repeat in range(_cfg.evaluate.n_repeat):
         suffix = _cfg.evaluate.suffix + f'_repeat-{i_repeat}'
@@ -1177,9 +1188,8 @@ def evaluate(_cfg: DictConfig) -> None:
                                                                         vals_pck['mean'], vals_pck['std'],
                                                                         vals_RMSE['count'], model_name[i_model]]
 
-        # thresholding_df was previously only ever plotted, never saved -- keep it (tagged with
-        # this repeat) regardless of evaluate.plots.uncertainty_thresholding, so disabling that
-        # plot doesn't also discard the numbers behind it.
+        # thresholding_df is kept (tagged with this repeat) whether or not
+        # evaluate.plots.uncertainty_thresholding draws it, so disabling the plot keeps the numbers.
         if len(thresholding_df):
             all_thresholding.append(thresholding_df.assign(repeat=i_repeat))
 
@@ -1244,7 +1254,7 @@ def evaluate(_cfg: DictConfig) -> None:
     # Metrics binned by hole length, pooled across all repeats: one mean value's summary
     # (all_mean_metrics_df, above) hides whether a model specifically struggles on long holes vs
     # short ones -- imputation difficulty scales with gap length, and total_rmse already tracks
-    # length_hole per row, it just never made it into a saved table before this. Re-reads the
+    # length_hole per row, and this saves it as a table. Re-reads the
     # per-repeat files rather than the (overwritten every repeat) in-loop total_rmse, same as
     # create_model_ranking's per-keypoint columns do. keypoint != 'all' excludes the whole-window
     # rows (id_hole == -1, where length_hole means something else: the window's total missing

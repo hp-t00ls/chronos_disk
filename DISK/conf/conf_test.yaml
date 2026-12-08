@@ -10,23 +10,12 @@
 hydra:
   run:
     # TOCHANGE: output directory
-    # dir: results/models/transformer/test/test_transformer_Zero-shot_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
     dir: /home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_RAT_FM_on_Bogna+LORA
-    #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/test/test_chronos_disk_Bogna_to_CalMS21_task_1_500_epochs
-    # results/models/chronos_disk/test/test_chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
-    # results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
-    # results/models/transformer/test/test_transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
-    # results/models/transformer/test/test_transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs_og_coord
-    # results/models/chronos_disk/test/test_chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   job:
     chdir: True
 
 dataset:
-  # name: INH2B_FL2_300_stride150_300Hz
   name : bogna_60_stride30_300Hz_to_60Hz
-  # MoS1aD_drop_ankles_60_stride30_300Hz_to_60Hz
-  # TRM_60_stride30_300Hz_to_60Hz
-  # name: INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper
   # TOCHANGE: stride controls the translation between two samples, need to be an integer
   # a smaller stride will produce more segments and with a higher overlap
   stride: 30
@@ -107,20 +96,6 @@ evaluate:
     - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/fixed_val_chronos_disk_rat_FM_300_epochs
     - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_bogna_60_stride30_300Hz_to_60Hz_1000_epochs
     - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/fixed_val_chronos_disk_rat_FM_lora_r8_to_bogna_60_stride30_300Hz_to_60Hz_50_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_to_TRM_60_30_fixed_proba_missing_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_tf_TRM_to_MoS1aD_FL2_60_30_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_to_8_kps_TRM_60_30_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_to_TRM_60_30_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_fresh_VI+Rodrig_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_fixed_VI_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_rotated_baked_VI_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
   n_plots: 5
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
@@ -179,11 +154,8 @@ evaluate:
     sample_reconstruction: true    # per-repeat: per-sample 3D/xyz trajectory reconstruction plots
     barplot_overall: true          # per-repeat: one bar per model, whole-test-set metric
     # comparison_length_hole_{kp,all}_vs_<metric>_<n>_repeats: mean across all repeats vs hole
-    # length, with a std-across-repeat-means band (see lineplot_length_mean). No per-repeat version
-    # any more -- this aggregated one is strictly more informative than any single repeat's copy
-    # was (mean of every repeat instead of one, an honest repeat-to-repeat std instead of a
-    # bootstrap CI over one repeat's individual holes), so the n_repeat*2*3 near-duplicate
-    # per-repeat files it used to also produce were dropped.
+    # length, with a std-across-repeat-means band (see lineplot_length_mean): the mean of every
+    # repeat and a repeat-to-repeat std, rather than one repeat with a bootstrap CI over its holes.
     length_hole_metrics: true
     uncertainty_correlation: true  # mu_sigma or quantile checkpoints: predicted-uncertainty vs error scatter
     uncertainty_thresholding: true # mu_sigma or quantile checkpoints: metric vs remaining-samples-after-cutoff

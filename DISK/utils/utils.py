@@ -1,3 +1,7 @@
+"""
+Shared helpers: checkpoints (save_checkpoint, load_checkpoint, find_checkpoint_file), dataset constants
+(read_constant_file, read_constants_from_h5), training plots, model ranking tables for test_fillmissing.py.
+"""
 import matplotlib.pyplot as plt
 import copy
 import importlib.util

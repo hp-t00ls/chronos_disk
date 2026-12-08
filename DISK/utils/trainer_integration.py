@@ -148,6 +148,8 @@ class DISKTrainer(Trainer):
     # ------------------------------------------------------------------ loss / eval numerics --
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        """Trainer's per-batch loss: train_fillmissing.feed_forward's loss; also accumulates the epoch's
+        train loss / RMSE (overall and per keypoint) for the reports."""
         current_epoch_int = int(self.state.epoch or 0)
         if self._accum_epoch != current_epoch_int:
             self._accum_epoch = current_epoch_int
@@ -190,6 +192,8 @@ class DISKTrainer(Trainer):
         return (loss, de_out) if return_outputs else loss
 
     def evaluate(self, eval_dataset=None, ignore_keys=None, metric_key_prefix="eval"):
+        """Validation on the fixed val loader with train_fillmissing.compute_loss, then reports, best
+        checkpoint and early stopping (_report_and_checkpoint)."""
         # Full override, not a compute_metrics= callback: this codebase's per-keypoint metrics
         # are dict-valued (keyed by keypoint name, or (dataset_name, keypoint_name) for
         # chronos_disk), which doesn't fit Trainer's default
@@ -223,6 +227,7 @@ class DISKTrainer(Trainer):
     # --------------------------------------------------------------------------- FLOP tracking --
 
     def training_step(self, model, inputs, num_items_in_batch=None):
+        """Trainer's training step, plus the epoch counter and FLOP measurement for training_perfs.json."""
         # self.state.epoch is in [e, e+1) during the steps of 0-based epoch e
         self._ith_epoch = int(self.state.epoch or 0) + 1
         # Epoch-boundary detection for _flops_per_epoch_totals, same self.state.epoch-truncation
@@ -279,6 +284,9 @@ class DISKTrainer(Trainer):
         fh.flush()
 
     def _report_and_checkpoint(self, ith_epoch, ave_loss_eval, ave_rmse_eval, ave_loss_per_kp, ave_rmse_per_kp):
+        """After an eval: log the epoch, write the per-dataset loss reports and TensorBoard scalars, save
+        the best checkpoint (and every keep_every_n_best_epochs-th one), update early stopping and the
+        comparison targets."""
         n_batches = max(1, self._train_n_batches)
         ave_loss_train = self._train_loss_sum / n_batches
         ave_rmse_train = self._train_rmse_sum / n_batches
@@ -420,6 +428,7 @@ class DISKTrainer(Trainer):
     # ------------------------------------------------------------------------------- lifecycle --
 
     def train(self, *args, **kwargs):
+        """Trainer.train, then _finalize (last epoch's FLOPs, training_perfs.json, last checkpoint)."""
         self._start_time = time.time()
         if self._es_enabled:
             logging.info('[EARLY STOPPING] patience ' +
@@ -432,6 +441,7 @@ class DISKTrainer(Trainer):
         return result
 
     def _finalize(self):
+        """End of run: flush the last epoch's FLOPs and write training_perfs.json and the last checkpoint."""
         ith_epoch = self._ith_epoch
         # training_step's epoch-boundary check only flushes a completed epoch's total once the
         # *next* epoch starts -- there is no "epoch N+1 begins" event after the last epoch, so
@@ -502,6 +512,7 @@ class DatasetEpochCallback(TrainerCallback):
         self.start_epoch_offset = start_epoch_offset
 
     def on_epoch_begin(self, args, state, control, **kwargs):
+        """Reseed the datasets for this epoch (new crops and holes; the val set stays fixed under fixed_val)."""
         # state.epoch is a float that increments continuously through an epoch, not an integer
         # bumped only at the boundary -- but progress is exactly 0 at on_epoch_begin time, so
         # int(state.epoch) here gives the same phase-epoch integer main_fillmissing.py's loop

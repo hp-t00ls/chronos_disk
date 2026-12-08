@@ -1,3 +1,7 @@
+"""
+Building blocks: Chronos-2's layers for chronos_disk (ChronosRMSNorm, ChronosRoPE, ChronosMHA,
+ChronosFeedForward) and the original DISK transformer's layers (positional encodings, EncoderLayer).
+"""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

@@ -743,9 +743,7 @@ if __name__ == '__main__':
             else:
                 data_dict = val_dataset.__getitem__(ind - len(hi_train))
             coordinates.append(data_dict['x_supp'][..., :dataset_constants.DIVIDER].detach().numpy())
-            # print(data_dict['label'].detach().numpy()[0, dataset_constants.METADATA.index('action')])
             labels.append(reverse_dict_label[data_dict['label'].detach().numpy()[0, dataset_constants.METADATA.index('action')]])
         for i in range(3):
-            # print(coordinates[i].shape)
             plot_sequential(coordinates[i], skeleton_graph, dataset_constants.KEYPOINTS, 20,
                             os.path.join(args.checkpoint_folder, f'cluster-{lbl}_representatives-{i}_traj3D_{labels[i]}'), size=20, azim=45)

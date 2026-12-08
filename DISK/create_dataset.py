@@ -919,65 +919,11 @@ def write_constants_h5(h5_path, cfg, keypoints, extra=None, divider=3):
         for k, v in attrs.items():
             h5f.attrs[k] = v
 
-def run_visual_skeleton(basedir, dataset_names, visual_skeleton_cfg):
-    """
-    Generate skeleton visualizations for already-created datasets. Shared by both the normal
-    end-of-create_dataset flow and visual_skeleton.only's early-exit path (see create_dataset),
-    so the two never drift out of sync.
-    """
-    logging.info("==================================================")
-    logging.info("Starting automatic skeleton visualization...")
-
-    from DISK.utils.visualize_transforms import generate_all_visualizations_for_dataset
-    transform_names = list(visual_skeleton_cfg.get('transforms', []) or [])
-    avg_mode = visual_skeleton_cfg.get('avg_mode', False)
-    num_samples = visual_skeleton_cfg.get('num_samples', 50)
-    seed = visual_skeleton_cfg.get('seed', None)
-
-    for dataset_name in dataset_names:
-        dataset_path = os.path.join(basedir, 'datasets', dataset_name)
-        plots_dir = os.path.join(dataset_path, 'plots')
-        try:
-            out_files = generate_all_visualizations_for_dataset(
-                dataset_path, transform_names, avg_mode, num_samples=num_samples,
-                root_path=basedir, output_dir=plots_dir, seed=seed,
-            )
-            logging.info(f"Generated {len(out_files)} skeleton visualization(s) for {dataset_name}:")
-            for out_file in out_files:
-                logging.info(f"  {out_file}")
-        except Exception as e:
-            logging.error(f"[ERROR][CREATE_DATASET] Skeleton visualization failed for {dataset_name}: {e}")
-
-
 @hydra.main(version_base=None, config_path="conf", config_name="conf_create_dataset")
 def create_dataset(_cfg: DictConfig) -> None:
     basedir = hydra.utils.get_original_cwd()
     logging.info(f'[BASEDIR] {basedir}')
     outputdir = os.path.join(basedir, 'datasets', _cfg.dataset_name)
-
-    visual_skeleton_cfg = _cfg.get('visual_skeleton', {})
-    if visual_skeleton_cfg.get('only', False):
-        # Skip dataset creation entirely (can take minutes) and just (re-)generate
-        # visualizations for a dataset that already exists on disk -- e.g. to iterate on
-        # visual_skeleton.transforms/avg_mode/num_samples without re-running the full pipeline.
-        # NOTE: outputdir itself always exists by this point -- Hydra creates hydra.run.dir
-        # (datasets/${dataset_name}) before create_dataset()'s body even runs -- so check for
-        # actual dataset content (constants.py for npz, or a dataset_w-*.h5 file), not just
-        # directory existence.
-        has_npz_constants = os.path.exists(os.path.join(outputdir, 'constants.py'))
-        has_h5_dataset = len(glob.glob(os.path.join(outputdir, 'dataset_w-*.h5'))) > 0
-        if not (has_npz_constants or has_h5_dataset):
-            raise FileNotFoundError(
-                f"visual_skeleton.only=True but no dataset found at {outputdir} "
-                f"(no constants.py or dataset_w-*.h5) -- create it first with visual_skeleton.only=False."
-            )
-        if not visual_skeleton_cfg.get('enabled', False):
-            raise ValueError("visual_skeleton.only=True requires visual_skeleton.enabled=True as well.")
-        logging.info(f"visual_skeleton.only=True: skipping dataset creation, "
-                     f"visualizing existing dataset at {outputdir}")
-        run_visual_skeleton(basedir, [_cfg.dataset_name], visual_skeleton_cfg)
-        print('______ End of create_dataset (visual_skeleton.only) ______')
-        return
 
     os.makedirs(outputdir, exist_ok=True)
 
@@ -1070,7 +1016,7 @@ def create_dataset(_cfg: DictConfig) -> None:
                 h5_files[nan_name].require_group(p)
                 h5_files[nan_name].require_group(f'fulllength_{p}')
     else:
-        generated_dataset_names = []          # <-- ONLY this line, delete the loop that follows it
+        generated_dataset_names = []  # one folder per configuration, filled below
         # Use nested defaultdicts for dynamic folder generation
         npz_ds = defaultdict(lambda: defaultdict(list))
         npz_len = defaultdict(lambda: defaultdict(list))
@@ -1472,7 +1418,7 @@ def create_dataset(_cfg: DictConfig) -> None:
 
         script_path = os.path.join(basedir, "DISK", "create_proba_missing_files.py")
 
-        for dataset_name in generated_dataset_names:                # <-- NEW: loop over every generated folder
+        for dataset_name in generated_dataset_names:
             logging.info(f"--- Generating proba files for {dataset_name} ---")
 
             # No missing value anywhere in the original train windows -> there is no hole
@@ -1514,10 +1460,6 @@ def create_dataset(_cfg: DictConfig) -> None:
             except subprocess.CalledProcessError as e:
                 logging.error(f"[ERROR][CREATE_DATASET] Subprocess failed for {dataset_name} with exit code {e.returncode}")
 
-    ### AUTO SKELETON VISUALIZATION (post-transform)
-    visual_skeleton_cfg = _cfg.get('visual_skeleton', {})
-    if visual_skeleton_cfg.get('enabled', False):
-        run_visual_skeleton(basedir, generated_dataset_names, visual_skeleton_cfg)
 
     print('______ End of create_dataset ______')
 
