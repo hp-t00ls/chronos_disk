@@ -287,6 +287,10 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                 verbose=0, proba=1, outputdir=outputdir
             )
             transforms.append(addmissing_transform)
+            subset_keypoints = _cfg.feed_data.transforms.get('subset_keypoints', None)
+            if subset_keypoints:   # test option evaluate.keep_keypoints: a smaller skeleton, before normalisation
+                transforms.append(SubsetKeypoints(subset_keypoints, seed=add_missing_seed, proba=1, divider=divider,
+                                                  verbose=0, outputdir=outputdir))
     if vi_mode != 'none' and vi_on_observed:
         transforms.append(vi_transform)
 
@@ -439,6 +443,10 @@ class ViewInvariant(Transform):
         # x is of shape (timepoints, n_keypoints , 3)
         points = x[self.svd_frame(x), :, :]
         points = points[~np.any(np.isnan(points), axis=1)]
+        if len(points) == 0:
+            # a window with no observed value at all (evaluate.real_gaps: 3 bogna test windows inside a stretch where
+            # every keypoint is missing; never scored) has no orientation: left as it is
+            return np.zeros(x.shape[-1]), np.eye(x.shape[-1]), 0, 0.
 
         barycenter, A = compute_svd(points)
 
@@ -981,6 +989,38 @@ class DropKeypoints(Transform):
         return x
 
 
+class SubsetKeypoints(Transform):
+    """Test option (evaluate.keep_keypoints): each window keeps only n of its keypoints, as if the dataset had a
+    smaller skeleton. Runs right after AddMissing and REMOVES the other keypoints from x and the ground truth, so the
+    normalisation and every later transform see only the kept ones (unlike DropKeypoints, which removes them at the
+    end). Keypoints with a hole are always kept; the others are drawn at random per window, seeded by (seed, window
+    index), so every model is scored on the same subsets. kwargs['subset_keypoints']: the kept keypoints (bool over
+    the original ones), for ParentDataset to subset the observed mask and the keypoint names; None = all kept."""
+    def __init__(self, n_keep, seed=None, **kwargs):
+        self.n_keep = int(n_keep)
+        self.seed = seed
+        super().__init__(**kwargs)
+
+    def __str__(self):
+        return 'SubsetKeypoints'
+
+    def __call__(self, x, *args, x_supp=(), **kwargs):
+        kwargs['subset_keypoints'] = None  # always set: self.kwargs persists from one sample to the next
+        n_kp = x.shape[1]
+        if self.n_keep >= n_kp:
+            return x, x_supp, kwargs
+        keep = np.isnan(x).any(axis=(0, 2)) & ~np.isnan(x_supp[0]).all(axis=(0, 2))   # keypoints with a hole
+        rng = np.random.default_rng([int(self.seed or 0), int(kwargs.get('index', 0)), 6])
+        others = rng.permutation(np.flatnonzero(~keep))
+        keep[others[:max(self.n_keep - int(keep.sum()), 0)]] = True
+        kwargs['subset_keypoints'] = keep
+        kwargs['keypoints'] = [k for k, kept in zip(kwargs['keypoints'], keep) if kept]
+        return x[:, keep], tuple(xx[:, keep] for xx in x_supp), kwargs
+
+    def untransform(self, x, *args, **kwargs):
+        return x
+
+
 class GlobalScale(Transform):
     """normalizecube=global: no centring, no per-window or per-dataset scale, every coordinate of every
     dataset divided by the same GLOBAL_SCALE. Only brings the numbers to the range the network is
@@ -1299,9 +1339,21 @@ class AddMissing_LengthProba(Transform):
         # With real gaps a draw can put every hole on values that are already missing (no ground truth, nothing
         # to score): draw again (a new key per attempt) until a hole lands on an observed value; after 20 tries,
         # hide one observed value at random so the window always has something to impute.
-        observed = ~np.isnan(np.asarray(x)).any(axis=-1)
+        x_arr = np.asarray(x)
+        observed = ~np.isnan(x_arr).any(axis=-1)
+        # pad counted from each keypoint's own observed frames, not from the window edges: its first pad[0] and last
+        # pad[1] observed frames are never holes. A keypoint coming back after a real gap keeps a visible frame, so no
+        # hole is ever blind (a keypoint with data in the window always keeps one frame). Without real gaps the first
+        # observed frame is frame 0, which the window pad already protects: same holes as before.
+        protected = np.zeros_like(observed)
+        for k in range(observed.shape[1]):
+            frames = np.flatnonzero(observed[:, k])
+            protected[frames[:self.pad_before], k] = True
+            if self.pad_after:
+                protected[frames[-self.pad_after:], k] = True
         for attempt in range(20):
             x_with_holes, x_supp_out, kw = self._draw(x, *args, x_supp=x_supp, hole_attempt=attempt, **kwargs)
+            x_with_holes[protected] = x_arr[protected]
             missing = np.isnan(x_with_holes).any(axis=-1)
             # accepted: something to score (a hole on an observed value) AND enough left visible to normalise the
             # window: the holes must not leave the normalisation a zero or undefined scale (one visible point, or
@@ -1309,11 +1361,11 @@ class AddMissing_LengthProba(Transform):
             if (missing & observed).any() and (~missing).any() and self._has_scale(x_with_holes, **kwargs):
                 return x_with_holes, x_supp_out, kw
         x_with_holes = np.array(x, dtype=np.float32)   # fallback: one hidden observed value, the rest kept
-        candidates = np.argwhere(observed[self.pad_before:x_with_holes.shape[0] - self.pad_after])
+        candidates = np.argwhere(observed & ~protected)
         if len(candidates):
             rng = np.random.default_rng([int(self.seed or 0), int(kwargs.get('epoch', 0)), int(kwargs.get('index', 0)), 5])
             t, k = candidates[rng.integers(len(candidates))]
-            x_with_holes[t + self.pad_before, k] = np.nan
+            x_with_holes[t, k] = np.nan
         return x_with_holes, x_supp_out, kw
 
     def _has_scale(self, x_with_holes, **kwargs):

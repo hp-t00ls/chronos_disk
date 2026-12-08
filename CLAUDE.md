@@ -45,5 +45,27 @@
 
 - After big changes (new training method, new augmentation, a protocol change, a major result), **ask me** whether to
   update `CHRONOS_DISK_HISTORY.md`, and only update it once I say yes.
-- Keep `ARCHITECTURE.md` (codemap, augmentation catalogue, experiment log) in sync with the code when files or
-  options change.
+- `ARCHITECTURE.md` (codemap, augmentation catalogue, experiment log) describes **only the current code**: keep it in
+  sync when files or options change. No "superseded", "replaced by", "dropped" or "used to" entries: when something
+  is removed or replaced, delete it from `ARCHITECTURE.md`. The story of what replaced what belongs in
+  `CHRONOS_DISK_HISTORY.md` (updated only after asking me, as above).
+
+## Keeping the repo clean (personal code cleaner)
+
+Goal: the `chronos_disk` branch should be ready for an external user to clone, read `ARCHITECTURE.md`, run a
+`results/launch_*.sh` and get the reported numbers, without dead options or stray files in the way.
+
+- **After each change I make, and when a session ends**, check that what was added recently is actually used:
+  - every new config key is read by the code, and every code path it controls can be reached;
+  - every new function, class, transform or test option is called somewhere;
+  - every new script or file in `results/` is referenced (a launch script, a figure with its `plot_*.py`, a `.tsv`
+    used in a table) and is not a one-off check that has served its purpose.
+- Also flag: options or code paths no recipe uses anymore (replaced or abandoned, as told in
+  `CHRONOS_DISK_HISTORY.md`), commented-out code, debug prints, duplicated helpers, untracked or temporary files at the
+  repo root, launch scripts of abandoned steps.
+- **Never delete on my own.** List what is unused (file / function / option, why it looks unused, what it was for)
+  and ask me, item by item or as one short list, whether to remove it.
+- Before proposing to remove an option, check whether a run whose results are reported (`ARCHITECTURE.md` §6,
+  `CHRONOS_DISK_HISTORY.md`) needs it to be re-tested; say so if it does (old runs can also use the frozen code).
+- When I agree to a removal: remove it fully (code, config default, docs), keep `ARCHITECTURE.md` in sync, check that
+  a short run is still bitwise identical, and name the commit that still has it so it can be recovered.

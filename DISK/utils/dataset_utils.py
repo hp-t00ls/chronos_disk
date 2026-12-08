@@ -701,6 +701,10 @@ class ParentDataset(data.Dataset):
             x_coordinates, x_supp, self.kwargs = transform_x(x_coordinates, self.transform, **self.kwargs)
 
         keypoint_names = self.keypoint_names
+        subset = self.kwargs.get('subset_keypoints')  # SubsetKeypoints already removed the others from the coordinates
+        if subset is not None:
+            m = m[:, subset]
+            keypoint_names = [name for name, kept in zip(keypoint_names, subset) if kept]
         keep = self.kwargs.get('keep_keypoints')  # DropKeypoints: the keypoints left in this training window
         if keep is not None:
             x_coordinates, m = x_coordinates[:, keep], m[:, keep]
@@ -941,7 +945,8 @@ class TimeAugDataset(ParentDataset):
     """
     def __init__(self, file: str, dataset_constants: object, min_length: int = 60, max_length: int = 300,
                  min_rate: float = 10., seed=None, transform: list = None, skeleton_file: str = None,
-                 outputdir: str = '', verbose: int = 0, real_gaps: bool = False, min_real=None, **kwargs):
+                 outputdir: str = '', verbose: int = 0, real_gaps: bool = False, min_real=None,
+                 missing_weighted: bool = False, **kwargs):
         super().__init__(file=file, dataset_constants=dataset_constants, transform=transform,
                          outputdir=outputdir, skeleton_file=skeleton_file, verbose=verbose, **kwargs)
         if not self.is_lazy or 'fulllength' not in self.group_name:
@@ -956,6 +961,8 @@ class TimeAugDataset(ParentDataset):
         # outside is dropped (the crop is then shorter), as Chronos-2 shortens a context cut near a series' start.
         # real_gaps is read by load_datasets (which file the recordings come from), not here.
         self.min_real = None if min_real is None else float(min_real)
+        # missing_weighted (feed_data.time_aug.missing_weighted): see _get_sample
+        self.missing_weighted = bool(missing_weighted)
 
         # The unbroken stretches of every recording, then the padded time array is dropped (it is
         # recordings x longest recording, 1.6 GB for s_DANNCE_RAT).
@@ -1032,13 +1039,22 @@ class TimeAugDataset(ParentDataset):
             self.h5_group = self.h5_file[self.group_name]
         # With real gaps (w-all-nans) a crop can fall in a long stretch where every keypoint is missing: draw again
         # (a new key per attempt) until at least min_real (default 0.75) of its frames have an observed keypoint.
+        # missing_weighted: no threshold; the crop is kept with probability = its share of observed keypoint-values,
+        # so crops are drawn in proportion to (1 - missing share). The acceptance draw is keyed like the crop.
         need = self.min_real if self.min_real is not None else 0.75
         for attempt in range(50):
             i_file, start, divisor, length = self.draw_crop(index, attempt)
             raw_x = self.h5_group[f'X_{self.fulllength_key_suffixes[i_file]}'][
                 :, start: start + (length - 1) * divisor + 1: divisor, :]
             x = np.transpose(raw_x, (1, 0, 2))  # (K, T, C) -> (T, K, C)
-            if np.mean(~np.isnan(x).all(axis=(1, 2))) >= need:
+            if self.missing_weighted:
+                observed = np.mean(~np.isnan(x[..., 0]))
+                key = [int(self.seed), int(self.epoch.value), int(index), 17, zlib.crc32(self.dataset_origin.encode()),
+                       int(self._copy), int(attempt)]
+                u = np.random.default_rng(key).random() if self.seed is not None else np.random.random()
+                if u < observed:
+                    break
+            elif np.mean(~np.isnan(x).all(axis=(1, 2))) >= need:
                 break
         sample = {'x': x, 'm': ~np.isnan(x), 'y': None, 'z': np.array([length]), 'frame_rate': self.freq / divisor,
                   'swap': 'swap_length' in self.kwargs,

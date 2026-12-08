@@ -23,6 +23,9 @@ stride: 30 # in number of timepoints at susampling_freq
 
 discard_beginning: 0 # if not used, should be set t 0
 discard_end: 0  # if not used, should be set to 0
+# trim_missing_edges: drop each recording's fully missing frames (no keypoint observed) at its start and end, after
+# subsampling -- e.g. bogna, where most recordings start with ~1-2 s of nothing while the mouse is put in the arena
+trim_missing_edges: false
 fill_gap: 20  # linear interpolation under the provided length, done before resampling
 
 drop_keypoints: ['right_ankle','left_ankle'] # should be a list with formatting like the input_files entry

@@ -17,8 +17,6 @@ hydra:
     # results/comparisons/test_${now:%Y-%m-%d_%H-%M-%S}_${dataset.name}
     # results/models/transformer/test/test_transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
     # results/models/transformer/test/test_transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs_og_coord
-    # results/models/hierarchical_disk/test/test_hierarchical_disk_FAKE_IDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # results/models/hierarchical_disk/test/test_hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # results/models/chronos_disk/test/test_chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   job:
     chdir: True
@@ -116,41 +114,13 @@ evaluate:
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_drop_ankles_60_stride30_300Hz_to_60Hz_1000_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_8_kps_FL2_and_CLB_60_30_1000_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_FAKE_sIDENTITY_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_fresh_VI+Rodrig_500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_fixed_VI_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_rotated_baked_VI_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_3_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_3a_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/pk_encoder/train/pk_encoder_4_w0_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_two-stage-train_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_300_stride150_300Hz_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_without_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_1_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_2_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_4_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_5_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_6_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_7_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
     # - /home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_FFT_INH2B_FL2_fixed_VI_no_NC_to_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_rotation_no_NC_500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3a_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3b_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3c_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3d_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-    # - /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_3e_INH2B_CLB_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
   n_plots: 5
   threshold_pck: 0.01 # should be between 0 and 1, Probability of Correct Keypoint
   azim: 60
@@ -183,13 +153,19 @@ evaluate:
   # are masked in the input and never scored, only holes on observed values are. Needs
   # ++feed_data.transforms.add_missing.holes_on_real_gaps=true (otherwise windows with a gap get no holes).
   real_gaps: false
-  # frame rate given to the model instead of the data's own (network.rate_aware_time models only; null = the data's).
+  # frame rate given to the model instead of the data's own (network.rate_aware_time / rate_embedding models; null =
+  # the data's). For rate_embedding: label bogna's 60 Hz windows as 30 or 50 Hz to see how much the model relies on it.
   # Set it to the model's network.time_ref_rate to feed frame-index positions, as a model without rate-aware time.
   model_frame_rate: null
   # Probability that a test window also gets one gap with EVERY keypoint missing at once (a full tracking dropout),
   # of a length uniform in whole_frame_length frames, on top of the usual holes. 0 = off (the standard test).
   whole_frame_proba: 0
   whole_frame_length: [4, 12]
+  # Number of keypoints each test window keeps (those with a hole + random others, seeded per window), removed before
+  # normalisation, as if the dataset had a smaller skeleton. null = all keypoints (the standard test).
+  keep_keypoints: null
+  # at most this many windows per test set, evenly spaced over it (for very large test sets). null = all.
+  max_windows: null
   # true: total_metrics gets a 'recording' column ('<skeleton config>/<file>'), to resample whole
   # recordings when computing a CI, since windows of one recording are not independent.
   save_recording_id: false
@@ -209,9 +185,8 @@ evaluate:
     # bootstrap CI over one repeat's individual holes), so the n_repeat*2*3 near-duplicate
     # per-repeat files it used to also produce were dropped.
     length_hole_metrics: true
-    uncertainty_correlation: true  # mu_sigma checkpoints only: predicted-uncertainty vs error scatter
-    uncertainty_thresholding: true # mu_sigma checkpoints only: metric vs remaining-samples-after-cutoff
-    parameter_stacking: false       # one-off: parameter count comparison; only drawn when a hierarchical_disk checkpoint is present
+    uncertainty_correlation: true  # mu_sigma or quantile checkpoints: predicted-uncertainty vs error scatter
+    uncertainty_thresholding: true # mu_sigma or quantile checkpoints: metric vs remaining-samples-after-cutoff
     # per-repeat comparison_keypoint_vs_<metric>_repeat-{i} AND their aggregated counterpart
     # comparison_keypoint_vs_<metric>_<n>_repeats -- same one-flag-per-family reasoning as length_hole_metrics.
     keypoint_metrics: true

@@ -199,7 +199,6 @@ def extract_hidden(model, data_loader, dataset_constants, model_cfg, device,
         data_with_holes = data_dict['X'].to(device)
         mask_holes = data_dict['mask_holes'].to(device) # shape (batch, time, kp)
         input_tensor_with_holes = torch.cat([data_with_holes[..., :dataset_constants.DIVIDER], torch.unsqueeze(mask_holes, dim=-1)], dim=3)
-        input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
         de_out = model.proj_input(input_tensor_with_holes, mask_holes)
         n_missing = torch.sum(mask_holes, dim=(1,2))
         logging.debug(f'NMISSING {mask_holes.shape} {torch.sum(mask_holes, dim=(1,2))}')

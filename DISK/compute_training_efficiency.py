@@ -103,10 +103,7 @@ def _fill_base_info(run_dir, basedir, training_perfs, skip_params=False):
 
     # Mirrors main_fillmissing.py's own freeze-then-count sequence: n_params_trainable reflects
     # requires_grad AFTER freezing, not the model's construction-time default.
-    freeze_requested = (
-        ('hierarchical' in net_type and getattr(cfg.network, 'freeze_w0', False)) or
-        ('chronos_disk' in net_type and getattr(cfg.network, 'freeze_time_attn', False))
-    )
+    freeze_requested = 'chronos_disk' in net_type and getattr(cfg.network, 'freeze_time_attn', False)
     if freeze_requested:
         apply_freeze(model, net_type)
 

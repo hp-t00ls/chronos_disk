@@ -1226,6 +1226,18 @@ def create_dataset(_cfg: DictConfig) -> None:
                     # if every frame that went into it was trusted
                     quality_mask = quality_mask[:(len(quality_mask) // factor) * factor].reshape(-1, factor).all(axis=1)
 
+            if _cfg.get('trim_missing_edges', False):
+                # Drop the fully missing frames (no keypoint observed) at the start and end of the recording:
+                # the animal being put into / taken out of the arena, not tracking gaps during the session.
+                observed = np.where(~np.isnan(data[..., 0]).all(axis=1))[0]
+                first, last = int(observed[0]), int(observed[-1]) + 1
+                if first > 0 or last < len(data):
+                    logging.info(f'[TRIM] {f}: dropped {first} leading and {len(data) - last} trailing fully '
+                                 f'missing frames of {len(data)}')
+                data = data[first:last]
+                if quality_mask is not None:
+                    quality_mask = quality_mask[first:last]
+
             # Computed once per file, in original time order, on the frames the source dataset
             # vouches for -- see max_dist_over_frames. Passed down to every _append_to_h5_partition
             # call for this file so the scale constant is not set by tracking artifacts. None for

@@ -26,6 +26,13 @@ init_factor: 0.05
 # temporal distances, as Falcon-X / Moirai make their time encoding frequency-aware. false = frame indices.
 rate_aware_time: false
 time_ref_rate: 30
+# Falcon-X's relative timestamp: each frame's place in its window (-1 first real frame .. +1 last), independent of the
+# window's length and frame rate, added to every token (zero-initialised). RoPE keeps giving frame distances.
+relative_timestamp: false
+# TimesFM's frequency embedding, continuous: log(frame rate / rate_embedding_ref) through a small MLP, added to every
+# token of the window (zero-initialised). Test-time override to probe it: evaluate.model_frame_rate.
+rate_embedding: false
+rate_embedding_ref: 30
 # Training runs fp32 matmuls in TF32 (10-bit mantissa, fp32 range and storage) on Ampere+ GPUs, as
 # Chronos-2's fine-tuning does (pipeline.fit sets tf32 on sm80+). Under training.bf16 the matmuls are
 # already bf16 and this only reaches the ones autocast keeps in fp32. Measured on the transformer at
@@ -113,3 +120,8 @@ patch_size: null  # null, or an integer P >= 2
 # (padded) sequence, [-T', ..., -1], divided by this. null = the dataset's sequence length, as
 # Chronos-2 defaults it to its context length. Only read when patch_size is set.
 time_encoding_scale: null
+
+# Time-only blocks first (Falcon-X's temporal stage): that many blocks of time attention + FFN, with no attention
+# across keypoints, run before the network.num_layers alternating blocks (time -> keypoints -> FFN). 0 = off, the
+# usual model. A checkpoint trained with k time-only blocks needs the same k (its block list differs).
+time_only_blocks: 0

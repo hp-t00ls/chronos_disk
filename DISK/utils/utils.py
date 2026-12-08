@@ -294,7 +294,6 @@ def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=No
         checkpoint['scheduler_state_dict'] = scheduler.state_dict()
     if cfg is not None:
         checkpoint['freeze_time_attn'] = getattr(cfg.network, 'freeze_time_attn', False)
-        checkpoint['freeze_w0'] = getattr(cfg.network, 'freeze_w0', False)
 
     checkpoint.update(dict_)
     torch.save(checkpoint, PATH)
@@ -420,10 +419,7 @@ def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_w
 
 def apply_freeze(model, net_type):
     """Freeze the appropriate parameters based on model type."""
-    if 'hierarchical' in net_type:
-        for p in model.pk_encoder.parameters():
-            p.requires_grad = False
-    elif 'chronos_disk' in net_type:
+    if 'chronos_disk' in net_type:
         for block in model.blocks:
             for p in block.time_attn.parameters():
                 p.requires_grad = False
@@ -539,7 +535,8 @@ def get_checkpoint_model_divider(model_path, device='cpu'):
     straight from its weights: out_proj maps d_model -> that width -- EXCEPT in quantile mode,
     where out_proj maps d_model -> output_size * n_quantiles (see AlternSTTransformer), so
     out_proj.weight.shape[0] alone is n_quantiles times too wide. n_quantiles can't be recovered
-    from the weights (many (divider, n_quantiles) pairs give the same product), so for a
+    from the weights (many (divider, n_quantiles) pairs give the same product; a training.mu_sigma
+    checkpoint's out_proj is 2 x wide, mu and sigma), so for a
     quantile checkpoint this also reads training.loss.quantile_levels off THAT CHECKPOINT'S OWN
     saved .hydra/config.yaml (not whatever config a caller may have in scope, e.g. a new run's
     config while resuming/fine-tuning -- may not describe this exact checkpoint) and divides it
@@ -570,11 +567,14 @@ def get_checkpoint_model_divider(model_path, device='cpu'):
         cfg = OmegaConf.load(cfg_path)
         loss_cfg = cfg.training.loss
         quantile_levels = loss_cfg.get('quantile_levels', None) if loss_cfg.get('type') == 'quantile' else None
+        mu_sigma = bool(cfg.training.get('mu_sigma', False))
     except Exception as e:
         logging.warning(f'Could not read {cfg_path} to check for quantile mode: {e}. '
                         f'Returning out_proj\'s raw width ({width}), which is wrong if this '
                         f'checkpoint is in quantile mode.')
         return width
+    if mu_sigma:   # out_proj gives (mu, sigma) per coordinate
+        return width // 2
     if not quantile_levels:
         return width
 
@@ -1029,8 +1029,8 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
     Returns:
     --------
     pd.DataFrame
-        Ranking dataframe with model, PCK@0.01, RMSE, MPJPE, param_count, W0, W1 (hierarchical_disk
-        only), total_training_flops, best_epoch, early_stopping_enabled, <metric>_diff_vs_best_mean/std/n
+        Ranking dataframe with model, PCK@0.01, RMSE, MPJPE, param_count,
+        total_training_flops, best_epoch, early_stopping_enabled, <metric>_diff_vs_best_mean/std/n
         (paired per-repeat difference against the top-ranked model), plus optional per-keypoint columns.
     """
     # Auto-determine ascending based on metric
@@ -1049,24 +1049,18 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
         mpjpe_val = subset['MPJPE'].mean()
 
         # Find corresponding checkpoint and load model_params / training_perfs / training config
-        params_w0 = np.nan
-        params_w1 = np.nan
         param_count = 0
         total_training_flops = np.nan
         best_epoch = np.nan
         early_stopping_enabled = np.nan  # NaN, not False, when the checkpoint's own config can't be read
         for checkpoint in checkpoint_paths:
             checkpoint_name = os.path.basename(checkpoint)
-            # Extract checkpoint ID from model_name (it's at the end after the last underscore separating config from checkpoint)
-            # model_name format: type-hierarchical_disk_mu_sigma-False_hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
-            # checkpoint_name format: hierarchical_disk_8_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1500_epochs
+            # model_name ends with the checkpoint directory's name
             if checkpoint_name.lower() in model_name.lower():
                 model_params_path = os.path.join(checkpoint, 'model_params.json')
                 if os.path.exists(model_params_path):
                     with open(model_params_path, 'r') as f:
                         model_params = json.load(f)
-                    params_w0 = model_params.get('Params_W0', np.nan)
-                    params_w1 = model_params.get('Params_W1', np.nan)
                     param_count = model_params.get('Params_Total', 0)
 
                 # train_perfs.json: same directory, holds the training cost (FLOPs) and the epoch
@@ -1099,8 +1093,6 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
             'RMSE': rmse_val,
             'MPJPE': mpjpe_val,
             'param_count': param_count,
-            'Params_W0': params_w0,
-            'Params_W1': params_w1,
             'total_training_flops': total_training_flops,
             'best_epoch': best_epoch,
             'early_stopping_enabled': early_stopping_enabled,
@@ -1216,15 +1208,9 @@ def create_model_ranking(mean_metrics_df, checkpoint_paths, metric='RMSE', ascen
         df_ranking['total_training_flops'] = df_ranking['total_training_flops'].apply(
             lambda v: f'{v:.3e}' if pd.notna(v) else v)
 
-    # Reorder columns: model, metrics, paired diff (absolute then %), training cost, param counts
-    # (if hierarchical_disk present), then keypoint metrics
+    # Reorder columns: model, metrics, paired diff (absolute then %), training cost, then keypoint metrics
     cols = ['model', 'PCK@0.01', 'RMSE', 'MPJPE', diff_mean_col, diff_std_col, diff_pct_mean_col, diff_pct_std_col, diff_n_col,
             'param_count', 'total_training_flops', 'best_epoch', 'early_stopping_enabled']
-
-    # Check if hierarchical_disk is in the checkpoint paths
-    has_hierarchical = any('hierarchical_disk' in str(cp).lower() for cp in checkpoint_paths)
-    if has_hierarchical:
-        cols.extend(['Params_W0', 'Params_W1'])
 
     # Add keypoint columns (sorted)
     kp_cols = [c for c in df_ranking.columns if c.endswith(('_RMSE', '_MPJPE', '_PCK@0.01'))]

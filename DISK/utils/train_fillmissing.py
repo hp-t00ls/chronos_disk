@@ -10,7 +10,6 @@ from DISK.models.stgcn_AE import STGCN_Model
 from DISK.models.sts_gcn import STS_GCN
 from DISK.models.GRU_models import BiGRU
 from DISK.models.transformer import TransformerModel
-from DISK.models.transformer import PKEncoder, HierarchicalDISK, PKEncoderStandalone
 from DISK.models.transformer import AlternSTTransformer
 
 def _require_missing(group_n_missing, where):
@@ -123,6 +122,21 @@ def _pinball_loss(quantile_preds, data, quantile_levels):
     pinball = torch.maximum(q * errors, (q - 1) * errors)  # (BK, T, Q, D)
     return pinball.mean(dim=2)  # (BK, T, D)
 
+def _gaussian_nll(mu, sigma, data, beta=0.):
+    """
+    Gaussian negative log-likelihood per coordinate, for chronos_disk with training.mu_sigma
+    (original DISK's head; not a Chronos-2 method). With beta > 0 it is weighted by sigma**beta,
+    detached, as in original DISK (beta-NLL, Seitzer et al. 2022, "On the Pitfalls of
+    Heteroscedastic Uncertainty Estimation with Probabilistic Neural Networks").
+
+    :param mu, sigma, data: (BK, T, D)
+    :return: (BK, T, D), masked and aggregated by _loss like the l1 / pinball losses
+    """
+    nll = -torch.distributions.Normal(mu, sigma).log_prob(data)
+    if beta > 0:
+        nll = nll * sigma.detach() ** beta
+    return nll
+
 def _to_rows(x):
     """(B, T, K, C) -> (B*K, T, C): one row per (window, keypoint), window-major (row = b*K + k).
     The layout _rmse and _loss work on; chronos_disk already uses it, other models are reshaped
@@ -132,14 +146,15 @@ def _to_rows(x):
 
 
 def _loss(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attention_mask=None,
-          channel_mask=None, quantile_preds=None, nll=None):
+          channel_mask=None, quantile_preds=None, nll=None, sigma=None):
     """
     The loss, for every architecture. data, de_out, mask_holes_tensor: (R, T, C) -- one row per
     (window, keypoint); group_ids (R,): the window each row belongs to (a window can have any
     number of rows, so groups may mix skeletons of different sizes and dimensionality).
 
     Element-wise loss: nll (R, T, 1, already per keypoint) if given, else the pinball loss of
-    quantile_preds (training.loss.type quantile), else criterion_seq (l1 / l2). It is masked to the
+    quantile_preds (training.loss.type quantile), else the Gaussian NLL of (de_out, sigma) per coordinate
+    (chronos_disk with training.mu_sigma), else criterion_seq (l1 / l2). It is masked to the
     missing timepoints (training.loss.mask), the real coordinate channels (channel_mask -- channel 0
     is always real) and the valid frames (attention_mask), then normalised per KEYPOINT, like _rmse:
     a window's loss = sum over its missing keypoints and their coordinates / number of missing
@@ -156,6 +171,8 @@ def _loss(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attent
             raise ValueError("training.loss.type is 'quantile' but apply_model passed no quantile_preds "
                              "-- only the chronos_disk backbone currently produces them.")
         loss = _pinball_loss(quantile_preds[:, 1:, :, :], data[:, 1:, :], cfg.training.loss.quantile_levels)  # (R, T-1, D)
+    elif sigma is not None:
+        loss = _gaussian_nll(de_out[:, 1:], sigma[:, 1:], data[:, 1:], cfg.training.beta_mu_sigma)  # (R, T-1, D)
     else:
         loss = criterion_seq(de_out[:, 1:, :], data[:, 1:, :])    # (R, T-1, D)
     if cfg.training.loss.get('mask'):
@@ -185,8 +202,10 @@ def _loss(data, de_out, mask_holes_tensor, group_ids, criterion_seq, cfg, attent
     per_group = group_loss_sum / group_n_missing
 
     loss_original = torch.mean(per_group)
-    # clamping because sometimes one sample gives an absurdly big loss (in DF3D??)
-    final_loss = torch.mean(torch.clamp(per_group, -20, 20))
+    # clamping because sometimes one sample gives an absurdly big loss (in DF3D??). Not for the Gaussian NLL:
+    # early in training most windows are above 20, and a clamped window gets no gradient, so training stalls
+    # (spikes are left to training.max_grad_norm). l1 / pinball losses never come near 20.
+    final_loss = torch.mean(per_group if sigma is not None else torch.clamp(per_group, -20, 20))
     if cfg.training.loss.get('factor'):
         final_loss = final_loss * cfg.training.loss.factor
     return final_loss, loss_original, row_loss_sum, row_n_missing
@@ -348,33 +367,13 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
             median_idx = quantile_levels.index(0.5)
             uncertainty_estimate = de_out
             de_out = de_out[:, :, median_idx, :]
+        elif cfg.training.get('mu_sigma', False):
+            # (mu, sigma), each (N_tokens, T, D): mu is the point prediction, sigma goes to the
+            # uncertainty_estimate slot, as for original DISK's mu_sigma models
+            de_out, uncertainty_estimate = de_out
 
-    # we need to handle the hierarchical disk and standalone pk_encoder cases
-    # because the output shape is different (they don't have the mask channel)
-    elif cfg.network.type in ['hierarchical_disk', 'pk_encoder']:
-        de_out = forward(input_tensor_with_holes, mask_holes, **kwargs)
-        if cfg.training.mu_sigma:
-            # Note: For PKEncoderStandalone, mu_sigma logic might need adjustment if you use it,
-            # but standard L1/MSE loss will pass through the else block perfectly.
-            de_out = de_out.view(
-                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
-            uncertainty_estimate = de_out[..., -1]
-            de_out = de_out[..., :-1]
-            de_out = de_out.view(
-                (input_tensor_with_holes.shape[0], input_tensor_with_holes.shape[1], input_tensor_with_holes.shape[2], -1))
-            
-            if cfg.network.type == 'hierarchical_disk':
-                out_distribution = model.transformer_model.distribution_output.distribution((de_out, uncertainty_estimate))
-            else:
-                pass # Or handle standalone mu_sigma if you ever implement it
-        else:
-            de_out = de_out.view(
-                input_tensor_with_holes.shape[0],
-                input_tensor_with_holes.shape[1],
-                input_tensor_with_holes.shape[2], -1)
-                
     else:
-        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder')
+        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, chronos_disk')
 
     # quantile mode deliberately passes criterion_seq=None (main_fillmissing.py's criterion
     # construction: _loss's pinball-loss branch uses quantile_preds directly, not a
@@ -412,7 +411,8 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                 data_full, de_out, mask_holes_tensor, group_ids_local, criterion_seq, cfg,
                 attention_mask=kwargs.get('attention_mask', None),
                 channel_mask=channel_mask,
-                quantile_preds=uncertainty_estimate if cfg.training.loss.get('type') == 'quantile' else None
+                quantile_preds=uncertainty_estimate if cfg.training.loss.get('type') == 'quantile' else None,
+                sigma=uncertainty_estimate if cfg.training.get('mu_sigma', False) else None
             )
             loss_per_kp = _per_keypoint_loss(row_loss_sum, row_n_missing, batch_kp_names, batch_dataset_names, cfg) \
                 if batch_kp_names is not None else None
@@ -548,18 +548,15 @@ def feed_forward(data_with_holes, mask_holes, n_dim, model, cfg,
             input_tensor_with_holes = torch.cat([_pad_coords(data_with_holes[..., :n_dim]), mask_holes.unsqueeze(-1)], dim=-1)
         else:
             input_tensor_with_holes = _pad_coords(data_with_holes[..., :n_dim].float())
-        input_tensor_with_holes[:, 1:, :, :] = input_tensor_with_holes[:, :-1, :, :].clone()
     else:
         if cfg.feed_data.mask:
             input_tensor_with_holes = torch.cat([_pad_coords(data_with_holes[..., :n_dim]), mask_holes.unsqueeze(-1)], dim=-1)
         else:
             input_tensor_with_holes = _pad_coords(data_with_holes[..., :n_dim].float())
-        input_tensor_with_holes[:, 1:, :] = input_tensor_with_holes[:, :-1, :].clone()
 
-    # feed_data.transforms.location, (windows or rows, time, features): shifted by one frame like the coordinates above
+    # feed_data.transforms.location, (windows or rows, time, features), aligned with the coordinates frame by frame
     if kwargs.get('location') is not None:
         location = kwargs['location'].clone()
-        location[:, 1:] = kwargs['location'][:, :-1]
         if is_4d:  # one per window: repeated for each of its keypoint rows, as the flattening below orders them
             location = location.repeat_interleave(input_tensor_with_holes.shape[2], dim=0)
             kwargs['location_datasets'] = [name for name in kwargs['location_datasets']
@@ -780,43 +777,8 @@ def construct_NN_model(cfg, dataset_constants, skeleton_file, device, model_divi
             device=device
         ).to(device)
     
-    # ---------------------------------------------------------
-    # 1. STANDALONE W0 (Pre-training)
-    # ---------------------------------------------------------
-    elif cfg.network.type == 'pk_encoder':
-        pk_encoder = PKEncoder(
-            input_size=dim, 
-            max_seq_len=dataset_constants.SEQ_LENGTH,
-            cfg=cfg,
-            device=device
-        )
-        model = PKEncoderStandalone(pk_encoder, output_size=dataset_constants.DIVIDER).to(device)
-
-    # ---------------------------------------------------------
-    # 2. HIERARCHICAL DISK (Joint Training or W1 Transfer)
-    # ---------------------------------------------------------
-    elif cfg.network.type == 'hierarchical_disk':
-        pk_encoder = PKEncoder(
-            input_size=dim,
-            max_seq_len=dataset_constants.SEQ_LENGTH,
-            cfg=cfg,
-            device=device
-        )
-
-        skel_transformer = TransformerModel(
-            input_size=cfg.network.pk_encoder.d_latent,
-            output_size=dataset_constants.DIVIDER,
-            max_seq_len=dataset_constants.SEQ_LENGTH,
-            n_keypoints=dataset_constants.N_KEYPOINTS,
-            cfg=cfg,
-            mu_sigma=cfg.training.mu_sigma,
-            device=device
-        )
-
-        model = HierarchicalDISK(pk_encoder, skel_transformer, cfg).to(device)
-
     else:
-        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, hierarchical_disk, pk_encoder'
+        raise ValueError(f'[TRAIN_FILLMISSING][APPLY_MODEL function] model type {cfg.network.type} not understood. Supported: GRU, BiGRU, ST_GCN, STS_GCN, TCN, transformer, chronos_disk'
                                   f'Given: {cfg.network.type}')
     
     return model

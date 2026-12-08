@@ -6,7 +6,7 @@ import json
 import re
 
 import tqdm
-from scipy.stats import pearsonr
+from scipy.stats import pearsonr, norm
 import numpy as np
 import pandas as pd
 
@@ -49,7 +49,7 @@ def window_rmse(output, full_data, mask_holes):
         out[scored] = rmse.numpy()
     return out
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 
 def method_param_legend(order):
@@ -189,9 +189,66 @@ def get_data_paths(basedir, name_or_path):
     constant_file = os.path.join(data_dir, 'constants.py')
     return data_dir, data_file, constant_file, ext
 
+# central interval a quantile model's Gaussian sigma is read from (q0.1 and q0.9)
+CENTRAL_LEVEL = 0.8
+# Chronos-2's 21-level grid: the levels a mu_sigma model's quantiles are computed at (mu + sigma * Phi^-1(q))
+GRID_21 = [0.01, 0.05] + [round(0.05 * i, 2) for i in range(2, 19)] + [0.95, 0.99]
+# probabilistic scores, read from each model's own quantiles (no Gaussian assumption for quantile models):
+# - quantile loss on Chronos' WQL levels 0.1 ... 0.9 (every quantile grid used here contains them)
+# - coverage and mean width of the central intervals of these nominal levels, when the model has both ends
+#   (9-level grid 0.1 ... 0.9: 20-80 %; 21-level grid and mu_sigma: all)
+QLOSS_LEVELS = [round(0.1 * i, 1) for i in range(1, 10)]
+COVERAGE_LEVELS = [0.2, 0.4, 0.6, 0.8, 0.9, 0.98]
+
+
+def gives_sigma(cfg_model):
+    """True if the model gives an uncertainty: a Gaussian head (training.mu_sigma) or quantiles."""
+    return bool(cfg_model.training.get('mu_sigma', False)) or cfg_model.training.loss.get('type') == 'quantile'
+
+
+def predictive_interval(unc, de_out, cfg_model, n_dim):
+    """
+    The interval a model's uncertainty gives around each prediction, in the model's (normalised) units, and its
+    width in Gaussian standard deviations: (low, high, n_sigmas), low/high (batch, time, keypoints, n_dim).
+    mu_sigma: mu -/+ sigma (2 sigmas wide). Quantiles: the central CENTRAL_LEVEL interval (q0.1 and q0.9: a
+    Gaussian with the same spread has sigma = (q0.9 - q0.1) / 2.563). Untransforming low and high (instead of sigma itself)
+    puts sigma in the prediction's own coordinates whatever the normalisation (offsets cancel, scales apply).
+    """
+    if cfg_model.training.get('mu_sigma', False):
+        sigma = unc[..., :n_dim]
+        return de_out - sigma, de_out + sigma, 2.
+    levels = [round(float(level), 6) for level in cfg_model.training.loss.quantile_levels]
+    q = unc.reshape(*unc.shape[:3], len(levels), -1)[..., :n_dim]   # (batch, time, keypoints, Q, n_dim)
+    lo_level, hi_level = round((1 - CENTRAL_LEVEL) / 2, 6), round((1 + CENTRAL_LEVEL) / 2, 6)
+    if lo_level not in levels or hi_level not in levels:
+        raise ValueError(f'the uncertainty test needs quantile levels {lo_level} and {hi_level}; '
+                         f'training.loss.quantile_levels is {levels}')
+    return (q[..., levels.index(lo_level), :], q[..., levels.index(hi_level), :],
+            float(norm.ppf(hi_level) - norm.ppf(lo_level)))
+
+
+def predictive_quantiles(unc, x_output, sigma, cfg_model, n_dim, untransform):
+    """
+    A model's predictive quantiles in the coordinates of its scored prediction x_output: (levels, values), values
+    (batch, time, keypoints, Q, n_dim), sorted along Q.
+    mu_sigma: mu + sigma * Phi^-1(q) on GRID_21 (sigma already in x_output's coordinates).
+    Quantiles: the model's own levels, each untransformed (untransform: array -> array, identity when the
+    predictions stay normalised); sorting puts them back in order if an untransform flips an axis (q -> 1 - q)
+    and repairs crossed quantiles (monotone rearrangement).
+    """
+    if cfg_model.training.get('mu_sigma', False):
+        z = norm.ppf(GRID_21)[:, None]
+        return GRID_21, x_output[..., None, :] + sigma[..., None, :] * z
+    levels = [round(float(level), 6) for level in cfg_model.training.loss.quantile_levels]
+    q = unc.reshape(*unc.shape[:3], len(levels), -1)[..., :n_dim]
+    q = np.stack([untransform(q[..., k, :]) for k in range(len(levels))], axis=-2)
+    return levels, np.sort(q, axis=-2)
+
+
 # =========================================================================================
 # MAIN EVALUATION
 # =========================================================================================
+
 
 @hydra.main(version_base=None, config_path="conf", config_name="conf_test")
 def evaluate(_cfg: DictConfig) -> None:
@@ -421,6 +478,14 @@ def evaluate(_cfg: DictConfig) -> None:
                     _cfg.evaluate.get('whole_frame_length', [4, 12]))
                 _cfg.feed_data.transforms.add_missing.whole_frame_train_only = False
 
+        keep_keypoints = _cfg.evaluate.get('keep_keypoints', None)
+        if keep_keypoints:
+            # evaluate.keep_keypoints: every test window keeps only this many keypoints (those with a hole + random
+            # others), removed before normalisation, as if the dataset had a smaller skeleton (SubsetKeypoints)
+            from omegaconf import open_dict
+            with open_dict(_cfg):
+                _cfg.feed_data.transforms.subset_keypoints = int(keep_keypoints)
+
         gap_scale = float(_cfg.evaluate.get('gap_scale', 1))
         if gap_scale != 1 and length_proba_df is not None:
             # evaluate.gap_scale: every hole length x gap_scale (the gaps between holes unchanged): long dropouts
@@ -474,8 +539,17 @@ def evaluate(_cfg: DictConfig) -> None:
                 test_dataset.group_name = name
                 test_ds_list.append(test_dataset)
 
+    # evaluate.max_windows: test on at most that many windows per test set, evenly spaced over the set (every
+    # recording keeps its share; the same windows every run), for test sets too large to score whole
+    def windows_to_test(ds):
+        max_windows = _cfg.evaluate.get('max_windows', None)
+        if max_windows is None or len(ds) <= max_windows:
+            return ds
+        logging.info(f'evaluate.max_windows: {max_windows} of {len(ds)} windows')
+        return Subset(ds, np.linspace(0, len(ds) - 1, int(max_windows)).round().astype(int).tolist())
+
     test_loaders = [
-        DataLoader(ds, batch_size=_cfg.evaluate.batch_size, shuffle=False,
+        DataLoader(windows_to_test(ds), batch_size=_cfg.evaluate.batch_size, shuffle=False,
                 num_workers=_cfg.evaluate.n_cpus)
         for ds in test_ds_list
     ]
@@ -552,6 +626,12 @@ def evaluate(_cfg: DictConfig) -> None:
             if _cfg.evaluate.shift_windows:
                 leaf.set_window_offset(i_repeat * leaf.stride // _cfg.evaluate.n_repeat)
         """RMSE computation"""
+        # per model with an uncertainty: holes within 2 sigma, Gaussian NLL, over the repeat
+        # and, from the model's own quantiles, quantile loss and central-interval coverage / width per nominal level
+        calib = {i_model: dict(in_2sigma=0., n_values=0., nll=[], qloss=0.,
+                               inside={c: 0. for c in COVERAGE_LEVELS}, width={c: 0. for c in COVERAGE_LEVELS},
+                               has_level={c: False for c in COVERAGE_LEVELS})
+                 for i_model in range(n_models)}
         total_rmse = {'id_sample': [], 'id_hole':[], 'keypoint':[], 'method':[], 'method_param':[],
                       'RMSE':[], 'MPJPE':[], pck_name:[], 'mean_uncertainty':[], 'length_hole':[],
                       'swap_kp_id': [], 'swap_length': [], 'average_dist_bw_swap_kp': []
@@ -667,20 +747,29 @@ def evaluate(_cfg: DictConfig) -> None:
                         n_imputed += len(clipped) * int(reshaped_mask_holes.sum())
                         x_outputs_np = clipped
 
-                    # List(number of models) of tensors of size (batch, time, keypoints, 3D) if mu_sigma GRU or transformer model
-                    ## TODO: need to scale this in case of original coordinates!!
-                    uncertainty_estimates_np = [unc if unc is None else unc.detach().cpu().numpy() for unc in uncertainty_estimates]
-                    # This per-point summary (sum of sqrt(unc^2 * mask) over the XYZ axis) is only
-                    # ever read below for a mu_sigma model (its uncertainty_estimate is a per-point
-                    # sigma, shaped like de_out/reshaped_mask_holes); every other model's
-                    # uncertainty[i_model] is discarded in favor of np.nan there regardless of what
-                    # it contains. A quantile model's uncertainty_estimate is the full (Q, D)
-                    # quantile tensor, NOT (D,)-shaped like reshaped_mask_holes expects, so
-                    # computing this for it would just crash on a shape mismatch for a value nothing
-                    # reads -- skip it (pass the raw tensor through unused) for any non-mu_sigma model.
-                    uncertainty = [unc if (unc is None or not model_configs[i_model].training.mu_sigma)
-                                  else np.sum(np.sqrt((unc ** 2) * reshaped_mask_holes), axis=3)
-                                  for i_model, unc in enumerate(uncertainty_estimates_np)]  # sum on the XYZ dimension, output shape (batch, time, keypoint)
+                    # sigmas_np: per model, a Gaussian sigma (batch, time, keypoints, n_dim) in the same coordinates
+                    # as x_outputs_np (see predictive_interval), or None for a model without uncertainty
+                    # qpreds_np: per model, its predictive quantiles (levels, values) in the same coordinates
+                    # (see predictive_quantiles), or None
+                    if _cfg.evaluate.original_coordinates:
+                        untransform = lambda arr: reconstruct_before_normalization(arr, data_dict, transforms)
+                    else:
+                        untransform = lambda arr: arr
+                    sigmas_np, qpreds_np = [], []
+                    for i_model, unc in enumerate(uncertainty_estimates):
+                        if unc is None or not gives_sigma(model_configs[i_model]):
+                            sigmas_np.append(None)
+                            qpreds_np.append(None)
+                            continue
+                        unc_np = unc.detach().cpu().numpy()
+                        low, high, n_sigmas = predictive_interval(unc_np, de_outs[i_model].detach().cpu().numpy(),
+                                                                  model_configs[i_model], dataset_constants.DIVIDER)
+                        sigmas_np.append(np.abs(untransform(high) - untransform(low)) / n_sigmas)
+                        qpreds_np.append(predictive_quantiles(unc_np, x_outputs_np[i_model], sigmas_np[-1],
+                                                              model_configs[i_model], dataset_constants.DIVIDER,
+                                                              untransform))
+                    # per point: sum of sigma over the XYZ dimension on the holes, shape (batch, time, keypoint)
+                    uncertainty = [None if sig is None else np.sum(sig * reshaped_mask_holes, axis=3) for sig in sigmas_np]
 
                     # de_out : model output, pytorch tensor of shape (batch, time, keypoints, n_dim)
                     euclidean_distance = [np.sqrt(np.sum(((out - full_data_np) ** 2) * reshaped_mask_holes, axis=3))
@@ -720,26 +809,30 @@ def evaluate(_cfg: DictConfig) -> None:
                         window_rmse_linear = baselines['linear_interp']['window_rmse']
                         euclidean_distance_linear_interp = baselines['linear_interp']['euclidean']
 
-                    coverage = [[]] * n_models
-                    bandexcess = [[]] * n_models
-
-                    for i_model in range(n_models):
-                        if model_configs[i_model].training.mu_sigma:
-                            factor = 2
-                            in_ = np.sum((full_data_np <= x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) *
-                                        (full_data_np >= x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor) *
-                                        reshaped_mask_holes,
-                                        axis=(1, 2, 3))
-                            out_ = np.sum(((full_data_np > x_outputs_np[i_model] + uncertainty_estimates_np[i_model] * factor) +
-                                        (full_data_np < x_outputs_np[i_model] - uncertainty_estimates_np[i_model] * factor)) *
-                                        reshaped_mask_holes,
-                                        axis=(1, 2, 3))
-                            coverage[i_model] = in_ / (in_ + out_)
-
-                            be = np.sum(
-                                np.abs(np.abs(x_outputs_np[i_model] - full_data_np) - uncertainty_estimates_np[i_model] * factor) * reshaped_mask_holes,
-                                axis=(1, 2, 3))
-                            bandexcess[i_model] = be[n_missing > 0] / be[n_missing > 0]
+                    # calibration on the scored holes: share of coordinates within 2 sigma (95.4 % for a calibrated
+                    # Gaussian) and the Gaussian NLL per missing keypoint (summed over its coordinates)
+                    scored = mask_holes_np > 0   # (batch, time, keypoint)
+                    for i_model, sig in enumerate(sigmas_np):
+                        if sig is None:
+                            continue
+                        err, sig_h = np.abs(x_outputs_np[i_model] - full_data_np)[scored], sig[scored]   # (n_points, n_dim)
+                        c = calib[i_model]
+                        c['in_2sigma'] += float(np.sum(err <= 2 * sig_h))
+                        c['n_values'] += float(err.size)
+                        c['nll'].append(np.sum(0.5 * np.log(2 * np.pi) + np.log(sig_h)
+                                               + 0.5 * (err / sig_h) ** 2, axis=-1))
+                        levels, values = qpreds_np[i_model]
+                        y, v = full_data_np[scored], values[scored]   # (n_points, n_dim), (n_points, Q, n_dim)
+                        for q in QLOSS_LEVELS:
+                            e = y - v[:, levels.index(q)]
+                            c['qloss'] += float(np.sum(np.maximum(q * e, (q - 1) * e)))
+                        for cov in COVERAGE_LEVELS:
+                            lo, hi = round((1 - cov) / 2, 6), round((1 + cov) / 2, 6)
+                            if lo in levels and hi in levels:
+                                v_lo, v_hi = v[:, levels.index(lo)], v[:, levels.index(hi)]
+                                c['has_level'][cov] = True
+                                c['inside'][cov] += float(np.sum((y >= v_lo) & (y <= v_hi)))
+                                c['width'][cov] += float(np.sum(v_hi - v_lo))
 
                     for i_sample_in_batch in range(data_with_holes_np.shape[0]):
                         if n_missing[i_sample_in_batch] == 0:   # evaluate.real_gaps: a window with nothing to score
@@ -817,7 +910,7 @@ def evaluate(_cfg: DictConfig) -> None:
                             total_rmse['swap_length'].append(swap_length)
                             total_rmse['average_dist_bw_swap_kp'].append(swap_dist)
                         for i_model in range(n_models):
-                            if model_configs[i_model].training.mu_sigma:
+                            if uncertainty[i_model] is not None:
                                 mean_uncertainty_model = np.sum(uncertainty[i_model][i_sample_in_batch]) / n_missing[i_sample_in_batch]
                             else:
                                 mean_uncertainty_model = np.nan
@@ -884,14 +977,14 @@ def evaluate(_cfg: DictConfig) -> None:
                                             for i_model, xo in enumerate(x_outputs_np):
                                                 plot_ = axes[dataset_constants.DIVIDER * j + i_dim].plot(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask], 'o',
                                                                 label=model_name[i_model], )
-                                                if model_configs[i_model].training.mu_sigma:
+                                                if sigmas_np[i_model] is not None:
                                                     # 3 * std otherwise 1/ we do not see anything,
                                                     # 2/ because the underlying distribution is supposed to be Gaussian
                                                     axes[dataset_constants.DIVIDER * j + i_dim]\
                                                         .fill_between(t_vect[t_mask], xo[i, 1:, j, i_dim][t_mask]
-                                                                            - 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
+                                                                            - 3 * sigmas_np[i_model][i, 1:, j, i_dim][t_mask],
                                                                             xo[i, 1:, j, i_dim][t_mask]
-                                                                            + 3 * uncertainty_estimates_np[i_model][i, 1:, j, i_dim][t_mask],
+                                                                            + 3 * sigmas_np[i_model][i, 1:, j, i_dim][t_mask],
                                                                             color=plot_[0].get_color(), alpha=0.2)
                                                 assert not np.any(np.isnan(xo))
 
@@ -955,7 +1048,7 @@ def evaluate(_cfg: DictConfig) -> None:
             for baseline_name in ('linear_interp', 'cubic_spline', 'pchip_spline'):
                 if baseline_name in name:
                     return baseline_name
-            for model_type in ['hierarchical_disk', 'chronos_disk', 'transformer', 'pk_encoder', 'gru']:
+            for model_type in ['chronos_disk', 'transformer', 'gru']:
                 idx = name.rfind(model_type)
                 if idx != -1:
                     remainder = name[idx:]
@@ -1018,29 +1111,38 @@ def evaluate(_cfg: DictConfig) -> None:
     
         thresholding_df = pd.DataFrame(columns=['th', 'RMSE', 'RMSE_std', 'MPJPE', 'MPJPE_std', pck_name, f'{pck_name}_std', 'count', 'method'])
         for i_model in range(n_models):
-            # This whole uncertainty-vs-error calibration block (correlation plot, thresholding
-            # curve) only makes sense for mu_sigma's scalar per-point uncertainty -- a quantile
-            # model's uncertainty_estimate is also not None (it's the full (Q, D) quantile
-            # tensor), but its 'mean_uncertainty' column is all-NaN by design (see the mu_sigma
-            # check where that column is filled, above): np.unique() on an all-NaN column
-            # collapses to length 1, [10:] on that is empty, and a step of len(empty)//10 == 0
-            # crashes the th_vals slice below. Gate on mu_sigma directly (matching the same
-            # check the plotting code further down already uses) instead of "has some
-            # uncertainty_estimate at all".
-            if model_configs[i_model].training.mu_sigma:
+            # Uncertainty vs error (correlation, calibration, thresholding curve): models with a sigma, i.e.
+            # mu_sigma models and quantile models (Gaussian sigma from their spread, see predictive_interval).
+            if gives_sigma(model_configs[i_model]):
                 # pivot_df only for one method
                 mask = (total_rmse['keypoint'] == 'all') * (total_rmse['method_param'] == model_name[i_model])
                 pcoeff, ppval = pearsonr(total_rmse.loc[mask, 'RMSE'].values, total_rmse.loc[mask, 'mean_uncertainty'])
-                logging.info(f'Model {model_name[i_model]}: PEARSONR COEFF w RMSE {pcoeff}, PVAL {ppval}')
-                all_correlation.append({'repeat': i_repeat, 'method_param': model_name[i_model],
-                                         'pearson_r': pcoeff, 'p_value': ppval})
+                c = calib[i_model]
+                coverage_2sigma, nll = c['in_2sigma'] / c['n_values'], np.concatenate(c['nll'])
+                # quantile_loss: Chronos' WQL without its division by sum |y| (coordinates have an arbitrary origin):
+                # 2 x mean pinball loss over QLOSS_LEVELS, per coordinate, in the data's units (~ the CRPS)
+                quantile_loss = 2 * c['qloss'] / (c['n_values'] * len(QLOSS_LEVELS))
+                row = {'repeat': i_repeat, 'method_param': model_name[i_model],
+                       'pearson_r': pcoeff, 'p_value': ppval, 'coverage_2sigma': coverage_2sigma,
+                       'nll_mean': np.mean(nll), 'nll_median': np.median(nll), 'quantile_loss': quantile_loss}
+                for cov in COVERAGE_LEVELS:   # NaN where the model has no quantiles for that interval
+                    has = c['has_level'][cov]
+                    row[f'coverage_{round(100 * cov)}'] = c['inside'][cov] / c['n_values'] if has else np.nan
+                    row[f'width_{round(100 * cov)}'] = c['width'][cov] / c['n_values'] if has else np.nan
+                logging.info(f'Model {model_name[i_model]}: PEARSONR COEFF w RMSE {pcoeff}, PVAL {ppval}, '
+                             f'2-sigma coverage {coverage_2sigma:.4f}, Gaussian NLL mean {np.mean(nll):.4f} '
+                             f'median {np.median(nll):.4f}, quantile loss {quantile_loss:.4f}, coverage '
+                             + ', '.join(f'{round(100 * cov)}%: {row[f"coverage_{round(100 * cov)}"]:.4f}'
+                                         for cov in COVERAGE_LEVELS))
+                all_correlation.append(row)
 
                 def corr_plot():
                     total_rmse['mean_uncertainty'] = total_rmse['mean_uncertainty'].astype(float)
                     total_rmse['RMSE'] = total_rmse['RMSE'].astype(float)
                     sns.histplot(data=total_rmse.loc[mask, :], x=metric, y='mean_uncertainty')
                     sns.kdeplot(data=total_rmse.loc[mask, :], x=metric, y='mean_uncertainty')
-                    plt.plot([0, total_rmse[metric].max()], [0, total_rmse[metric].max()], 'r--')
+                    top = total_rmse.loc[mask, [metric, 'mean_uncertainty']].max().max()   # this model's windows only
+                    plt.plot([0, top], [0, top], 'r--')
                     plt.title(f'Pearson coeff: {pcoeff:.3f}')
 
                 metric = 'RMSE'
@@ -1085,7 +1187,7 @@ def evaluate(_cfg: DictConfig) -> None:
             def plot_thresholding():
                 fig, ax1 = plt.subplots(1, 1)
                 for i_model in range(n_models):
-                    if not model_configs[i_model].training.mu_sigma:
+                    if not gives_sigma(model_configs[i_model]):
                         continue
                     m = model_name[i_model]
                     count = thresholding_df.loc[thresholding_df['method'] == m, 'count'].astype(int)
@@ -1103,100 +1205,6 @@ def evaluate(_cfg: DictConfig) -> None:
                           outputdir=plots_dir)
                 plt.close('all')
 
-    """ PARAMETER STACKING PLOT (outside repeat loop - fixed parameters) """
-    def barplot_parameter_stacking():
-        """Plot model parameters: stacked bars for hierarchical_disk (W0+W1), single bars for others side-by-side"""
-        param_data = []
-        
-        # Collect parameters from each checkpoint
-        for i_model, checkpoint_dir in enumerate([os.path.dirname(p) for p in paths_to_models]):
-            params_file = os.path.join(checkpoint_dir, 'model_params.json')
-            
-            if not os.path.exists(params_file):
-                logging.warning(f'No model_params.json found for {checkpoint_dir}')
-                continue
-            
-            with open(params_file, 'r') as f:
-                params = json.load(f)
-            
-            model_type = model_configs[i_model].network.type
-            short_label = get_short_label(model_name[i_model])
-            is_hierarchical = model_type == 'hierarchical_disk'
-            
-            if is_hierarchical:
-                # For hierarchical_disk, we have W0 and W1 parameters
-                w0_params = params.get('Params_W0', 0)
-                w1_params = params.get('Params_W1', 0)
-                param_data.append({'model': short_label, 'W0': w0_params, 'W1': w1_params, 'Total': w0_params + w1_params, 'is_hierarchical': True})
-            else:
-                # For other models, just total parameters
-                total_params = params.get('Params_Total', 0)
-                param_data.append({'model': short_label, 'W0': 0, 'W1': total_params, 'Total': total_params, 'is_hierarchical': False})
-        
-        if not param_data:
-            logging.warning('No parameter data collected')
-            return
-        
-        param_df = pd.DataFrame(param_data)
-        
-        # Sort using same sort_key as RMSE plots
-        def sort_key(label):
-            if label in ('linear_interp', 'cubic_spline', 'pchip_spline'):
-                return ('0', label)
-            elif label == 'transformer':
-                return ('1', '')
-            else:
-                return ('2', label)
-        
-        sorted_labels = sorted(param_df['model'].unique(), key=sort_key)
-        param_df['model'] = pd.Categorical(param_df['model'], categories=sorted_labels, ordered=True)
-        param_df = param_df.sort_values('model')
-        
-        fig, ax = plt.subplots(figsize=(12, 6))
-        
-        # Define 3 fixed colors: W0, W1, and other parameters
-        color_w0 = '#1f77b4'      # Blue for W0
-        color_w1 = '#ff7f0e'      # Orange for W1
-        color_other = '#2ca02c'   # Green for non-hierarchical models
-        
-        x_pos = np.arange(len(param_df))
-        w0_values = param_df['W0'].values
-        w1_values = param_df['W1'].values
-        hierarchical_mask = param_df['is_hierarchical'].values
-        
-        # Plot stacked bars for hierarchical models, single bars for others
-        for i in range(len(param_df)):
-            if hierarchical_mask[i]:
-                # Stacked: W0 at bottom (blue), W1 on top (orange)
-                ax.bar(i, w0_values[i], color=color_w0, alpha=0.8)
-                ax.bar(i, w1_values[i], bottom=w0_values[i], color=color_w1, alpha=0.8)
-            else:
-                # Single bar (no stacking) - green for non-hierarchical
-                ax.bar(i, w1_values[i], color=color_other, alpha=0.8)
-        
-        ax.set_xticks(x_pos)
-        ax.set_xticklabels(param_df['model'], rotation=45, ha='right')
-        ax.set_ylabel('Number of Parameters', fontsize=12)
-        ax.set_title('Model Parameter Comparison', fontsize=14)
-        
-        # Create legend with color meanings
-        handles = [plt.Rectangle((0,0),1,1, color=color_w0, alpha=0.8), 
-                   plt.Rectangle((0,0),1,1, color=color_w1, alpha=0.8),
-                   plt.Rectangle((0,0),1,1, color=color_other, alpha=0.8)]
-        labels = ['W0 (per-keypoint encoder)', 'W1 (skeleton transformer)', 'Non-hierarchical']
-        ax.legend(handles, labels, loc='upper right', fontsize=11)
-        
-        plt.tight_layout()
-    
-    # The whole point of this plot is the W0/W1 stacked split -- with no hierarchical_disk
-    # checkpoint in the comparison every bar is a single "Non-hierarchical" segment, which is
-    # just param_count (already in model_ranking.tsv) redrawn as a bar chart.
-    has_hierarchical = any(mc.network.type == 'hierarchical_disk' for mc in model_configs)
-    if has_hierarchical and _cfg.evaluate.plots.get('parameter_stacking', True):
-        plot_save(barplot_parameter_stacking,
-                  title='parameter_stacking', only_png=False,
-                  outputdir=plots_dir)
-        plt.close('all')
     # save main metrics across repeats
     mean_metrics_df = pd.concat(mean_RMSE)
     #mean_metrics_df.to_csv(os.path.join(outputdir, f'mean_metrics_{_cfg.evaluate.n_repeat}_repeats.tsv'), sep='\t', index=False)
@@ -1223,7 +1231,7 @@ def evaluate(_cfg: DictConfig) -> None:
                       only_png=False, outputdir=plots_dir)
             plt.close('all')
 
-    # Uncertainty-calibration metrics (mu_sigma models only), saved regardless of the
+    # Uncertainty-calibration metrics (models with a sigma: mu_sigma or quantiles), saved regardless of the
     # uncertainty_correlation/uncertainty_thresholding plot flags -- see where they're
     # accumulated, above.
     if all_correlation:

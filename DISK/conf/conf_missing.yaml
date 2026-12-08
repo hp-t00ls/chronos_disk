@@ -9,14 +9,8 @@ defaults:
   # can be: gru, ae_tcn, st_gcn, sts_gcn, transformer
   # we advise gru or transformer for better performance
   # - network: transformer
-  # - network: hierarchical_disk/hd_4_two-stage-train
-  # - network: hierarchical_disk/hd_3_two-stage-train
-  # - network: hierarchical_disk/hd_3_w0
-  # - network: hierarchical_disk/hierarchical_disk_2
-  # - network: hierarchical_disk/hierarchical_disk_identity
   - network: chronos_disk 
   # - network: transformer
-  # - network: hierarchical_disk/hierarchical_disk_fair_comparison
 
 hydra:
   job:
@@ -142,9 +136,6 @@ training: # a priori not to be changed
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_FL2_and_CLB_60_30_1000_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_with_RoPe_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
-  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
-  # /home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
-  #/home/hippolyte/projects/my_DISK/results/models/hierarchical_disk/train/hierarchical_disk_fair_comparison_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs 
   # /home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_exclusive_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_500_epochs
   #/home/hippolyte/projects/my_DISK/results/models/chronos_disk/train/chronos_disk_v0_with_Rope_mask_in_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_1000_epochs 
   #/home/hippolyte/projects/my_DISK/results/models/transformer/train/transformer_INH2B_FL2_60_stride30_300Hz_to_60Hz_like_in_paper_VI_fixed_no_NC_1000_epochs
@@ -200,6 +191,10 @@ training: # a priori not to be changed
   # ~7.6 MB. 0 or null disables milestones. With early_stopping on, runs are much shorter (tens
   # to ~150 epochs) -- lower this if you want more than a couple of milestones out of a short run.
   keep_every_n_best_epochs: null
+  # also keep the model at these epochs of the run (counted from 1 at the run's first epoch, also after loading a
+  # checkpoint) as model_at_runepoch<n>_epoch<N>, never deleted; e.g. [15, 50]. null = off. Run-epoch 1 is never
+  # saved: the loop does not evaluate a run's first epoch.
+  save_at_epochs: null
 
   # Epoch and val sizing, relative to the data (logged at startup). enabled: false (default) =
   # one plain shuffled pass over every train window per epoch and the whole val set -- the usual
@@ -305,8 +300,10 @@ training: # a priori not to be changed
   ## deviation (sigma). The network is trained with a different loss (a different loss profile is expected).
   ## Used in this framework to approximate the network imputation error on each sample (cf test_fillmissing.py)
   ## Used also to filter the imputations in impute_dataset (cf impute_dataset.py)
+  ## chronos_disk: Gaussian NLL per coordinate, with loss.type l1 or l2 (not quantile: the NLL replaces it).
+  ## Original DISK's head, not a Chronos-2 method (Chronos-2 regresses quantiles).
   mu_sigma: False # TOCHANGE (True or False)
-  beta_mu_sigma: 0.5 # default is 0 for the standard NLL loss
+  beta_mu_sigma: 0.5 # default is 0 for the standard NLL loss; > 0: NLL weighted by sigma**beta (detached), beta-NLL
 
 
 feed_data:
@@ -416,6 +413,10 @@ feed_data:
     # stretch's ends if at least that share of its frames is real; the outside part is dropped (shorter crop),
     # so frames near the ends of recordings are drawn about as often as the others.
     min_real: null
+    # missing_weighted: true = no observed-share threshold on a crop's real missing values; instead a drawn crop is
+    # kept with probability = its share of observed keypoint-values (1 - missing share), else redrawn, so crops are
+    # drawn in proportion to how complete they are (a fully missing crop never). min_real still sets the overhang.
+    missing_weighted: false
   # real_gaps_windows: without time_aug, train on the fixed windows of dataset_w-all-nans.h5 (real missing values kept,
   # masked in the input, no loss on them) that have at least this share of frames with an observed keypoint (e.g.
   # 0.75); validation and test keep the gap-free windows. null = the gap-free windows (w-0-nans), as before.

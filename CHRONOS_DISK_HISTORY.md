@@ -22,6 +22,9 @@ fine-tuning.
 | 4. Chronos-2 fidelity | 09-18 → 09-21 | Quantile loss, patch embedding, HF Trainer, group-attention modes |
 | 5. Measurement | 09-24 → 09-25 | Fixed eval holes, balanced sampling, one RMSE/loss, run comparison |
 | 6. Transfer | 09-28 → 09-29 | rat_FM → bogna by LoRA, transfer-aware cost records, resumes that continue |
+| 7. Real gaps | 12-03 → 12-04 | When does pretraining with real missing values transfer better? Below the pretraining context |
+| 8. Output head | 12-04 → 12-06 | Gaussian NLL head (original DISK) vs quantile head: same accuracy, better uncertainty |
+| 9. Augmentation, normalisation, time | 10 → 12-08 | Steps 16–32: space and time augmentation, local cube, rate-aware time dropped, fine-tuning lr, augmentation arms, whole-frame gaps |
 
 ---
 
@@ -176,6 +179,209 @@ on **bogna** (mouse, 3D), compared with a chronos_disk trained from scratch on b
 - Running at the time of writing: LoRA **r = 4, alpha = 16** (33 795 trainable, 4.9 %), alpha fixed across ranks so r is
   the only change in the scale of the update.
 
+## Phase 7 — Real gaps: when do they help? (2026-12-03 → 12-04)
+
+**Question** (supervisor's critique, 2026-12-03): is pretraining with the real missing values ("all-nans", real gaps
+masked in the input with no loss, as Chronos-2) better than pretraining on the gap-free data ("0-nans")? Testing on
+windows with real gaps and scoring only the artificial holes is confounded (missing not at random), so the fair test is
+**transfer to a dataset without real gaps**, zero-shot and fine-tuned. All runs on the current code (no input shift,
+observed-frame padding), 50,000 steps, seed 42; one clean (A) and one real-gap (B) model per pretraining dataset.
+
+**Full skeletons, zero-shot** (B vs A, 5 % rule): s_DANNCE_MOUSE ties for both pairs (rat7M +1.1 %, bogna −4.7 %), also
+after full fine-tuning on it (63,400 steps: +3.0 %, −2.2 %); on their own clean tests both pairs tie (rat7M 5.617 vs
+5.692, bogna 1.057 vs 1.064). But the rat7M pair transfers much better with real gaps to **smaller skeletons**: bogna
+−39 %, FL2 −60 %, CLB −10 %, rodent3D −38.5 %, PAIRS −15 % (4–12 keypoints vs rat7M's 20). In-domain realistic tests
+(bogna −34 %) only show the expected train/test match and are not evidence.
+
+**Mechanism, measured** — the context around a hole: the visible keypoints in the frame of a scored hole, after
+AddMissing (`results/measure_context_after_holes.py`). In pretraining: rat7M clean 19.0, rat7M real gaps 18.2, bogna clean
+6.8, bogna real gaps 6.3. Real gaps barely lower the mean; what differs is that about half the real-gap windows are
+incomplete (rat7M: 44 % of windows have real gaps, about 11 % missing in those).
+
+**Controlled test** (`evaluate.keep_keypoints`, new test option, `SubsetKeypoints` transform): the same gap-free target
+windows and the same scored holes, only the number of kept keypoints changes (keypoints with a hole + random others,
+removed before normalisation). Rate, window length and species are fixed inside each sweep. Zero-shot, hole seed 42:
+
+| Pretraining (context in training) | Target | Kept → visible around a hole: B vs A |
+|---|---|---|
+| rat7M (19) | s_DANNCE_MOUSE, 50 Hz | 23 → 22: +1 % · 12 → 11: −7 % · 8 → 7: −22 % · 6 → 5: −34 % |
+| rat7M (19) | rat7M test, 30 Hz | 20 → 19: +1 % · 12 → 11: −7 % · 8 → 7: −25 % · 6 → 5: −38 % |
+| bogna (6.8) | s_DANNCE_MOUSE | 23: −4.5 % · 12: −3 % · 8: −3 % · 6: −3 % (all ties) |
+| bogna (6.8) | rodent3D, 30 Hz | 10 → 9: +1 % · 8 → 7: 0 % · 6 → 5: −6 % · 4 → 3: −15 % |
+
+**Conclusion:** clean and real-gap pretraining tie as long as the target gives at least as much context as the
+pretraining; **below the pretraining context, real-gap pretraining degrades much less**, and the gap grows as context
+drops. The threshold follows each model's own pretraining context (19 for rat7M, about 7 for bogna), so the bogna pair
+is the control: the same 8- and 6-keypoint windows that give −22 % / −34 % for the rat7M pair give ties for it. Real
+gaps never hurt. Decision: the next pretrainings (augmentation arms, `results/launch_combo_aug_v2.sh`) use real gaps.
+Limits: one training seed per model; fine-tuning on a small-skeleton target not tested yet.
+Tables: `results/temp_tsv/rat7M_AB_v2_keep_keypoints.tsv`, `bogna_AB_v2_keep_keypoints.tsv`,
+`bogna_AB_v2_keep_keypoints_rodent3D.tsv`, `AB_v2_clean_vs_realgaps_dannce_transfer.tsv`,
+`real_missing_per_window_clean_gaps_transfer.tsv`; figures `results/keep_keypoints_AB_v2_{rat7M,bogna}.png`
+(`plot_keep_keypoints_AB_v2.py`).
+
+---
+
+## Phase 8 — Output head: Gaussian NLL vs quantiles (2026-12-04 → 12-06)
+
+**Question:** chronos_disk uses Chronos-2's quantile head (9 levels, pinball loss); original DISK used a Gaussian head
+(`training.mu_sigma`: μ and σ per coordinate, NLL loss) whose σ was used to filter imputations. Do the two heads
+differ in accuracy, and which gives the more useful uncertainty? The Gaussian head is **not a Chronos-2 method**:
+it is tested as a control.
+
+**Implementation (uncommitted at the time of writing).**
+- `AlternSTTransformer`: with `training.mu_sigma`, `out_proj` gives 2 values per coordinate, μ and σ (σ through
+  `NormalOutput.squareplus`, as original DISK); `get_checkpoint_model_divider` divides its width by 2.
+- `train_fillmissing._gaussian_nll`: NLL per coordinate, weighted by σ^β (`beta_mu_sigma` 0.5, detached: β-NLL as
+  original DISK), masked by `_loss` like the pinball loss (holes × target mask × channel mask × valid frames).
+- `_loss` no longer clamps the NLL per window. The ±20 clamp (DISK's guard against huge DF3D losses) stalled the
+  first NLL run: within 5 steps every window was above 20, a clamped window has no gradient, and the loss stayed at
+  exactly 2000 (= 20 × `loss.factor` 100). Spikes are left to `max_grad_norm` (Chronos-2). L1 and pinball losses
+  never come near 20, so the clamp is unchanged for them.
+- `test_fillmissing.py`: every model with an uncertainty gets a Gaussian σ per point (`predictive_interval`: μ ± σ, or
+  (q0.9 − q0.1)/2.563 for quantile models), the interval ends untransformed to mm (this also fixes the old mu_sigma
+  test, which compared σ in cube units with errors in mm). `correlation_metrics_<n>_repeats.tsv`: Pearson r (window
+  RMSE vs mean σ), share of hole values within 2σ, within the central 80 % interval (quantile model: its own
+  q0.1–q0.9, no Gaussian assumption; NLL head: μ ± 1.2816σ), Gaussian NLL mean and median per missing keypoint.
+- Check: the quantile path is bitwise unchanged (old vs new code on CPU, time aug on: identical weights; on GPU two
+  runs of the same code already drift after the first steps).
+
+**Experiment (step 30 / 30b, `results/launch_step30_nll_vs_quantile.sh`, `launch_step30b_calibration_tests.sh`).**
+Both heads trained on rat_FM with step 29's recipe on the current code (no input shift), 40 epochs, no early stopping,
+seed 42; zero-shot bogna, hole seeds 42–44 × 5 repeats:
+
+| Test | Head | RMSE | Pearson r | Within 80 % interval | Within 2σ (95.4 %) | NLL median / mean |
+|---|---|---|---|---|---|---|
+| paper | quantile | 1.174 | 0.804 | 72.8 % | 86.9 % | 1.93 / 3.25 |
+| paper | Gaussian NLL | 1.169 | 0.826 | 86.1 % | 95.0 % | 2.15 / 2.39 |
+| realistic | quantile | 1.563 | 0.700 | 71.3 % | 85.9 % | 2.65 / 4.49 |
+| realistic | Gaussian NLL | 1.607 | 0.790 | 85.2 % | 94.6 % | 2.86 / 3.10 |
+
+**Conclusion:** the two heads impute equally well (RMSE gaps −0.4 % and +2.8 %, under the 5 % rule). The Gaussian head
+gives the more useful uncertainty: it ranks windows by difficulty better (Pearson r 0.790 vs 0.700 on the realistic
+test, +13 %), its 2σ interval holds what it should, and its worst intervals are less wrong (mean NLL 3.10 vs 4.49). The
+quantile model is overconfident on bogna even on its own terms: its 80 % interval holds 71–73 % of the hole values
+(spread over repeats < 0.5 points). The Gaussian head is slightly too wide at 80 % (85–86 %) while right at 2σ: the
+errors have heavier tails than a Gaussian. The quantile model's lower median NLL reflects narrower intervals on typical
+points. Limits: one training seed per head, 40 epochs, calibration measured zero-shot only (bogna is out of the
+training distribution; in-domain calibration not measured); the Gaussian head is not a Chronos-2 method.
+Tables: `results/temp_tsv/step30_nll_vs_quantile.tsv`, `step30b_calibration.tsv`.
+Side observation to confirm: step 30's quantile arm after 40 epochs (1.174 on the paper test) is below step 29 after
+302 epochs (1.332, trained with the input shift, tested with the frozen code).
+
+**Step 30c (2026-12-06)** (`results/launch_step30c_quantile21.sh`, `results/temp_tsv/step30c_heads.tsv`): a third arm with
+Chronos-2's own 21-level grid (step 30 used Chronos-Bolt's 9 levels); the three heads scored on quantile loss
+(Chronos' WQL without /Σ|y|, ≈ CRPS) and coverage read from each model's own quantiles; zero-shot bogna (seeds 42–44 × 5)
+and in-domain rat_FM test sets (seed 42, 1 repeat, ≤ 20 000 windows).
+
+| Test | RMSE Q9 / Q21 / NLL | quantile loss Q9 / Q21 / NLL | 80 % interval holds Q9 / Q21 / NLL | 98 % Q21 / NLL |
+|---|---|---|---|---|
+| bogna paper | 1.174 / 1.181 / 1.169 | 0.447 / 0.449 / 0.446 | 73 / 70 / 86 % | 95 / 97 % |
+| bogna realistic | 1.563 / 1.566 / 1.607 | 0.567 / 0.565 / 0.572 | 71 / 68 / 85 % | 95 / 96 % |
+| rat7M | 5.601 / 5.646 / 5.943 | 1.843 / 1.863 / 2.004 | 79 / 71 / 90 % | 96 / 98 % |
+| rodent3D | 1.819 / 1.869 / 1.956 | 0.681 / 0.685 / 0.743 | 85 / 81 / 92 % | 98 / 99 % |
+| s_DANNCE_RAT | 2.361 / 2.382 / 2.472 | 0.862 / 0.875 / 0.912 | 81 / 73 / 88 % | 97 / 98 % |
+| PAIRS | 1.441 / 1.425 / 1.560 | 0.526 / 0.521 / 0.589 | 86 / 79 / 93 % | 98 / 99 % |
+
+The Gaussian head never wins on quantile loss (ties on bogna, +6 to +12 % in-domain) and is less accurate in-domain
+(RMSE +5 to +8 %); its intervals are too wide in the middle (heavy-tailed errors); it ranks windows best. The 9-level
+head is calibrated in-domain (79–86 % at 80 %): its bogna overconfidence is the domain shift. The 21-level head ties
+with 9 levels on RMSE and quantile loss, is too narrow in the middle (68–81 % at 80 %) but its 98 % interval is right.
+Gaussian NLL cannot compare quantile heads (mean NLL up to 617 from tiny σ). **Decision: keep the quantile head
+(Chronos-2).**
+
+---
+
+## Phase 9 — Augmentation, normalisation and time (steps 16–32, 2026-10 → 12-08)
+
+Moved here from `ARCHITECTURE.md` on 2026-12-08 (that file now describes only the current code). Zero-shot bogna =
+paper test, mean of hole seeds 42–44 unless noted. Launch scripts: `results/launch_step<N>_*.sh`.
+
+### Experiment log
+
+| Step | Recipe | bogna zero-shot | FL2 | CLB | dannce_mouse | bogna fine-tuned |
+|---|---|---|---|---|---|---|
+| paper | original DISK model | 1.557 | | | | 0.856 |
+| 16 | space augmentation | 1.429 | 0.668 | 1.805 | 1.604 | 0.832 |
+| 22 | + random rotation, mild time aug, min-max | 1.452 | 0.712 | 1.680 | 1.543 | 0.825 |
+| 24 | + whole-frame gaps (one gap with every keypoint missing, MICE-style span masking) | | | | | |
+| 25 | + local cube, time aug 60–240, rate-aware (tested in frame positions) | 1.370 | 0.686 | 1.693 | 1.557 | 0.823 |
+| 27 | 25 without rate-aware | 1.339 | 0.684 | 1.666 | 1.623 | fine-tuning breaks (×3) |
+| 29 | 27 + real gaps, 50 % overhang | 1.332 | 0.687 | 1.576 | 1.555 | 29b (lr 1e-3, broke at 86 ep): 0.943; 29c (lr 1e-4 linear, best epoch 944): 0.915 |
+
+Realistic bogna test (windows with real gaps): step 27 zero-shot 2.617 (seed 42), step 29 zero-shot 2.547;
+step 25 fine-tuned 2.467 (seed 42), step 29b fine-tuned (84 epochs) 1.737, step 29c fine-tuned 1.664 (seeds 42–44).
+Step 29 pretraining validation: 0.03061 vs step 27's 0.03307 (−7.4 %). Steps 16–29 were trained with the one-frame
+input shift (metrics-affecting change 6 below).
+
+### Normalisation
+
+- **Min-max window cube** (`normalizecube_stat=minmax`, DISK's original): centre on the window's bounding box, divide by
+  its largest extent. Breaks on long windows: the animal shrinks with window length (−43 % at 240 frames); error 6.67
+  at 240 frames.
+- **Body / z / dataset scale** (`normalizecube_stat=body` / `z`, `normalizecube=dataset`): tried, did not help.
+- **Local cube** (`normalizecube_stat=local`, from step 25): centre follows the 1 s box around each frame, one scale per
+  window = median of the 1 s box extents. Keeps the animal's normalised size flat (±3–4 %) from 60 to 240 frames and
+  across rates; error flat from 90 to 240 frames (1.22–1.27). Became the recipe.
+- **ViewInvariant** (`viewinvariant=plain/fixed/oriented`): rotate the body axis onto +x (SVD), sign variants. Random
+  rotation (`rotation=1`, needs `viewinvariant=none`) gave the same results, simpler: replaced it.
+
+### Time
+
+- **Time stretch** (`time_stretch`): a segment of the window stretched to its length by interpolation (slower motion).
+  Replaced by the time-aug random crops (length + rate), step 25.
+- **Rate-aware time** (`network.rate_aware_time`, Moirai-style RoPE positions in seconds): dropped at step 27, it hurt
+  60 Hz zero-shot (spacing 0.5 outside the training range); step 25 ≈ step 27 without it.
+- **Whole-frame gaps** (step 24): rare in real data (~1.5 % of windows), set aside; brought back in steps 31–32 (below).
+- Uniform random start under-draws the ends of each stretch: `results/draw_profile_<dataset>.png`,
+  `draw_coverage_bogna.png`, `draw_profile_*.tsv`.
+
+### Space augmentation
+
+Rotation + mirror + drop-keypoints + jitter (steps 16–22, input shift): about −8 % zero-shot, −4 % fine-tuned on bogna.
+
+### Fine-tuning learning rate
+
+Full fine-tuning at lr 1e-3 (`lambdalr`) broke for models without rate-aware time (steps 27, 29b); lr 1e-4 with linear
+decay (Chronos-2 `fit()`, step 29c) trains to the end (best epoch 944) but reaches 0.915 on the paper test, above the
+original DISK's 0.856.
+
+### Augmentation arms (2026-12-04 → 12-05)
+
+`results/launch_combo_aug_v2.sh`, all with real gaps, no input shift, short protocol: 50-epoch rat_FM pretraining,
+100-epoch bogna fine-tuning on real-gap windows (lr 1e-4 linear). Baseline = no augmentation, min-max cube, plain
+ViewInvariant. `results/temp_tsv/combo_aug_v2.tsv`, `combo_aug_v2_vs_paper.tsv`.
+
+| Arm | zero-shot paper bogna | zero-shot realistic bogna (seeds 42, 43) | FL2 | CLB | dannce_mouse | fine-tuned paper bogna | fine-tuned realistic bogna (seed 42) |
+|---|---|---|---|---|---|---|---|
+| baseline | 1.296 | 1.594 | 0.600 | 1.630 | 1.480 | 0.894 | 1.061 |
+| time + space | 1.116 (−13.9 %) | 1.253 (−21.4 %) | 0.526 (−12.3 %) | 1.415 (−13.2 %) | 1.340 (−9.5 %) | 0.832 (−7.0 %) | 0.946 (−10.9 %) |
+| time | 1.122 (−13.5 %) | 1.292 (−18.9 %) | 0.548 (−8.6 %) | 1.450 (−11.1 %) | 1.344 (−9.2 %) | 0.837 (−6.4 %) | 0.946 (−10.8 %) |
+| space | 1.152 (−11.1 %) | 1.406 (−11.8 %) | 0.560 (−6.7 %) | 1.512 (−7.2 %) | 1.467 (−0.9 %) | 0.883 (−1.3 %) | 1.023 (−3.6 %) |
+
+Time (crops + local cube) carries most of the gain; space adds little on top. Against the paper DISK model:
+zero-shot −28 %, fine-tuned −2.8 % (time + space).
+
+### Whole-frame gaps again (steps 31–32, 2026-12-07 → )
+
+Why: step 30's pretraining never scores a hole value on a frame where nothing else is visible (0 of 544 230 values,
+`results/measure_no_context_holes_training.py`); the realistic bogna test has 0.12 % of such frames, where the model
+is worse than linear interpolation (`results/step30c_context_heatmap.png`).
+Step 31 = step 30's 9-level recipe + `whole_frame_proba=0.02` (gaps 4–12 frames), `results/temp_tsv/step31_wholeframe_summary.tsv`:
+
+| Test | step 30 | step 31 | linear | step 31 vs 30 |
+|---|---|---|---|---|
+| bogna paper | 1.174 | 1.180 | 5.195 | +0.5 % |
+| bogna realistic | 1.563 | 1.575 | 5.904 | +0.8 % |
+| rat7M | 5.601 | 5.624 | 15.381 | +0.4 % |
+| rodent3D | 1.819 | 1.897 | 8.991 | +4.3 % |
+| s_DANNCE_RAT | 2.361 | 2.349 | 9.161 | −0.5 % |
+| PAIRS | 1.441 | 1.419 | 4.533 | −1.5 % |
+| realistic values with 0 other keypoint visible (n = 390) | 25.60 | 23.98 | 19.67 | −6.3 % |
+
+No change beyond 5 %; the no-context values are still worse than linear. Step 32 (running on 2026-12-08): gaps of
+4–40 frames (`whole_frame_length=[4,40]`), tested against steps 30 and 31 in the same calls.
+
 ---
 
 ## Design decisions, in one place
@@ -186,11 +392,12 @@ on **bogna** (mouse, 3D), compared with a chronos_disk trained from scratch on b
 | Time positions? | RoPE → absolute embedding → both behind `use_rope` flag (`conf/network/chronos_disk.yaml` ships it **on**, so RoPE is what runs unless a config overrides it) |
 | Variable skeleton size? | flattened `(B, T*K)` → row per keypoint + `group_ids` block-diagonal mask |
 | 2D vs 3D? | hardcoded 3 → zero-pad + `channel_mask` → checkpoint widening |
-| Output head | point projection → optional quantile heads |
+| Output head | point projection → optional quantile heads (default, Chronos-2) → optional Gaussian (μ, σ) head with NLL (original DISK, `training.mu_sigma`): same accuracy, better-ranked and better-calibrated uncertainty on bogna |
 | Loss/RMSE normalisation | per coordinate (buggy, 3 different flavours) → per missing keypoint, single implementation |
 | How to compare runs? | seed sweeps → milestone ladder → binned RMSE/FLOPs table vs reference run |
 | Adapting a pre-trained model | reload and train everything / freeze time attention → LoRA (Chronos-2's default), checkpoints saved merged |
 | Training cost of a run | one flat record per launch (a resume overwrote it) → `total_training` / `pre_training` / `transfer`, continued across resumes |
+| Pretrain with real missing values? | gap-free stretches only → real gaps masked in the input, no loss (Chronos-2); helps transfer when the target has less context than the pretraining, ties otherwise |
 
 ## Metrics-affecting changes (read before comparing old runs)
 
@@ -202,6 +409,26 @@ These make numbers from older runs **not directly comparable** with recent ones:
 5. `afa2081` (09-29): a resumed run keeps its best checkpoint and early-stopping state across the resume (before, the
    first eval after a resume always became the new best). Comparison TSVs renamed `rel_diff` → `rmse_vs_reference`,
    `rel_diff_flops` → `flops_vs_reference`; transfer runs are compared on their transfer part only.
+6. 2026-12-03 (uncommitted at the time of writing): **the one-frame input shift is removed.** Since DISK's first commit,
+   `feed_forward` moved the whole input one frame later (`x[:, 1:] = x[:, :-1]`, meant for causal / GRU models), so
+   chronos_disk never saw the last frame of a window and saw frame 0 twice. Found on bogna window 730: unhiding the
+   left back at frame 59 left the output unchanged to 4 decimals, while frame 58 cut the error by ~80 %. The shift is
+   gone from `train_fillmissing.feed_forward` (coordinates, mask channel, `location`) and `embedding_umap.py`.
+   **Every model trained before 2026-12-03 was trained with the shift**: test it with the frozen copy of the old
+   code, `/home/hippolyte/projects/my_DISK_frozen_shift/` (`PYTHONPATH=` that folder, run its
+   `DISK/test_fillmissing.py` from the repo root). The combo_short queue of 2026-12-03 (base, base_clean: the
+   real-gaps 2×2) runs entirely on that frozen code, so its arms stay comparable with each other but not with runs
+   trained after the change.
+7. 2026-12-03 (uncommitted at the time of writing): **hole padding counted from each keypoint's own observed
+   frames when training with real gaps** (`AddMissing_LengthProba.__call__`, `holes_on_real_gaps` only). With
+   `add_missing.pad = [before, after]`, a keypoint's first `before` and last `after` observed frames are never
+   artificial holes, wherever they fall in the window (before: only the window's first/last frames were protected,
+   which is useless when they are real gaps). A keypoint coming back after a real gap therefore keeps one visible
+   frame, so no hole is ever blind: on 2,000 bogna real-gap training windows, blind holes went from 1.7 % of scored
+   values to 0 with pad [1, 0] (0.15 % → 0 with [1, 1]). Why: blind holes are unsolvable (error ~24–30 vs ~2 on the
+   realistic test; bogna window 730: the left back's only stretch, frames 33–59, was all one hole). Windows where every
+   keypoint is observed at the window's edges get exactly the same holes as before; clean training is untouched.
+   Training keeps pad [1, 0]; the paper test keeps [1, 1].
 
 ## Open items visible in the tree
 - Uncommitted: `.hydra_proba_temp/*`, `conf_missing.yaml`, `conf_test.yaml`, `results/big_picture/__marimo__/...`, untracked `.run_lock`, `model_params.json`.

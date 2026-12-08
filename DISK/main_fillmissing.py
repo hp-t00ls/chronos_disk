@@ -342,7 +342,8 @@ def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode
     if time_aug_cfg is not None and time_aug_cfg.get('enabled', False):
         time_aug = dict(min_length=time_aug_cfg.min_length, max_length=time_aug_cfg.max_length,
                         min_rate=time_aug_cfg.min_rate, seed=_cfg.feed_data.transforms.add_missing.get('seed', None),
-                        real_gaps=bool(time_aug_cfg.get('real_gaps', False)), min_real=time_aug_cfg.get('min_real', None))
+                        real_gaps=bool(time_aug_cfg.get('real_gaps', False)), min_real=time_aug_cfg.get('min_real', None),
+                        missing_weighted=bool(time_aug_cfg.get('missing_weighted', False)))
 
     group_dividers = []
     for name in dataset_group:
@@ -647,13 +648,10 @@ def build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, va
 
 
 def apply_freeze_or_lora(model, _cfg, net_type, device):
-    """network.freeze_w0 / freeze_time_attn, or chronos_disk's LoRA adapters (network.lora). Returns the
+    """network.freeze_time_attn, or chronos_disk's LoRA adapters (network.lora). Returns the
     model (peft-wrapped under LoRA) and LoRA's parameter breakdown for training_perfs.json (None without
     LoRA)."""
-    freeze_requested = (
-        ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False)) or
-        ('chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False))
-    )
+    freeze_requested = 'chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False)
     lora_cfg = getattr(_cfg.network, 'lora', None) if 'chronos_disk' in net_type else None
     lora_rank = lora_cfg.get('rank') if lora_cfg else None
     lora_info = None  # LoRA's parameter breakdown for training_perfs.json, set below when LoRA is on
@@ -732,16 +730,7 @@ def apply_freeze_or_lora(model, _cfg, net_type, device):
 
 def write_model_params(model, _cfg, net_type, outputdir, total_params):
     """Logs the parameter count per part of the model and writes it to outputdir/model_params.json."""
-    if 'hierarchical' in net_type:
-        w0_params = sum(p.numel() for p in model.pk_encoder.parameters())
-        w1_params = sum(p.numel() for p in model.transformer_model.parameters())
-        param_stats = {
-            'Model_Type': _cfg.network.type,
-            'Params_W0': w0_params,
-            'Params_W1': w1_params,
-            'Params_Total': total_params
-        }
-    elif 'chronos_disk' in net_type:
+    if 'chronos_disk' in net_type:
         time_params  = sum(p.numel() for block in model.blocks for p in block.time_attn.parameters())
         space_params = sum(p.numel() for block in model.blocks if hasattr(block, 'group_attn') for p in block.group_attn.parameters())
         ffn_params   = sum(p.numel() for block in model.blocks for p in block.ffn.parameters())
@@ -769,10 +758,7 @@ def write_model_params(model, _cfg, net_type, outputdir, total_params):
     logging.info("="*50)
     logging.info(f" ARCHITECTURE SUMMARY: {param_stats['Model_Type'].upper()}")
     logging.info("="*50)
-    if 'Params_W0' in param_stats:
-        logging.info(f"  > Spatial Encoder (W0):   {param_stats['Params_W0']:,} params")
-        logging.info(f"  > Temporal Decoder (W1):  {param_stats['Params_W1']:,} params")
-    elif 'Params_Time_Attn' in param_stats:
+    if 'Params_Time_Attn' in param_stats:
         logging.info(f"  > Input Projection:       {param_stats['Params_Embed']:,} params")
         logging.info(f"  > Time Attention:         {param_stats['Params_Time_Attn']:,} params")
         logging.info(f"  > Space Attention:        {param_stats['Params_Space_Attn']:,} params")
@@ -1117,6 +1103,10 @@ def my_app(_cfg: DictConfig) -> None:
     # model_milestone_epoch* file, giving a trail of "every Nth improvement" that is never
     # deleted (see conf_missing.yaml). 0 or null disables milestones.
     keep_every_n_best_epochs = _cfg.training.get('keep_every_n_best_epochs', 10)
+    # training.save_at_epochs: also keep the model at these epochs of THIS run (counted from 1 at the run's first epoch,
+    # also when it continues from a checkpoint), as model_at_runepoch<n>_epoch<N>, never deleted -- comparable
+    # checkpoints across runs (short-run protocol). null / [] = off.
+    save_at_epochs = set(int(e) for e in (_cfg.training.get('save_at_epochs', None) or []))
     n_best_epochs_seen = 0
 
     # min_delta-based checkpoint selection (see conf_missing.yaml training.early_stopping for
@@ -1152,8 +1142,6 @@ def my_app(_cfg: DictConfig) -> None:
     stop_training = False
 
     # ── Step 1: load model weights only, before optimizer exists ─────────────
-    w0_only_transfer = ('hierarchical' in net_type and getattr(_cfg.network, 'freeze_w0', False))
-
     loaded_print_every = 1
     # Loading a checkpoint of ANOTHER run is a transfer: pre_training (that run's record up to the
     # loaded checkpoint) becomes training_perfs.json's 'pre_training', and this run's own epochs go
@@ -1211,7 +1199,7 @@ def my_app(_cfg: DictConfig) -> None:
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=_cfg.training.learning_rate
     )
-    # After freeze (Step 2), not at model construction -- freeze_time_attn/freeze_w0 change which
+    # After freeze (Step 2), not at model construction -- freeze_time_attn changes which
     # params require_grad, and this needs to reflect the final state for training_perfs.json.
     n_params_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
@@ -1227,11 +1215,7 @@ def my_app(_cfg: DictConfig) -> None:
 
                 want_optimizer = _cfg.training.get('load_optimizer', True)
 
-                if 'hierarchical' in net_type:
-                    saved_freeze = ckpt.get('freeze_w0', False)
-                    current_freeze = getattr(_cfg.network, 'freeze_w0', False)
-                    freeze_key_name = 'freeze_w0'
-                elif 'chronos_disk' in net_type:
+                if 'chronos_disk' in net_type:
                     saved_freeze = ckpt.get('freeze_time_attn', False)
                     current_freeze = getattr(_cfg.network, 'freeze_time_attn', False)
                     freeze_key_name = 'freeze_time_attn'
@@ -1240,8 +1224,7 @@ def my_app(_cfg: DictConfig) -> None:
                     freeze_key_name = None
 
                 if current_freeze:
-                    # W0-only transfer (or frozen time-attn transfer): W1/other params
-                    # were reset and the optimizer's param set differs from the
+                    # frozen time-attn transfer: the optimizer's param set differs from the
                     # checkpoint's — always start fresh, regardless of load_optimizer.
                     logging.info(
                         f"{freeze_key_name}=True: optimizer/scheduler state discarded, starting fresh."
@@ -1275,7 +1258,7 @@ def my_app(_cfg: DictConfig) -> None:
     report_columns = {}
     file_outputs = {}  # report filename -> open file handle
     pending_history = {}  # report filename -> lines
-    if _cfg.training.load and not w0_only_transfer:
+    if _cfg.training.load:
         load_dir = os.path.join(basedir, _cfg.training.load)
         for item in sorted(os.listdir(load_dir)):
             if item.startswith('training_losses') and item.endswith('.txt'):
@@ -1661,6 +1644,16 @@ def my_app(_cfg: DictConfig) -> None:
                                                  'best_epoch': best_epoch}
                         save_checkpoint(model, ith_epoch, optimizer, value_dict_milestone, milestone_path, scheduler=model_scheduler)
                         logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
+
+                run_epoch = ith_epoch - start_epoch + 1
+                if run_epoch in save_at_epochs:
+                    at_path = os.path.join(outputdir, f'model_at_runepoch{run_epoch}_epoch{ith_epoch}')
+                    save_checkpoint(model, ith_epoch, optimizer,
+                                    {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train,
+                                     'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval,
+                                     'lr': model_scheduler.get_last_lr()[0], 'best_epoch': best_epoch},
+                                    at_path, scheduler=model_scheduler)
+                    logging.info(f'kept checkpoint {os.path.basename(at_path)} (training.save_at_epochs)')
 
                 # training.comparison.save_reached: the first eval at or below each target keeps its
                 # own checkpoint (model_reached_<factor>x_epoch<N>, never deleted), with the steps and

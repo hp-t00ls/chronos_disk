@@ -128,134 +128,6 @@ class TransformerModel(nn.Module):
             x = self.out_linear(x)
         return x
 
-class PKEncoder(nn.Module):
-    """
-    W0 = Per-Keypoint Encoder
-    shared small transformer applied independently to each keypoint trajectory
-    no keypoint identity but purely motion pattern encoding
-    input:  (B, T, 3) = one keypoint at a time
-    output: (B, T, d_latent) = out_proj
-    """
-    def __init__(self,
-                 input_size: int,
-                 max_seq_len: int,
-                 cfg: DictConfig,
-                 device: str = 'cpu'):
-        super(PKEncoder, self).__init__() # call parent constructor to initialize the nn.Module
-
-        self.device = device 
-        self.d_model    = cfg.network.pk_encoder.d_model 
-        self.num_heads  = cfg.network.pk_encoder.num_heads 
-        self.num_layers = cfg.network.pk_encoder.num_layers
-        self.norm_first = cfg.network.norm_first 
-        self.d_latent   = cfg.network.pk_encoder.d_latent
-        self.max_seq_len = max_seq_len
-
-        self.in_proj = nn.Linear(input_size, self.d_model)
-        self.time_emb = nn.Embedding(num_embeddings=max_seq_len, embedding_dim=self.d_model)
-        self.given_emb = nn.Embedding(num_embeddings=2, embedding_dim=self.d_model)
-        self.register_buffer('time_pos', torch.arange(self.max_seq_len)) # get time embeddings for each time step
-
-        self.encoder_layers = nn.ModuleList([EncoderLayer(d_model=self.d_model, 
-                                                          dim_ff=cfg.network.pk_encoder.dim_ff, 
-                                                          num_heads=self.num_heads, 
-                                                          activation=cfg.network.activation, 
-                                                          attn_type=cfg.network.attn_type, 
-                                                          norm_first=cfg.network.norm_first, 
-                                                          norm=cfg.network.norm)  for _ in range(self.num_layers)]).to(device)
-        if self.norm_first:
-            self.final_norm = Normalization(method=cfg.network.norm, d_model=self.d_model).to(device)
-        self.out_proj = nn.Linear(self.d_model, self.d_latent)
-
-        self.to(device)
-    
-    def forward(self, x_k, mask_k):
-        # x_k shape: (Batch, Time, 4) - 3 coordinates + 1 mask channel 
-        # mask_k shape: (Batch, Time) indicating missing/given for that keypoint
-
-        B, T, C = x_k.shape
-        
-        x = self.in_proj(x_k) # project input features into d_model
-        t = self.time_emb(self.time_pos) # get time embeddings for each time step
-        m = self.given_emb(mask_k) # get missing/given embedding for each time step
-        x = x + t + m # add embeddings to input
-
-        for layer in self.encoder_layers:
-            x = layer(x)
-
-        if self.norm_first: # apply final normalization if norm_first is True
-            x = self.final_norm(x)
-
-        latent = self.out_proj(x) # project to latent space of size d_latent
-        # DEBUG: Identity function - return input to test W0 as pass-through
-        #return x_k
-        return latent
-        
-class PKEncoderStandalone(nn.Module):
-    """
-    Adapter to train PKEncoder independently using the standard training loop.
-    It splits the (B, T, K, C) input, processes each keypoint, and projects 
-    the d_latent output back to 3D/4D coordinates for the loss function.
-    """
-    def __init__(self, pk_encoder: PKEncoder, output_size: int):
-        super(PKEncoderStandalone, self).__init__()
-        self.pk_encoder = pk_encoder
-        self.out_proj = nn.Linear(pk_encoder.d_latent, output_size)
-
-    def forward(self, x, missing_mask, **kwargs):
-        # x shape: (Batch, Time, Keypoints, Channels)
-        B, T, K, C = x.shape
-        
-        # We need an output tensor of the exact same shape as the coordinate input
-        out_dim = self.out_proj.out_features
-        out = torch.zeros((B, T, K, out_dim), device=x.device, dtype=x.dtype)
-        
-        for k in range(K):
-            x_k = x[:, :, k, :]           # (B, T, C)
-            mask_k = missing_mask[:, :, k] # (B, T)
-            
-            # Get latents (B, T, d_latent)
-            latent_k = self.pk_encoder(x_k, mask_k)
-            
-            # Project back to 3D space and store
-            out[:, :, k, :] = self.out_proj(latent_k)
-            
-        return out
-
-class HierarchicalDISK(nn.Module):
-    """
-    Full two-level architecture
-    PKEncoder: per-keypoint motion encoding
-    W1 = TransformerModel: full skeleton reasoning 
-    takes the concatenated PKEncoder outputs for all keypoints and processes them together to capture inter-keypoint relationships
-    """
-    def __init__(self, pk_encoder: PKEncoder, transformer_model: TransformerModel, cfg: DictConfig):
-        super(HierarchicalDISK, self).__init__()
-        self.pk_encoder = pk_encoder
-        self.transformer_model = transformer_model
-
-        assert pk_encoder.d_latent == transformer_model.proj_input.input_size, (
-            f"MISMATCH: d_latent={pk_encoder.d_latent} != input_size={transformer_model.proj_input.input_size}"
-        )
-
-    def forward(self, x, missing_mask, keypoint_ids=None, **kwargs):
-        # x shape: (Batch, Time, Keypoints, Channels) where Channels = coords + 1 mask
-        B, T, K, C = x.shape
-        pk_latents = []
-        for k in range(K):
-            x_k = x[:, :, k, :] # (B, T, C) for keypoint k
-            mask_k = missing_mask[:, :, k] # (B, T) for keypoint k
-            latent_k = self.pk_encoder(x_k, mask_k) # (B, T, d_latent)
-            pk_latents.append(latent_k)
-
-        # concatenate latents from all keypoints along the feature dimension
-        pk_latents_stacked = torch.stack(pk_latents, dim=2).contiguous()  # (B, T, K, d_latent)
-
-        # pass through the full transformer model for skeleton-level reasoning
-        output = self.transformer_model(pk_latents_stacked, missing_mask=missing_mask.view(B,T,K), keypoint_ids=keypoint_ids)
-        
-        return output
-    
 ###### The following classes are for the Chronos2-style transformer, which uses RMSNorm and RoPE. ######
 class TimeSelfAttention(nn.Module):
     def __init__(self, d_model, num_heads, dropout, layer_norm_eps=1e-6, use_rope=False, rope_theta=10000,
@@ -343,20 +215,25 @@ class AlternSTBlock(nn.Module):
         qk_norm: bool = False,
         group_attn_mode: str = 'multivariate',
         n_keypoints: int = None,
+        time_only: bool = False,
         device: str = "cpu",
     ):
         super().__init__()
         self.norm_first = norm_first
         self.group_attn_mode = group_attn_mode
         self.n_keypoints = n_keypoints
+        # time_only (network.time_only_blocks): time attention + FFN, no attention across keypoints
+        # (Falcon-X's temporal-only stage), so this block has no group_attn module at all.
+        self.time_only = bool(time_only)
 
-        self.group_attn = GroupSelfAttention(
-            d_model=d_model,
-            num_heads=num_heads,
-            dropout=dropout,
-            layer_norm_eps=layer_norm_eps,
-            qk_norm=qk_norm,
-        ).to(device)
+        if not self.time_only:
+            self.group_attn = GroupSelfAttention(
+                d_model=d_model,
+                num_heads=num_heads,
+                dropout=dropout,
+                layer_norm_eps=layer_norm_eps,
+                qk_norm=qk_norm,
+            ).to(device)
 
         self.time_attn = TimeSelfAttention(
             d_model=d_model,
@@ -385,6 +262,8 @@ class AlternSTBlock(nn.Module):
         if position_scale is not None:
             position_ids = position_ids.to(position_scale.dtype) * position_scale[:, None]
         x = self.time_attn(x, attention_mask=time_attention_mask, position_ids=position_ids)
+        if self.time_only:   # network.time_only_blocks: no attention across keypoints in this block
+            return self.ffn(x)
 
         # 2. GROUP (SPATIAL) ATTENTION
         x = x.transpose(0, 1)  # (T, BK, D)
@@ -458,7 +337,9 @@ class AlternSTTransformer(nn.Module):
     cfg.training.loss.type == 'quantile', matching Chronos-2's own move from a parametric
     distribution head to direct quantile regression: out_proj then projects to
     output_size * len(quantile_levels), and forward() reshapes the last axis into
-    (n_quantiles, output_size) instead of collapsing straight to output_size.
+    (n_quantiles, output_size) instead of collapsing straight to output_size. With
+    cfg.training.mu_sigma (original DISK's Gaussian head; not a Chronos-2 method) out_proj gives
+    2 values per coordinate and forward() returns (mu, sigma).
 
     cfg.network.patch_size (null = off, the default) switches the per-timestep in_proj / out_proj
     pair for Chronos-2's patch embedding: the sequence is cut into patches of patch_size
@@ -500,6 +381,14 @@ class AlternSTTransformer(nn.Module):
                     "impute) that still expects a single prediction per keypoint."
                 )
         self.n_quantiles = len(self.quantile_levels) if self.quantile_levels is not None else 1
+        # training.mu_sigma (original DISK's Gaussian head, not a Chronos-2 method): the head gives
+        # two values per coordinate, mu and sigma (made positive by NormalOutput's squareplus).
+        self.mu_sigma = bool(cfg.training.get('mu_sigma', False))
+        if self.mu_sigma and self.quantile_levels is not None:
+            raise ValueError("training.mu_sigma and training.loss.type=quantile are two different output heads: "
+                             "pick one (with mu_sigma, set loss.type to l1 or l2; the NLL replaces it).")
+        # values per coordinate given by the output head: quantiles, (mu, sigma), or one point
+        self.n_outputs = 2 if self.mu_sigma else self.n_quantiles
         self.input_size = input_size
 
         # Chronos-2's patch embedding (input_patch_size == output_patch_size == input_patch_stride
@@ -569,6 +458,7 @@ class AlternSTTransformer(nn.Module):
         if self.use_reg_token:
             self.reg_token = nn.Parameter(torch.randn(self.d_model, device=device))
 
+        n_time_only = int(getattr(cfg.network, 'time_only_blocks', 0) or 0)
         self.blocks = nn.ModuleList([
             AlternSTBlock(
                 d_model=self.d_model,
@@ -583,9 +473,12 @@ class AlternSTTransformer(nn.Module):
                 qk_norm=bool(getattr(cfg.network, "qk_norm", False)),
                 group_attn_mode=self.group_attn_mode,
                 n_keypoints=self.n_keypoints,
+                time_only=i < n_time_only,
                 device=device,
             )
-            for _ in range(cfg.network.num_layers)
+            # network.time_only_blocks: that many time-only blocks first (Falcon-X: time attention alone, before
+            # any mixing across keypoints), then network.num_layers alternating blocks. 0 = the usual model.
+            for i in range(n_time_only + cfg.network.num_layers)
         ])
 
         if self.norm_first:
@@ -595,12 +488,12 @@ class AlternSTTransformer(nn.Module):
             ).to(device)
 
         if self.patch_size is None:
-            self.out_proj = nn.Linear(self.d_model, output_size * self.n_quantiles).to(device)
+            self.out_proj = nn.Linear(self.d_model, output_size * self.n_outputs).to(device)
         else:
-            # Chronos-2's output patch embedding: one token -> n_quantiles x patch_size x output_size values
+            # Chronos-2's output patch embedding: one token -> n_outputs x patch_size x output_size values
             self.output_patch_embedding = ResidualBlock(
                 in_dim=self.d_model, h_dim=cfg.network.dim_ff,
-                out_dim=self.n_quantiles * self.patch_size * output_size, **embed_kwargs).to(device)
+                out_dim=self.n_outputs * self.patch_size * output_size, **embed_kwargs).to(device)
         # network.rate_aware_time: the time attention's RoPE positions count seconds (in units of 1/time_ref_rate),
         # so a window at 15 Hz and one at 60 Hz place the same movement at the same distances
         self.rate_aware_time = bool(getattr(cfg.network, 'rate_aware_time', False))
@@ -608,11 +501,30 @@ class AlternSTTransformer(nn.Module):
         if self.rate_aware_time and (self.patch_size is not None or not self.use_rope):
             raise ValueError('network.rate_aware_time scales the RoPE positions of per-frame tokens: '
                              'it needs network.use_rope=true and no network.patch_size')
+        # network.relative_timestamp (Falcon-X's relative timestamp): each frame's place in its window, -1 at the
+        # first real frame to +1 at the last, whatever the window's length or frame rate; projected and added to
+        # every token (= one more input channel, in_proj being linear). RoPE still gives the distances in frames.
+        # network.rate_embedding (TimesFM's frequency embedding, continuous): log(frame rate / rate_embedding_ref)
+        # through a small MLP, added to every token of the window. Both zero-initialised (after _init_weights, below):
+        # the model starts as the one without them.
+        self.timestamp_proj = self.rate_proj = None
+        self.rate_embedding_ref = float(getattr(cfg.network, 'rate_embedding_ref', 30.0))
+        if (getattr(cfg.network, 'relative_timestamp', False) or getattr(cfg.network, 'rate_embedding', False)) \
+                and self.patch_size is not None:
+            raise ValueError('network.relative_timestamp / rate_embedding are per frame: not available with network.patch_size')
+        if getattr(cfg.network, 'relative_timestamp', False):
+            self.timestamp_proj = nn.Linear(1, self.d_model).to(device)
+        if getattr(cfg.network, 'rate_embedding', False):
+            self.rate_proj = nn.Sequential(nn.Linear(1, 32), nn.SiLU(), nn.Linear(32, self.d_model)).to(device)
         self._init_weights(getattr(cfg.network, 'init', 'xavier'), float(getattr(cfg.network, 'init_factor', 0.05)))
         if self.location_proj is not None:
             for layer in (self.location_proj, *self.location_dataset.values()):
                 nn.init.zeros_(layer.weight)
                 nn.init.zeros_(layer.bias)
+        for layer in ([self.timestamp_proj] if self.timestamp_proj is not None else []) + \
+                ([self.rate_proj[-1]] if self.rate_proj is not None else []):
+            nn.init.zeros_(layer.weight)
+            nn.init.zeros_(layer.bias)
 
     @property
     def input_embedding(self) -> nn.Module:
@@ -789,6 +701,18 @@ class AlternSTTransformer(nn.Module):
             if self.location_proj is not None:
                 h = h + self._location_embedding(kwargs['location'].to(h.dtype),
                                                  kwargs.get('location_datasets') or kwargs['batch_dataset_names'])
+            if self.timestamp_proj is not None:   # windows are right-padded: real frames are 0 .. length-1
+                length = attention_mask.sum(1) if attention_mask is not None \
+                    else torch.full((N_tokens,), T, device=h.device)
+                t = torch.arange(T, device=h.device, dtype=torch.float32)
+                tau = 2 * t[None] / (length.float()[:, None] - 1).clamp(min=1) - 1     # (N_tokens, T)
+                h = h + self.timestamp_proj(tau.unsqueeze(-1).to(h.dtype))
+            if self.rate_proj is not None:
+                frame_rate = kwargs.get('frame_rate')
+                if frame_rate is None:
+                    raise ValueError("network.rate_embedding needs each window's frame_rate (dataset FREQ)")
+                frame_rate = frame_rate.to(device=h.device, dtype=torch.float32).reshape(-1, 1)
+                h = h + self.rate_proj(torch.log(frame_rate / self.rate_embedding_ref).to(h.dtype))[:, None, :]
         else:
             if attention_mask is None:
                 attention_mask = torch.ones(N_tokens, T, device=x_tokens.device, dtype=x_tokens.dtype)
@@ -852,14 +776,21 @@ class AlternSTTransformer(nn.Module):
             # Chronos-2's "b n (q p) -> b q (n p)", with the output_size coordinates innermost:
             # (N, n_patches, Q * P * D) -> (N, n_patches * P, Q, D), then the left padding is dropped
             out = self.output_patch_embedding(h)
-            out = out.view(N_tokens, T, self.n_quantiles, self.patch_size, self.output_size)
-            out = out.transpose(2, 3).reshape(N_tokens, T * self.patch_size, self.n_quantiles, self.output_size)
-            out = out[:, pad:]
-            return out if self.quantile_levels is not None else out.squeeze(2)
+            out = out.view(N_tokens, T, self.n_outputs, self.patch_size, self.output_size)
+            out = out.transpose(2, 3).reshape(N_tokens, T * self.patch_size, self.n_outputs, self.output_size)
+            return self._split_outputs(out[:, pad:])
 
         out_tokens = self.out_proj(h)
+        # (N_tokens, T, output_size * n_outputs) -> (N_tokens, T, n_outputs, output_size)
+        N_tokens, T_out, _ = out_tokens.shape
+        return self._split_outputs(out_tokens.view(N_tokens, T_out, self.n_outputs, self.output_size))
+
+    def _split_outputs(self, out: torch.Tensor):
+        """(N_tokens, T, n_outputs, D) -> the quantiles (N_tokens, T, Q, D), the pair (mu, sigma) of
+        (N_tokens, T, D) tensors (training.mu_sigma), or the point prediction (N_tokens, T, D)."""
         if self.quantile_levels is not None:
-            # (N_tokens, T, output_size * n_quantiles) -> (N_tokens, T, n_quantiles, output_size)
-            N_tokens, T_out, _ = out_tokens.shape
-            out_tokens = out_tokens.view(N_tokens, T_out, self.n_quantiles, self.output_size)
-        return out_tokens
+            return out
+        if self.mu_sigma:
+            sigma = NormalOutput.squareplus(out[:, :, 1]).clamp_min(torch.finfo(out.dtype).eps)
+            return out[:, :, 0], sigma
+        return out.squeeze(2)
