@@ -346,7 +346,6 @@ class AlternSTTransformer(nn.Module):
     Chronos-2-style DISK encoder. Input per (keypoint, frame) token: the coordinates (padded to the batch's
     widest dimension) + the mask channel. Time positions: RoPE (network.use_rope, default) or a learned
     absolute embedding.
-    freeze_time_attn: if True, all TimeSelfAttention parameters are frozen at init.
 
     Output head is a point projection (output_size per token) unless
     cfg.training.loss.type == 'quantile', matching Chronos-2's own move from a parametric

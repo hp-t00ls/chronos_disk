@@ -73,21 +73,18 @@ rope_theta: 10000
 # attention, exchanged across the window's keypoints by group attention. Adds a parameter, so a
 # checkpoint trained with it only loads into a model with it, and vice versa.
 use_reg_token: false
-freeze_time_attn: false
 # LoRA (Low-Rank Adaptation) fine-tuning, via HF peft's get_peft_model -- mirrors
 # chronos-forecasting's own Chronos2Pipeline.fit(finetune_mode="lora") default config (same
 # r/alpha, same self_attention.{q,k,v,o} target naming: TimeSelfAttention/GroupSelfAttention's
 # self.self_attention submodule matches Chronos-2's own naming, so peft's target_modules attach
-# the same way with no custom wrapper needed). null rank = off. Mutually exclusive with
-# freeze_time_attn above: peft already freezes every parameter it doesn't target or list in
-# modules_to_save, so setting both is redundant rather than additive -- main_fillmissing.py
-# errors if both are set, rather than silently letting one win.
+# the same way with no custom wrapper needed). null rank = off: full fine-tuning (the recipe). peft
+# freezes every parameter it doesn't target or list in modules_to_save.
 # Known gap: this covers starting a LoRA fine-tune from a plain (non-LoRA) pretrained checkpoint.
 # Resuming a checkpoint that is ITSELF already LoRA-wrapped isn't handled -- training.load's
 # checkpoint loading (Step 1) runs before LoRA wrapping (Step 2), so a LoRA-shaped state dict
 # would fail to load onto the not-yet-wrapped base model.
 lora:
-  rank: 4                   # e.g. 8 (Chronos-2's fit() default, with alpha 16); null disables LoRA entirely
+  rank: null                # null = no LoRA (full fine-tuning); e.g. 8 (Chronos-2's fit() default, with alpha 16)
   alpha: null                         # null = 2 * rank (the common default, and Chronos-2's own)
   # Chronos-2's own default targets q/k/v/o only, no FFN. time_attn and group_attn both name their
   # ChronosMHA submodule 'self_attention' identically, so which one(s) get adapted is controlled

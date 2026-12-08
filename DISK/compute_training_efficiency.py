@@ -27,7 +27,7 @@ import torch
 from DISK.main_fillmissing import get_data_paths
 from DISK.utils import milestone
 from DISK.utils.train_fillmissing import construct_NN_model
-from DISK.utils.utils import (apply_freeze, find_checkpoint_file, get_checkpoint_model_divider,
+from DISK.utils.utils import (find_checkpoint_file, get_checkpoint_model_divider,
                               get_group_max_divider, load_checkpoint, read_constant_file,
                               read_constants_from_h5)
 
@@ -100,12 +100,6 @@ def _fill_base_info(run_dir, basedir, training_perfs, skip_params=False):
     device = torch.device('cpu')
     model = construct_NN_model(cfg, dataset_constants, skeleton_file_path, device, model_divider=model_divider)
     load_checkpoint(model, None, ckpt_path, device)
-
-    # Mirrors main_fillmissing.py's own freeze-then-count sequence: n_params_trainable reflects
-    # requires_grad AFTER freezing, not the model's construction-time default.
-    freeze_requested = 'chronos_disk' in net_type and getattr(cfg.network, 'freeze_time_attn', False)
-    if freeze_requested:
-        apply_freeze(model, net_type)
 
     training_perfs['n_params_total'] = sum(p.numel() for p in model.parameters())
     training_perfs['n_params_trainable'] = sum(p.numel() for p in model.parameters() if p.requires_grad)

@@ -395,13 +395,13 @@ class DISKTrainer(Trainer):
                           'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval,
                           'lr': lr, 'print_every': self.print_every, 'best_epoch': self.best_epoch}
             save_checkpoint(self.model, ith_epoch, self.optimizer, value_dict, path_model,
-                             scheduler=self.lr_scheduler, cfg=self.disk_cfg)
+                             scheduler=self.lr_scheduler)
             logging.info('saving model...')
 
             if self.keep_every_n_best_epochs and self.n_best_epochs_seen % self.keep_every_n_best_epochs == 0:
                 milestone_path = os.path.join(self.outputdir, f'model_milestone_epoch{ith_epoch}')
                 save_checkpoint(self.model, ith_epoch, self.optimizer, dict(value_dict), milestone_path,
-                                 scheduler=self.lr_scheduler, cfg=self.disk_cfg)
+                                 scheduler=self.lr_scheduler)
                 logging.info(f'kept milestone checkpoint {os.path.basename(milestone_path)}')
 
         # training.comparison.save_reached, as main_fillmissing.py: the first eval at or below each
@@ -420,7 +420,7 @@ class DISKTrainer(Trainer):
                             {'ave_loss_train': ave_loss_train, 'ave_rmse_train': ave_rmse_train,
                              'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval,
                              'lr': lr, 'reached_reference': reached},
-                            reached_path, scheduler=self.lr_scheduler, cfg=self.disk_cfg)
+                            reached_path, scheduler=self.lr_scheduler)
             logging.info(f"[COMPARISON] Eval RMSE {ave_rmse_eval:.6f} reached {target['factor']:.2f}x the "
                          f"reference best ({target['threshold']:.6f}) at epoch {ith_epoch}, "
                          f"step {reached['steps']}: kept {os.path.basename(reached_path)}")
@@ -460,7 +460,7 @@ class DISKTrainer(Trainer):
             self.model, ith_epoch, self.optimizer,
             {'ave_loss_eval': ave_loss_eval, 'ave_rmse_eval': ave_rmse_eval, 'lr': lr},
             os.path.join(self.outputdir, f'model_last_epoch{ith_epoch}'),
-            scheduler=self.lr_scheduler, cfg=self.disk_cfg)
+            scheduler=self.lr_scheduler)
 
         # training_perfs.json as main_fillmissing.py writes it for a run that loaded no checkpoint
         # ('total_training' only; layout: DISK/utils/training_perfs.py).

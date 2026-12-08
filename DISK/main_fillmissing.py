@@ -2,7 +2,7 @@
 Training entry point: python DISK/main_fillmissing.py (Hydra, DISK/conf/conf_missing.yaml +
 conf/network/<network>.yaml).
 
-The setup functions (resolve_dataset_group, load_group_datasets, build_loaders, apply_freeze_or_lora,
+The setup functions (resolve_dataset_group, load_group_datasets, build_loaders, apply_lora,
 write_model_params, build_scheduler) build the datasets of dataset.group, their samplers and loaders, the model,
 LoRA or freezing and the LR schedule; my_app then runs the training loop: one forward/loss per batch through
 train_fillmissing.feed_forward, an eval on the fixed val set every print_every epochs, best checkpoint and early
@@ -39,7 +39,7 @@ from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5
     FixedSubsetSampler, HoleCopiesDataset, CopyNumberingSampler, PerDatasetDrawSampler, dataset_shares, balanced_pass, \
     allocate_budget, capped_draws
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
-    save_checkpoint, compute_present_timepoints_pct, apply_freeze, load_proba_from_h5, find_checkpoint_file, \
+    save_checkpoint, compute_present_timepoints_pct, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses, loss_tag, drop_unused_quantile_levels
 from DISK.utils.transforms import init_transforms
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
@@ -658,23 +658,13 @@ def build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, va
     return train_loader, val_loader
 
 
-def apply_freeze_or_lora(model, _cfg, net_type, device):
-    """network.freeze_time_attn, or chronos_disk's LoRA adapters (network.lora). Returns the
-    model (peft-wrapped under LoRA) and LoRA's parameter breakdown for training_perfs.json (None without
-    LoRA)."""
-    freeze_requested = 'chronos_disk' in net_type and getattr(_cfg.network, 'freeze_time_attn', False)
+def apply_lora(model, _cfg, net_type, device):
+    """chronos_disk's LoRA adapters (network.lora; off when lora.rank is null). Returns the model
+    (peft-wrapped under LoRA) and LoRA's parameter breakdown for training_perfs.json (None without LoRA)."""
     lora_cfg = getattr(_cfg.network, 'lora', None) if 'chronos_disk' in net_type else None
     lora_rank = lora_cfg.get('rank') if lora_cfg else None
     lora_info = None  # LoRA's parameter breakdown for training_perfs.json, set below when LoRA is on
-    if freeze_requested and lora_rank:
-        raise ValueError(
-            "network.freeze_time_attn and network.lora.rank are both set -- pick one. peft's "
-            "get_peft_model already freezes every parameter that isn't a LoRA target or listed "
-            "in train_head, so combining the two is redundant, not additive."
-        )
-    if freeze_requested:
-        apply_freeze(model, net_type)
-    elif lora_rank:
+    if lora_rank:
         # peft attaches directly to AlternSTTransformer with no custom wrapper -- verified against
         # the real module tree, not assumed: TimeSelfAttention/GroupSelfAttention's self_attention
         # submodule matches Chronos-2's own naming, so this mirrors chronos-forecasting's own
@@ -1204,60 +1194,39 @@ def my_app(_cfg: DictConfig) -> None:
     reached_reference = list((own_earlier or {}).get('reached_reference', []))
             
 
-    # ── Step 2: re-apply freeze (load_checkpoint restores requires_grad) ─────
-    model, lora_info = apply_freeze_or_lora(model, _cfg, net_type, device)
+    # ── Step 2: LoRA, after loading so the adapters wrap the pretrained weights ─────
+    model, lora_info = apply_lora(model, _cfg, net_type, device)
 
     # ── Step 3: build optimizer against correct requires_grad flags ───────────
     optimizer = torch.optim.Adam(
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=_cfg.training.learning_rate
     )
-    # After freeze (Step 2), not at model construction -- freeze_time_attn changes which
-    # params require_grad, and this needs to reflect the final state for training_perfs.json.
+    # After LoRA (Step 2), not at model construction -- LoRA changes which params require_grad,
+    # and training_perfs.json needs the final state.
     n_params_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
     # ── Step 4: build scheduler (needs optimizer) ─────────────────────────────
     model_scheduler = build_scheduler(_cfg, optimizer, len(train_loader))
 
-    # ─ Step 5: load optimizer and scheduler state if possible, with handling for freeze changes ─────
+    # ─ Step 5: load optimizer and scheduler state (training.load_optimizer) ─────
     if _cfg.training.load:
         for item in os.listdir(os.path.join(basedir, _cfg.training.load)):
             if item.startswith('model_epoch') and not item.endswith('txt'):
                 checkpoint_path = os.path.join(basedir, _cfg.training.load, item)
                 ckpt = torch.load(checkpoint_path, map_location=device)
 
-                want_optimizer = _cfg.training.get('load_optimizer', True)
-
-                if 'chronos_disk' in net_type:
-                    saved_freeze = ckpt.get('freeze_time_attn', False)
-                    current_freeze = getattr(_cfg.network, 'freeze_time_attn', False)
-                    freeze_key_name = 'freeze_time_attn'
-                else:
-                    saved_freeze = current_freeze = False
-                    freeze_key_name = None
-
-                if current_freeze:
-                    # frozen time-attn transfer: the optimizer's param set differs from the
-                    # checkpoint's — always start fresh, regardless of load_optimizer.
-                    logging.info(
-                        f"{freeze_key_name}=True: optimizer/scheduler state discarded, starting fresh."
-                    )
-                elif not want_optimizer:
+                if not _cfg.training.get('load_optimizer', True):
                     logging.info(
                         f"Config flag 'load_optimizer' is False. "
                         f"Discarding saved optimizer and starting fresh."
                     )
-                elif saved_freeze == current_freeze:
-                    logging.info("Freeze config matches and load_optimizer=True. Restoring optimizer state...")
+                else:
+                    logging.info("load_optimizer=True. Restoring optimizer state...")
                     if 'optimizer_state_dict' in ckpt and optimizer is not None:
                         optimizer.load_state_dict(ckpt['optimizer_state_dict'])
                     if 'scheduler_state_dict' in ckpt and model_scheduler is not None:
                         model_scheduler.load_state_dict(ckpt['scheduler_state_dict'])
-                else:
-                    logging.info(
-                        f"{freeze_key_name} changed ({saved_freeze} → {current_freeze}), "
-                        f"optimizer state discarded, starting fresh."
-                    )
                 break
 
     # ── Training loss file(s) ─────────────────────────────────────────────────

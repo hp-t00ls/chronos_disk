@@ -1,9 +1,9 @@
 """
 Hugging Face `transformers.Trainer`-based training entry point for DISK.
 
-Builds its data, samplers, model, LoRA/freeze and TF32 setting with main_fillmissing.py's own
+Builds its data, samplers, model, LoRA and TF32 setting with main_fillmissing.py's own
 functions (resolve_dataset_group, enable_tf32, load_group_datasets, build_loaders, write_model_params,
-apply_freeze_or_lora, build_scheduler), so a run here trains on exactly the windows, holes, model and
+apply_lora, build_scheduler), so a run here trains on exactly the windows, holes, model and
 learning rates main_fillmissing.py would; only the training loop is Trainer's. See DISK/utils/trainer_integration.py's module docstring for
 what the loop reproduces and what it does not (no checkpoint load -- hence no resume or transfer --,
 no auto_test subprocess, no end-of-run plots).
@@ -27,7 +27,7 @@ from transformers import TrainingArguments
 
 from DISK.main_fillmissing import (_acquire_run_dir_lock, _refuse_finished_run_dir, resolve_dataset_group,
                                    enable_tf32, load_group_datasets, build_loaders, write_model_params,
-                                   apply_freeze_or_lora, build_scheduler)
+                                   apply_lora, build_scheduler)
 from DISK.utils import run_comparison
 from DISK.utils.dataset_utils import chronos_collate_fn
 from DISK.utils.train_fillmissing import construct_NN_model
@@ -91,7 +91,7 @@ def my_app(_cfg: DictConfig) -> None:
     model = construct_NN_model(_cfg, dataset_constants, skeleton_file_path, device, model_divider=group_max_divider)
     n_params_total = sum(p.numel() for p in model.parameters())  # before any LoRA wrap, as main_fillmissing.py
     write_model_params(model, _cfg, net_type, outputdir, n_params_total)
-    model, _ = apply_freeze_or_lora(model, _cfg, net_type, device)
+    model, _ = apply_lora(model, _cfg, net_type, device)
 
     if _cfg.training.loss.type == 'l1':
         criterion_seq = nn.L1Loss(reduction='none')

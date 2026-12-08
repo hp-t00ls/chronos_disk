@@ -281,7 +281,7 @@ def plot_history(history, every):
     axes[1].set_title('Accuracy')
     axes[1].set_xlabel('Epochs')
 
-def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=None):
+def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None):
     # A LoRA run's model is a peft wrapper (network.lora.rank): save the adapters merged into a copy
     # of the base model instead, so the checkpoint is a plain model state dict that test/impute and
     # a later training.load can load like any other. The live model stays wrapped for training.
@@ -296,8 +296,6 @@ def save_checkpoint(model, epoch, optimizer, dict_, PATH, scheduler=None, cfg=No
     }
     if scheduler is not None:
         checkpoint['scheduler_state_dict'] = scheduler.state_dict()
-    if cfg is not None:
-        checkpoint['freeze_time_attn'] = getattr(cfg.network, 'freeze_time_attn', False)
 
     checkpoint.update(dict_)
     torch.save(checkpoint, PATH)
@@ -401,7 +399,7 @@ def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_w
         except ValueError as e:
             logging.warning(
                 f"Optimizer state not restored (parameter group mismatch, "
-                f"freeze config likely changed): {e}. Starting optimizer fresh."
+                f"LoRA or trained parameters changed): {e}. Starting optimizer fresh."
             )
 
     if scheduler is not None and 'scheduler_state_dict' in data:
@@ -420,28 +418,6 @@ def load_checkpoint(model, optimizer, PATH, device, scheduler=None, load_model_w
     epoch = data['epoch']
 
     return epoch, print_every
-
-def apply_freeze(model, net_type):
-    """Freeze the appropriate parameters based on model type."""
-    if 'chronos_disk' in net_type:
-        for block in model.blocks:
-            for p in block.time_attn.parameters():
-                p.requires_grad = False
-    else:
-        raise ValueError(f'[apply_freeze] freeze not supported for net_type={net_type}')
-    log_param_stats(model, net_type)
-
-
-def log_param_stats(model, net_type):
-    """Log total, frozen, and trainable parameter counts."""
-    total     = sum(p.numel() for p in model.parameters())
-    frozen    = sum(p.numel() for p in model.parameters() if not p.requires_grad)
-    trainable = total - frozen
-    logging.info(
-        f'[{net_type}] '
-        f'total={total:,}  frozen={frozen:,}  trainable={trainable:,} '
-        f'({trainable / total:.1%} trainable)'
-    )
 
 def asMinutes(s):
     if s >= 61 * 60:
