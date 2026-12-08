@@ -53,29 +53,37 @@ feed_data:
     # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
     location: false
     swap: false
-  # Normalisation of every window (training and test alike: test with what the checkpoint was trained with)
+  # Normalisation of every window: set it as the checkpoint was trained (its .hydra/config.yaml; auto_test forwards it)
   normalize:
-    # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
-    # original DISK normalisation; true = plain, false = none). smart: ViewInvariant_smart, the sign
-    # taken on every window from its pose, using which keypoints the dataset's own straight walks show
-    # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
+    # Align the window: centre it on the middle frame's barycentre and rotate it about the vertical axis so the
+    # body axis (SVD of that frame) points along +x. Runs after the holes, on the observed values only.
+    #   none   no alignment (use space_aug.rotation instead to make the model heading-invariant)
+    #   plain  front/back sign of the body axis arbitrary (the original DISK alignment)
+    #   smart  sign taken from the pose, using which keypoints the dataset's own straight walks show to be in front
     viewinvariant: plain
-    # window: centre each window on its bounding box and divide by its own largest extent (true =
-    # window, false = none). dataset: same centring, divided by one amplitude per dataset (the median
-    # of the window amplitudes over its training windows), so windows keep their relative size.
-    # global: no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm).
-    cube: window
-    # statistics NormalizeCube uses (window and dataset modes). minmax: centre of the bounding box,
-    # largest extent. z: mean of the observed points, their RMS distance to it (one scale for all axes).
-    cube_stat: minmax
-    # cube_stat=local: the centre follows the animal (box of the cube_local_seconds around
-    # each frame), one scale per window (median of those boxes' extents). Keep it <= the shortest window in
-    # seconds anywhere (60 frames at 60 Hz = 1 s): every window is then normalized with full neighbourhoods.
-    cube_local_seconds: 1.0
-    # arcsinh after the cube, as the checkpoint was trained (see conf_missing.yaml).
-    cube_arcsinh: false
-    # per-window UCLA normalisation (Predict-Cluster's normalize_ucla_data), each axis to [-1, 1]
+    # true: each axis mapped to [-1, 1] on its own (Predict-Cluster's normalize_ucla_data); distorts the
+    # animal's proportions. Runs before the cube.
     ucla: false
+    # Scale the window into a cube (a square in 2D): same divisor on every axis, so the shape is kept.
+    #   none     no scaling
+    #   window   each window centred and divided by its own extent (see cube_stat)
+    #   dataset  same centring, divided by one amplitude per dataset (median over its training windows),
+    #            so windows keep their relative size
+    #   global   no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm)
+    cube: window
+    # How cube measures the centre and the extent (window and dataset):
+    #   minmax  centre of the bounding box, largest extent
+    #   z       mean of the observed points, their RMS distance to it
+    #   body    same centre, RMS distance of the keypoints to their own frame's centroid (the animal's size,
+    #           not how far it travels)
+    #   local   (window only) the centre follows the animal: the box of cube_local_seconds around each frame;
+    #           one scale per window, the median of those boxes' extents
+    cube_stat: minmax
+    # cube_stat=local: the box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
+    # = 1 s), so every window is normalised with full neighbourhoods.
+    cube_local_seconds: 1.0
+    # true: arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
+    cube_arcsinh: false
   verbose: 0
 
 evaluate:
