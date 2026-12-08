@@ -905,7 +905,7 @@ def my_app(_cfg: DictConfig) -> None:
     # SANITY CHECK: Log average missingness in training data with detailed tables
     # (skipped when windows do not all have the same keypoints: several skeletons, or drop_keypoints)
     if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton \
-            and not _cfg.feed_data.transforms.drop_keypoints.proba_keypoint:
+            and not _cfg.feed_data.space_aug.drop_keypoints.proba_keypoint:
         logging.info("\n" + "="*70)
         logging.info("DATA SANITY CHECK: Missingness Analysis")
         logging.info("="*70)

@@ -256,26 +256,6 @@ feed_data:
     # taken on every window from its pose, using which keypoints the dataset's own straight walks show
     # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
-    # probability of rotating a training window by a uniform random angle about the vertical axis
-    # (BehaVERT-style augmentation; val/test untouched). 0 = off. Needs viewinvariant: none.
-    rotation: 0
-    # Gaussian noise added to the coordinates given to the model in training windows (the target stays clean)
-    jitter:
-      sigma: 0   # standard deviation, in NormalizeCube units (the cube is 2 wide). 0 = off
-      proba: 1   # share of the training windows that get it (1 = every window)
-    # keypoints without a hole left out of training windows, so the model sees skeletons of varying
-    # composition (chronos_disk only)
-    drop_keypoints:
-      proba_keypoint: 0   # probability of leaving out each keypoint without a hole. 0 = off
-      proba_window: 1     # share of the training windows that get it (1 = every window; the others keep the full skeleton)
-    # slow training windows down, as a higher frame rate would: a segment covering a fraction of the
-    # window, uniform in [time_stretch, 1], is stretched to its length (0.5 = up to twice slower). 0 = off.
-    time_stretch: 0
-    # probability of reflecting a training window left to right (y -> -y). 0 = off.
-    mirror: 0
-    # multiply each training window by a factor log-uniform in [1 / (1 + scale_jitter), 1 + scale_jitter],
-    # after NormalizeCube. 0 = off.
-    scale_jitter: 0
     # give the model where the animal is in its arena at each frame (body centre across the range it
     # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
     # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
@@ -299,6 +279,25 @@ feed_data:
     # Keeps the large values of long windows moderate (with normalizecube_stat=body, up to ~8-12 otherwise).
     normalizecube_arcsinh: false
     swap: 0
+  # Space augmentation of the TRAINING windows (val/test untouched); each is off at 0.
+  space_aug:
+    # probability of rotating a training window by a uniform random angle about the vertical axis
+    # (BehaVERT-style). Needs viewinvariant: none.
+    rotation: 0
+    # probability of reflecting a training window left to right (y -> -y).
+    mirror: 0
+    # multiply each training window by a factor log-uniform in [1 / (1 + scale_jitter), 1 + scale_jitter],
+    # after NormalizeCube.
+    scale_jitter: 0
+    # Gaussian noise added to the coordinates given to the model in training windows (the target stays clean)
+    jitter:
+      sigma: 0   # standard deviation, in NormalizeCube units (the cube is 2 wide). 0 = off
+      proba: 1   # share of the training windows that get it (1 = every window)
+    # keypoints without a hole left out of training windows, so the model sees skeletons of varying
+    # composition (chronos_disk only)
+    drop_keypoints:
+      proba_keypoint: 0   # probability of leaving out each keypoint without a hole. 0 = off
+      proba_window: 1     # share of the training windows that get it (1 = every window; the others keep the full skeleton)
   # Time augmentation of the TRAINING windows (pretraining with several datasets or one): instead of
   # the fixed windows of each dataset's 'train' split, every draw cuts a new window from its full
   # recordings (fulllength_train) -- a random start, a length log-uniform in [min_length, max_length]
@@ -308,6 +307,10 @@ feed_data:
   # Validation and test keep their fixed windows. h5 datasets only.
   time_aug:
     enabled: false
+    # slow training windows down, as a higher frame rate would: a segment covering a fraction of the
+    # window, uniform in [time_stretch, 1], is stretched to its length (0.5 = up to twice slower). 0 = off.
+    # Independent of enabled; skips windows with real missing values.
+    time_stretch: 0
     min_length: 60
     max_length: 300
     min_rate: 10

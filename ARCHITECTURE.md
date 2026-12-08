@@ -68,7 +68,7 @@ flowchart LR
 | `DISK/utils/train_fillmissing.py` | `construct_NN_model`, `apply_model` (one forward pass, masks, target mask), losses (`_loss`, `_pinball_loss` = quantile loss, `_gaussian_nll` = mu_sigma loss, `_rmse`, per-keypoint), `feed_forward(_list)` (the input is fed as is, no time shift), `compute_loss` (validation). | ← training loops, `test_fillmissing` |
 | `DISK/models/transformer.py` | Models. chronos_disk = `AlternSTTransformer` made of `AlternSTBlock` (`TimeSelfAttention` with RoPE → `GroupSelfAttention` → FFN); input = coordinates + mask channel; optional rate-aware time (`network.rate_aware_time`), patching, LoRA targets. Also the original DISK model (`TransformerModel`). | ← `construct_NN_model`; → `transformer_utils.py` (`ChronosRMSNorm`, `ChronosRoPE`, `ChronosMHA`, `ChronosFeedForward`) |
 | `DISK/utils/utils.py` | Checkpoints (`save_checkpoint`, `load_checkpoint`), constants (`read_constant_file`, `read_constants_from_h5`), training plots. | ← everywhere |
-| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (all augmentations, holes, normalisation), `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
+| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (holes, normalisation, location, swap), `feed_data.space_aug`, `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
 | `DISK/conf/network/chronos_disk.yaml` | Model config: sizes, RoPE, `rate_aware_time`, `group_attn_mode`, LoRA (`lora.rank`, default null = full fine-tuning), `patch_size`. | idem |
 | `DISK/conf/conf_test.yaml` | Test config (`evaluate.*`). | `test_fillmissing.py` |
 | `DISK/create_dataset.py`, `create_proba_missing_files.py` | Build the h5 datasets (`dataset_w-0-nans.h5` / `w-1-nans` / `w-all-nans`) and the hole statistics (proba missing per keypoint, gap-length distribution). | offline, `conf_create_dataset.yaml`, `conf_proba_missing_files.yaml` |
@@ -114,7 +114,7 @@ leave a window without a scale.
 
 ## 4. Data augmentation — every option in the code
 
-### 4.1 Space augmentation (per window, training only)
+### 4.1 Space augmentation (per window, training only): `feed_data.space_aug`
 
 | Augmentation | Config keys | Class (`transforms.py`) | What it does | In the recipe |
 |---|---|---|---|---|
@@ -123,18 +123,18 @@ leave a window without a scale.
 | Drop keypoints | `drop_keypoints.proba_keypoint`, `.proba_window` | `DropKeypoints` | leave out keypoints without holes, so skeletons vary in composition (chronos_disk only) | no (time + space arm: 0.2 / 0.3) |
 | Jitter | `jitter.sigma`, `jitter.proba` | `Jitter` | Gaussian noise of std sigma on the **input** only (target clean), in cube units, on a share proba of the windows | no |
 | Scale jitter | `scale_jitter` | `ScaleJitter` | multiply the window by a factor log-uniform in [1/(1+s), 1+s] after NormalizeCube | no |
-| Swap | `swap` | `Swap2Kp` | swap two random keypoints for a random time (robustness to identity swaps) | no |
-| Location | `location` | `Location` | stores where the animal is in its arena (body centre, heading) for a location embedding; not with rotation/mirror | no |
+| Swap | `transforms.swap` | `Swap2Kp` | swap two random keypoints for a random time (robustness to identity swaps); also applies to test windows, so it sits in `transforms` | no |
+| Location | `transforms.location` | `Location` | stores where the animal is in its arena (body centre, heading) for a location embedding; not with rotation/mirror | no |
 
 Measured effect (augmentation arms, §6): space augmentation (rotation + mirror + drop keypoints) on top of time
 augmentation changes zero-shot bogna by −0.5 % paper / −3 % realistic, fine-tuned by < 1 %.
 
-### 4.2 Time augmentation
+### 4.2 Time augmentation: `feed_data.time_aug`
 
 | Augmentation | Config keys | Where | What it does | In the recipe |
 |---|---|---|---|---|
 | **Random crops (Chronos-2 random start) + length + rate** | `time_aug.enabled`, `min_length`, `max_length`, `min_rate` | `TimeAugDataset.draw_crop` | per sample, independently: rate divisor `d` uniform in 1…native/`min_rate`, length log-uniform `min_length`–`max_length` frames, start **uniform over all valid positions pooled across stretches** (Chronos-2's cut point); a crop spans `(L−1)·d+1` frames. Seeded by (seed, epoch, index) | **yes** (60–240 frames, 15 Hz) |
-| Time stretch | `time_stretch` | `TimeStretch` | a segment covering a fraction ≥ `time_stretch` of the window is stretched to the window's length by interpolation; runs first, skips windows with real missing values | no |
+| Time stretch | `time_aug.time_stretch` | `TimeStretch` | a segment covering a fraction ≥ `time_stretch` of the window is stretched to the window's length by interpolation; runs first, skips windows with real missing values | no |
 | Rate-aware time | `network.rate_aware_time`, `time_ref_rate`; test: `evaluate.model_frame_rate` | `models/transformer.py` | RoPE positions in seconds instead of frames (Moirai-style) | no |
 | Rate token / relative timestamps | `network.rate_embedding`, `rate_embedding_ref`, `network.relative_timestamp` | `models/transformer.py` | a frame-rate token; timestamps relative to the window | no |
 
@@ -169,7 +169,9 @@ median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`resu
 
 The defaults of `conf_missing.yaml` are not the recipe: set it with these overrides (the `.hydra/overrides.yaml` of
 `results/models/chronos_disk/train/fixed_val_chronos_disk_step30_quantile_ep40_seed42_rat_FM_40_epochs/` has the full
-command):
+command, with the older key names: `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`, `.time_stretch`,
+`.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are now under `feed_data.space_aug` /
+`feed_data.time_aug` as in §4):
 
 ```
 network=chronos_disk dataset.group=[PAIRS_60_stride30_30Hz,rat7M_60_stride30_30Hz_like_in_paper,rodent3D_60_stride30_30Hz,s_DANNCE_RAT_60_stride30_50Hz]
@@ -177,7 +179,7 @@ training.loss.type=quantile training.loss.quantile_levels=[0.1,0.2,0.3,0.4,0.5,0
 training.sampling.enabled=true training.sampling.train_alpha=0 training.sampling.val_alpha=0 training.sampling.epoch_steps=2658
 training.sampling.val_windows=85048 training.sampling.train_hole_copies=true training.sampling.val_hole_copies=true training.fixed_val=true
 feed_data.transforms.viewinvariant=none feed_data.transforms.normalizecube=window feed_data.transforms.normalizecube_stat=local
-feed_data.transforms.normalizecube_local_seconds=1 feed_data.transforms.rotation=1
+feed_data.transforms.normalizecube_local_seconds=1 feed_data.space_aug.rotation=1
 feed_data.time_aug.enabled=true feed_data.time_aug.min_length=60 feed_data.time_aug.max_length=240 feed_data.time_aug.min_rate=15
 feed_data.time_aug.real_gaps=true feed_data.time_aug.min_real=0.5 feed_data.transforms.add_missing.holes_on_real_gaps=true
 ```

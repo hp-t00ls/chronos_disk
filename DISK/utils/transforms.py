@@ -209,7 +209,8 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     when its option is on. Returns the list and the hole transform's probability tables."""
     transforms = []
     seed = _cfg.feed_data.transforms.add_missing.get('seed', None) if 'add_missing' in _cfg.feed_data.transforms else None
-    time_stretch = _cfg.feed_data.transforms.get('time_stretch', 0)
+    space_aug = _cfg.feed_data.get('space_aug') or {}   # absent (test config) = no space augmentation
+    time_stretch = (_cfg.feed_data.get('time_aug') or {}).get('time_stretch', 0)
     if time_stretch:
         transforms.append(TimeStretch(min_fraction=time_stretch, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
@@ -301,16 +302,16 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
 
     if _cfg.feed_data.transforms.get('location', False):
         # right after the holes are drawn: it reads the coordinates ViewInvariant left, before any other change
-        if _cfg.feed_data.transforms.get('rotation', 0) or _cfg.feed_data.transforms.get('mirror', 0):
+        if space_aug.get('rotation', 0) or space_aug.get('mirror', 0):
             raise ValueError("feed_data.transforms.location cannot be combined with rotation or mirror: "
                              "they move the animal without moving the arena")
         transforms.append(Location(arena=dataset_arena(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider),
                                    proba=1, divider=divider, verbose=0, outputdir=outputdir))
 
-    rotation = _cfg.feed_data.transforms.get('rotation', 0)
+    rotation = space_aug.get('rotation', 0)
     if rotation:
         if vi_mode != 'none':
-            raise ValueError("feed_data.transforms.rotation needs viewinvariant=none: "
+            raise ValueError("feed_data.space_aug.rotation needs viewinvariant=none: "
                              "ViewInvariant rotates every window back onto its body axis")
         transforms.append(RandomRotation(proba=rotation, divider=divider, verbose=0, outputdir=outputdir,
                                          seed=_cfg.feed_data.transforms.add_missing.get('seed', None)))
@@ -341,21 +342,21 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         transforms.append(Swap2Kp(proba=_cfg.feed_data.transforms.swap, divider=divider, verbose=0,
                                   outputdir=outputdir, seed=swap_seed))
 
-    mirror = _cfg.feed_data.transforms.get('mirror', 0)
+    mirror = space_aug.get('mirror', 0)
     if mirror:
         transforms.append(Mirror(proba=mirror, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
-    scale_jitter = _cfg.feed_data.transforms.get('scale_jitter', 0)
+    scale_jitter = space_aug.get('scale_jitter', 0)
     if scale_jitter:
         transforms.append(ScaleJitter(max_change=scale_jitter, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
-    jitter = _cfg.feed_data.transforms.get('jitter')   # absent (test config) = off
+    jitter = space_aug.get('jitter')
     if jitter and jitter.sigma:
         transforms.append(Jitter(sigma=jitter.sigma, window_proba=jitter.proba,
                                  proba=1, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
-    drop_keypoints = _cfg.feed_data.transforms.get('drop_keypoints')   # absent (test config) = off
+    drop_keypoints = space_aug.get('drop_keypoints')
     if drop_keypoints and drop_keypoints.proba_keypoint:
         if 'chronos_disk' not in _cfg.network.type:
-            raise ValueError("feed_data.transforms.drop_keypoints needs network=chronos_disk: "
+            raise ValueError("feed_data.space_aug.drop_keypoints needs network=chronos_disk: "
                              "the other networks take a fixed number of keypoints")
         transforms.append(DropKeypoints(proba=drop_keypoints.proba_keypoint,
                                         window_proba=drop_keypoints.proba_window,
