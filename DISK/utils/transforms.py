@@ -225,7 +225,7 @@ def active_space_aug(_cfg):
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
-    """The ordered transform pipeline of feed_data.transforms: TimeStretch -> holes
+    """The ordered transform pipeline of feed_data.transforms: holes
     (AddMissing_LengthProba, when add_missing) -> ViewInvariant -> Location -> RandomRotation -> Normalize -> NormalizeCube /
     GlobalScale -> Arcsinh -> Swap2Kp -> Mirror -> ScaleJitter -> Jitter -> DropKeypoints, each included only
     when its option is on. Returns the list and the hole transform's probability tables."""
@@ -233,10 +233,6 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     seed = _cfg.feed_data.transforms.add_missing.get('seed', None) if 'add_missing' in _cfg.feed_data.transforms else None
     space_aug = active_space_aug(_cfg)
     norm = normalize_settings(_cfg)
-    time_stretch = (_cfg.feed_data.get('time_aug') or {}).get('time_stretch', 0)
-    if time_stretch:
-        transforms.append(TimeStretch(min_fraction=time_stretch, proba=1, divider=divider, verbose=0,
-                                      outputdir=outputdir, seed=seed))
     vi_mode = view_invariant_mode(norm['viewinvariant'])
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
@@ -793,35 +789,6 @@ class RandomRotation(Transform):
         if x.ndim == 4:  # batch, time, keypoints, 2D or 3D: one angle per window
             angle = angle.reshape(-1, 1, 1)
         return self.rotate(np.asarray(x), -angle)
-
-
-class TimeStretch(Transform):
-    """Augmentation: slow the movement down, as a higher frame rate would. A segment covering a
-    fraction of the window, uniform in [min_fraction, 1], starting anywhere, is stretched to the
-    window's length by linear interpolation (0.5 = up to twice slower). Speeding up would need frames
-    from outside the window. Runs first, so the holes are drawn on the stretched window with their
-    usual lengths. Training windows only; windows with missing values in the data are left as they are."""
-    def __init__(self, min_fraction, seed=None, **kwargs):
-        self.min_fraction = min_fraction
-        self.seed = seed
-        super().__init__(**kwargs)
-
-    def __str__(self):
-        return 'TimeStretch'
-
-    def __call__(self, x, *args, x_supp=(), **kwargs):
-        rng = train_rng(self.seed, 5, kwargs)
-        if rng is None or np.isnan(x).any():
-            return x, x_supp, kwargs
-        T = x.shape[0]
-        span = rng.uniform(self.min_fraction, 1) * (T - 1)  # in frames, between the first and last one read
-        position = rng.uniform(0, T - 1 - span) + np.linspace(0, span, T)
-        before = np.minimum(position.astype(int), T - 2)
-        weight = (position - before).reshape((T,) + (1,) * (x.ndim - 1))
-        return (1 - weight) * x[before] + weight * x[before + 1], x_supp, kwargs
-
-    def untransform(self, x, *args, **kwargs):
-        return x
 
 
 class Arcsinh(Transform):

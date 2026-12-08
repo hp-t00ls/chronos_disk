@@ -330,10 +330,6 @@ feed_data:
   # Validation and test keep their fixed windows. h5 datasets only.
   time_aug:
     enabled: false
-    # slow training windows down, as a higher frame rate would: a segment covering a fraction of the
-    # window, uniform in [time_stretch, 1], is stretched to its length (0.5 = up to twice slower). 0 = off.
-    # Independent of enabled; skips windows with real missing values.
-    time_stretch: 0
     min_length: 60
     max_length: 300
     min_rate: 10

@@ -84,7 +84,7 @@ flowchart LR
    `SupervisedDataset` returns a fixed window; `TimeAugDataset.draw_crop` draws length, rate and start (§4.2).
 2. **Read coordinates** `(T, K, 3)` from h5 (NaN where really missing if the w-all-nans file is used).
 3. **`transform_x`** runs the pipeline of `init_transforms`, in this order:
-   `TimeStretch` → **`AddMissing_LengthProba`** (holes) → `ViewInvariant` (on the observed values only) →
+   **`AddMissing_LengthProba`** (holes) → `ViewInvariant` (on the observed values only) →
    `Location` → `RandomRotation` → `Normalize` → **`NormalizeCube`** / `GlobalScale` →
    `Arcsinh` → `Swap2Kp` → `Mirror` → `ScaleJitter` → `Jitter` → `DropKeypoints`.
    Each transform gets `(x, x_supp, **kwargs)`: `x` = model input (with holes), `x_supp` = ground truth.
@@ -135,7 +135,6 @@ augmentation changes zero-shot bogna by −0.5 % paper / −3 % realistic, fine-
 | Augmentation | Config keys | Where | What it does | In the recipe |
 |---|---|---|---|---|
 | **Random crops (Chronos-2 random start) + length + rate** | `time_aug.enabled`, `min_length`, `max_length`, `min_rate` | `TimeAugDataset.draw_crop` | per sample, independently: rate divisor `d` uniform in 1…native/`min_rate`, length log-uniform `min_length`–`max_length` frames, start **uniform over all valid positions pooled across stretches** (Chronos-2's cut point); a crop spans `(L−1)·d+1` frames. Seeded by (seed, epoch, index) | **yes** (60–240 frames, 15 Hz) |
-| Time stretch | `time_aug.time_stretch` | `TimeStretch` | a segment covering a fraction ≥ `time_stretch` of the window is stretched to the window's length by interpolation; runs first, skips windows with real missing values | no |
 | Rate-aware time | `network.rate_aware_time`, `time_ref_rate`; test: `evaluate.model_frame_rate` | `models/transformer.py` | RoPE positions in seconds instead of frames (Moirai-style) | no |
 | Rate token / relative timestamps | `network.rate_embedding`, `rate_embedding_ref`, `network.relative_timestamp` | `models/transformer.py` | a frame-rate token; timestamps relative to the window | no |
 
@@ -173,7 +172,7 @@ The defaults of `conf_missing.yaml` are not the recipe: set it with these overri
 command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
 `feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter` (now `jitter.scale`),
 `.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
-needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4); `feed_data.time_aug.real_gaps` + `.min_real` and
+needs `enabled=true`) (§4); `feed_data.time_aug.real_gaps` + `.min_real` and
 `feed_data.real_gaps_windows` are `feed_data.real_gaps.enabled` + `.min_observed_frames`, which also turns on
 `holes_on_real_gaps` (§4.3)):
 
