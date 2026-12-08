@@ -942,27 +942,49 @@ class SupervisedDataset(ParentDataset):
         return sample
 
 
+def interpolate_frames(recording, positions):
+    """recording (K, T, C) (h5 dataset or array), positions (n,) fractional recorded-frame indices, increasing ->
+    (K, n, C): each position linearly interpolated between the recorded frames around it; NaN if either of them is
+    missing, so a real gap is never filled. A position on a recorded frame takes that frame as is."""
+    lo = int(np.floor(positions[0] + 1e-9))
+    hi = int(np.ceil(positions[-1] - 1e-9))
+    raw = np.asarray(recording[:, lo: hi + 1, :], dtype=float)
+    rel = positions - lo
+    before = np.clip(np.floor(rel + 1e-9).astype(int), 0, raw.shape[1] - 1)
+    weight = rel - before
+    on_frame = weight < 1e-9
+    after = np.where(on_frame, before, np.minimum(before + 1, raw.shape[1] - 1))
+    weight = np.where(on_frame, 0., weight)[None, :, None]
+    out = (1 - weight) * raw[:, before] + weight * raw[:, after]
+    out[:, on_frame] = raw[:, before[on_frame]]   # exact recorded values (no 0 * NaN from the next frame)
+    return out
+
+
 class TimeAugDataset(ParentDataset):
     """
     feed_data.time_aug: the training windows of one config, cut afresh at every draw from its full
     recordings (the h5's fulllength_train group) instead of read from the fixed windows of 'train'.
     Each draw takes
-      - a frame-rate divisor, uniform in 1 .. FREQ // min_rate (every k-th recorded frame, never an
-        interpolated one: 50 Hz -> 50, 25, 16.7, 12.5, 10 Hz; 30 Hz -> 30, 15, 10 Hz for min_rate 10),
+      - a frame rate (rate_draw):
+          divisor      an integer divisor uniform in 1 .. FREQ // min_rate, every k-th recorded frame, never an
+                       interpolated one (50 Hz -> 50, 25, 16.7, 12.5, 10 Hz; 30 Hz -> 30, 15, 10 Hz for min_rate 10);
+          interpolate  a rate log-uniform in [min_rate, FREQ]; the crop's frames fall between recorded ones and
+                       are linearly interpolated from the two around them, NaN if either is missing (not a
+                       Chronos-2 method: Chronos-2 only crops recorded values),
       - a length, log-uniform in [min_length, max_length] frames (short windows, the tests' format,
         stay common),
-      - a start, uniform over every position where the crop's (length - 1) * divisor + 1 recorded
-        frames lie inside one unbroken stretch of a recording (the w-0-nans recordings have their
+      - a start, uniform over every position where the recorded frames the crop covers ((length - 1) * step
+        + 1, step = FREQ / rate) lie inside one unbroken stretch of a recording (the w-0-nans recordings have their
         frames with missing keypoints cut out, which leaves breaks in their time stamps).
     It has as many windows as the config's fixed training windows, so dataset sizes, train_alpha
     shares and the epoch are unchanged; a window index only keys the draw, (seed, epoch, index, copy),
     so runs are reproducible and every epoch and hole copy cuts a new crop. A crop that fits nowhere
-    (a recording shorter than its span) falls back to divisor 1, then to min_length.
+    (a recording shorter than its span) falls back to the native rate, then to min_length.
     """
     def __init__(self, file: str, dataset_constants: object, min_length: int = 60, max_length: int = 300,
                  min_rate: float = 10., seed=None, transform: list = None, skeleton_file: str = None,
                  outputdir: str = '', verbose: int = 0, real_gaps: bool = False, min_real=None,
-                 missing_weighted: bool = False, **kwargs):
+                 missing_weighted: bool = False, rate_draw: str = 'divisor', **kwargs):
         super().__init__(file=file, dataset_constants=dataset_constants, transform=transform,
                          outputdir=outputdir, skeleton_file=skeleton_file, verbose=verbose, **kwargs)
         if not self.is_lazy or 'fulllength' not in self.group_name:
@@ -970,6 +992,10 @@ class TimeAugDataset(ParentDataset):
         self.freq = float(dataset_constants.FREQ)
         self.min_length, self.max_length = int(min_length), int(max_length)
         self.max_divisor = max(1, int(self.freq / float(min_rate) + 1e-9))
+        if rate_draw not in ('divisor', 'interpolate'):
+            raise ValueError(f"feed_data.time_aug.rate_draw must be 'divisor' or 'interpolate', got {rate_draw!r}")
+        self.rate_draw = rate_draw
+        self.min_rate = min(float(min_rate), self.freq)
         self.seed = seed
         self._copy = 0
         # min_real (feed_data.real_gaps.min_observed_frames): None = a crop lies inside one unbroken stretch (every frame real).
@@ -1019,20 +1045,27 @@ class TimeAugDataset(ParentDataset):
         return super().__getitem__(index, **kwargs)
 
     def draw_crop(self, index, attempt=0):
-        """(recording position, first frame, divisor, length) of this draw of window `index`."""
+        """(recording position, first frame, step, length) of this draw of window `index`: the crop's frames are at
+        first + j * step recorded frames, j = 0 .. length - 1. step is an integer divisor (rate_draw=divisor) or
+        FREQ / rate (interpolate), and then first is fractional too."""
         # the dataset is in the key too, or windows with the same index in different datasets of a
         # group would draw the same length, rate and start position
         key = [int(self.seed), int(self.epoch.value), int(index), 11, zlib.crc32(self.dataset_origin.encode())] \
             + ([int(self._copy)] if self._copy else []) + ([13, int(attempt)] if attempt else [])
         rng = np.random.default_rng(key) if self.seed is not None else np.random.default_rng()
-        divisor = int(rng.integers(1, self.max_divisor + 1))
+        if self.rate_draw == 'divisor':
+            step = int(rng.integers(1, self.max_divisor + 1))
+        else:
+            step = self.freq / float(np.exp(rng.uniform(np.log(self.min_rate), np.log(self.freq))))
         length = int(round(np.exp(rng.uniform(np.log(self.min_length), np.log(self.max_length)))))
-        for divisor, length in ((divisor, length), (1, length), (1, self.min_length)):
-            span = (length - 1) * divisor + 1                      # recorded frames the crop covers
+        for step, length in ((step, length), (1, length), (1, self.min_length)):
+            def extent(n):   # recorded frames n crop frames cover from an integer start
+                return (n - 1) * step + 1 if isinstance(step, int) else int(np.floor((n - 1) * step + 1e-9)) + 1
+            span = extent(length)                                   # recorded frames the crop covers
             if self.min_real is None:
                 need, overhang = span, 0
             else:                                                   # recorded frames that must be real
-                need = (max(1, int(np.ceil(self.min_real * length))) - 1) * divisor + 1
+                need = extent(max(1, int(np.ceil(self.min_real * length))))
                 overhang = span - need                              # how far the crop may stick out at each end
             starts = np.where(self.seg_len >= need, self.seg_len - need + overhang + 1, 0)
             total = int(starts.sum())
@@ -1045,9 +1078,13 @@ class TimeAugDataset(ParentDataset):
         segment = int(np.searchsorted(cumulative, position, side='right'))
         a = position - (int(cumulative[segment - 1]) if segment > 0 else 0) - overhang   # crop start, may be < 0
         seg_len = int(self.seg_len[segment])
-        j0 = -(a // divisor) if a < 0 else 0                        # first crop frame inside: ceil(-a / divisor)
-        j1 = min(length - 1, (seg_len - 1 - a) // divisor)          # last crop frame inside the stretch
-        return int(self.seg_file[segment]), int(self.seg_start[segment] + a + j0 * divisor), divisor, int(j1 - j0 + 1)
+        if isinstance(step, int):
+            j0 = -(a // step) if a < 0 else 0                       # first crop frame inside: ceil(-a / step)
+            j1 = min(length - 1, (seg_len - 1 - a) // step)         # last crop frame inside the stretch
+            return int(self.seg_file[segment]), int(self.seg_start[segment] + a + j0 * step), step, int(j1 - j0 + 1)
+        j0 = int(np.ceil(-a / step - 1e-9)) if a < 0 else 0
+        j1 = min(length - 1, int(np.floor((seg_len - 1 - a) / step + 1e-9)))
+        return int(self.seg_file[segment]), float(self.seg_start[segment] + a + j0 * step), step, int(j1 - j0 + 1)
 
     def _get_sample(self, index):
         if self.h5_file is None:
@@ -1059,9 +1096,12 @@ class TimeAugDataset(ParentDataset):
         # so crops are drawn in proportion to (1 - missing share). The acceptance draw is keyed like the crop.
         need = self.min_real if self.min_real is not None else 0.75
         for attempt in range(50):
-            i_file, start, divisor, length = self.draw_crop(index, attempt)
-            raw_x = self.h5_group[f'X_{self.fulllength_key_suffixes[i_file]}'][
-                :, start: start + (length - 1) * divisor + 1: divisor, :]
+            i_file, start, step, length = self.draw_crop(index, attempt)
+            recording = self.h5_group[f'X_{self.fulllength_key_suffixes[i_file]}']
+            if isinstance(step, int):
+                raw_x = recording[:, start: start + (length - 1) * step + 1: step, :]
+            else:
+                raw_x = interpolate_frames(recording, start + step * np.arange(length))
             x = np.transpose(raw_x, (1, 0, 2))  # (K, T, C) -> (T, K, C)
             if self.missing_weighted:
                 observed = np.mean(~np.isnan(x[..., 0]))
@@ -1072,7 +1112,7 @@ class TimeAugDataset(ParentDataset):
                     break
             elif np.mean(~np.isnan(x).all(axis=(1, 2))) >= need:
                 break
-        sample = {'x': x, 'm': ~np.isnan(x), 'y': None, 'z': np.array([length]), 'frame_rate': self.freq / divisor,
+        sample = {'x': x, 'm': ~np.isnan(x), 'y': None, 'z': np.array([length]), 'frame_rate': self.freq / step,
                   'swap': 'swap_length' in self.kwargs,
                   'swap_gt': self.kwargs.get('swap_gt', np.zeros(x.shape) * np.nan)}
         self._last_index = index

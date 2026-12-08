@@ -358,7 +358,8 @@ def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode
         time_aug = dict(min_length=time_aug_cfg.min_length, max_length=time_aug_cfg.max_length,
                         min_rate=time_aug_cfg.min_rate, seed=_cfg.feed_data.transforms.add_missing.get('seed', None),
                         real_gaps=real_gaps_on, min_real=min_observed_frames,
-                        missing_weighted=real_gaps_on and bool(real_gaps_cfg.get('missing_weighted', False)))
+                        missing_weighted=real_gaps_on and bool(real_gaps_cfg.get('missing_weighted', False)),
+                        rate_draw=time_aug_cfg.get('rate_draw', 'divisor'))
 
     group_dividers = []
     for name in dataset_group:

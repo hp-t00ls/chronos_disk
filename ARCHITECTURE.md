@@ -134,7 +134,7 @@ augmentation changes zero-shot bogna by −0.5 % paper / −3 % realistic, fine-
 
 | Augmentation | Config keys | Where | What it does | In the recipe |
 |---|---|---|---|---|
-| **Random crops (Chronos-2 random start) + length + rate** | `time_aug.enabled`, `min_length`, `max_length`, `min_rate` | `TimeAugDataset.draw_crop` | per sample, independently: rate divisor `d` uniform in 1…native/`min_rate`, length log-uniform `min_length`–`max_length` frames, start **uniform over all valid positions pooled across stretches** (Chronos-2's cut point); a crop spans `(L−1)·d+1` frames. Seeded by (seed, epoch, index) | **yes** (60–240 frames, 15 Hz) |
+| **Random crops (Chronos-2 random start) + length + rate** | `time_aug.enabled`, `min_length`, `max_length`, `min_rate`, `rate_draw` | `TimeAugDataset.draw_crop` | per sample, independently: rate divisor `d` uniform in 1…native/`min_rate` (`rate_draw=divisor`; `interpolate`: any rate log-uniform in [`min_rate`, native], frames linearly interpolated, NaN next to a real gap; not a Chronos-2 method, not in the recipe), length log-uniform `min_length`–`max_length` frames, start **uniform over all valid positions pooled across stretches** (Chronos-2's cut point); a crop spans `(L−1)·d+1` frames. Seeded by (seed, epoch, index) | **yes** (60–240 frames, 15 Hz) |
 | Rate-aware time | `network.rate_aware_time`, `time_ref_rate`; test: `evaluate.model_frame_rate` | `models/transformer.py` | RoPE positions in seconds instead of frames (Moirai-style) | no |
 | Rate token / relative timestamps | `network.rate_embedding`, `rate_embedding_ref`, `network.relative_timestamp` | `models/transformer.py` | a frame-rate token; timestamps relative to the window | no |
 
