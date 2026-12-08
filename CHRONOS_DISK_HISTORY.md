@@ -326,6 +326,8 @@ input shift (metrics-affecting change 6 below).
   across rates; error flat from 90 to 240 frames (1.22–1.27). Became the recipe.
 - **ViewInvariant** (`viewinvariant=plain/fixed/oriented`): rotate the body axis onto +x (SVD), sign variants. Random
   rotation (`rotation=1`, needs `viewinvariant=none`) gave the same results, simpler: replaced it.
+  On 2026-12-08 (`efcfd08`) `fixed` (sign from the window's own motion, only on straight windows) was removed, and
+  `oriented` was renamed `smart` (same computation); `plain` and `smart` remain. `fixed` is still in `2803bdf`.
 
 ### Time
 
