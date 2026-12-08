@@ -977,7 +977,7 @@ class TimeAugDataset(ParentDataset):
         # outside is dropped (the crop is then shorter), as Chronos-2 shortens a context cut near a series' start.
         # real_gaps is read by load_datasets (which file the recordings come from), not here.
         self.min_real = None if min_real is None else float(min_real)
-        # missing_weighted (feed_data.time_aug.missing_weighted): see _get_sample
+        # missing_weighted (feed_data.real_gaps.missing_weighted): see _get_sample
         self.missing_weighted = bool(missing_weighted)
 
         # The unbroken stretches of every recording, then the padded time array is dropped (it is

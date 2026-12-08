@@ -234,6 +234,10 @@ feed_data:
     # is left out; crops are redrawn). For time_aug crops it also lets a crop run past the end of a recording as
     # long as this share of its frames lies inside it.
     min_observed_frames: 0.5
+    # time_aug crops only. true = no min_observed_frames threshold: a drawn crop is kept with probability = its
+    # share of observed keypoint-values (1 - missing share), else redrawn, so crops are drawn in proportion to how
+    # complete they are (a fully missing crop never). min_observed_frames still sets the overhang.
+    missing_weighted: false
   transforms:
     add_missing:
       pad: [1, 0]
@@ -333,9 +337,4 @@ feed_data:
     min_length: 60
     max_length: 300
     min_rate: 10
-    # missing_weighted (with real_gaps): true = no observed-share threshold on a crop's real missing values; instead a drawn crop
-    # is kept with probability = its share of observed keypoint-values (1 - missing share), else redrawn, so crops
-    # are drawn in proportion to how complete they are (a fully missing crop never). min_observed_frames still sets
-    # the overhang.
-    missing_weighted: false
   verbose: 0
