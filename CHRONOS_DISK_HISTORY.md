@@ -329,9 +329,11 @@ input shift (metrics-affecting change 6 below).
   On 2026-12-08 (`efcfd08`) `fixed` (sign from the window's own motion, only on straight windows) was removed, and
   `oriented` was renamed `smart` (same computation); `plain` and `smart` remain. `fixed` is still in `2803bdf`.
   `viewinvariant_on_observed` (added 2026-11-30, `cccba1d`) chose whether ViewInvariant ran before the holes (the
-  original DISK order: the centring and rotation also read the values about to be hidden) or after them. It was
-  removed on 2026-12-08: ViewInvariant always runs after the holes, on the observed values only. Every earlier run
-  with ViewInvariant used the original order; they are tested with the frozen code. The option is still in `2d68261`.
+  centring and rotation also read the values about to be hidden) or after them. Original DISK (`main`) ran it after
+  the holes; the first chronos_disk version (`ee85686`, 2026-06-02) moved it before them, and every chronos_disk run
+  with ViewInvariant until 2026-11-30 used that order (the key's default, false); they are tested with the frozen
+  code. It was removed on 2026-12-08: ViewInvariant always runs after the holes, on the observed values only, as in
+  original DISK. The option is still in `2d68261`.
 
 ### Time
 
