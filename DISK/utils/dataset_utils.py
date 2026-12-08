@@ -485,7 +485,14 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
             return DatasetClass(filepath, dataset_constants, **kwargs) if os.path.exists(filepath) else None
 
         if dataset_type == 'supervised':
-            train_dataset = get_npz_dataset(SupervisedDataset, f'train_dataset{suffix}.npz')
+            if real_gaps_windows is not None:
+                # feed_data.real_gaps.min_observed_frames, fixed windows: as in the h5 branch above
+                train_path = os.path.join(data_path, 'train_dataset_w-all-nans.npz')
+                if not os.path.exists(train_path):
+                    raise FileNotFoundError(f'feed_data.real_gaps needs {train_path}')
+                train_dataset = SupervisedDataset(train_path, dataset_constants, min_observed=real_gaps_windows, **kwargs)
+            else:
+                train_dataset = get_npz_dataset(SupervisedDataset, f'train_dataset{suffix}.npz')
             test_dataset = get_npz_dataset(SupervisedDataset, f'test_dataset{suffix}.npz')
             val_dataset = get_npz_dataset(SupervisedDataset, f'val_dataset{suffix}.npz')
         elif dataset_type == 'full_length':
@@ -831,8 +838,9 @@ class LazySampleStats:
         return len(self.dataset)
 
 class SupervisedDataset(ParentDataset):
-    """The fixed windows of an h5 split (60 frames, stride 30). min_observed (feed_data.real_gaps.min_observed_frames, fixed windows):
-    keep only windows with at least that share of observed frames, from the w-all-nans file."""
+    """The fixed windows of a split (60 frames, stride 30), from an h5 group or an npz file. min_observed
+    (feed_data.real_gaps.min_observed_frames, fixed windows): keep only windows with at least that share of observed frames, from
+    the w-all-nans file."""
     def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0,
                  min_observed=None, **kwargs):
         super(SupervisedDataset, self).__init__(
@@ -853,10 +861,11 @@ class SupervisedDataset(ParentDataset):
                 self.len_seq = np.full((self.X.shape[0],), self.X.shape[1])
 
             subsample = self.X[np.random.choice(self.__len__(), min(1000, self.__len__()), replace=False)].reshape((-1, self.n_keypoints, self.original_divider))
-            max_dist_bw_keypoints = np.max(list(map(pdist, subsample))) if len(subsample) > 0 else 1.0
-            
-            self.max_dataset = np.max(self.X.max(axis=(0, 1)).reshape((-1, self.original_divider)), axis=0) 
-            self.min_dataset = np.max(self.X.min(axis=(0, 1)).reshape((-1, self.original_divider)), axis=0)
+            # nan-aware: w-all-nans windows keep their real missing values as NaN
+            max_dist_bw_keypoints = np.nanmax(list(map(pdist, subsample))) if len(subsample) > 0 else 1.0
+
+            self.max_dataset = np.max(np.nanmax(self.X, axis=(0, 1)).reshape((-1, self.original_divider)), axis=0)
+            self.min_dataset = np.max(np.nanmin(self.X, axis=(0, 1)).reshape((-1, self.original_divider)), axis=0)
             self.min_per_sample = np.nanmin(self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
             self.max_per_sample = np.nanmax(self.X.reshape(self.X.shape[0], self.X.shape[1], self.n_keypoints, self.original_divider), axis=(1, 2))
         else:
@@ -892,17 +901,22 @@ class SupervisedDataset(ParentDataset):
         # least this share of the frames has an observed keypoint (a window inside a long fully-missing stretch has
         # nothing to impute). None = every window.
         self._valid = None
-        if min_observed is not None and getattr(self, 'is_lazy', False):
+        if min_observed is not None:
             keep = []
-            with h5py.File(self.file_path, 'r') as f:
-                X = f[self.group_name]['X']                       # (windows, K, T, D)
-                for a in range(0, X.shape[0], 4096):
-                    chunk = X[a:a + 4096]
-                    frame_ok = ~np.isnan(chunk).all(axis=(1, 3))  # (windows, T): any keypoint observed
-                    keep.append(np.where(frame_ok.mean(axis=1) >= float(min_observed))[0] + a)
+            if self.is_lazy:
+                with h5py.File(self.file_path, 'r') as f:
+                    X = f[self.group_name]['X']                       # (windows, K, T, D)
+                    n_windows = X.shape[0]
+                    for a in range(0, n_windows, 4096):
+                        frame_ok = ~np.isnan(X[a:a + 4096]).all(axis=(1, 3))  # (windows, T): any keypoint observed
+                        keep.append(np.where(frame_ok.mean(axis=1) >= float(min_observed))[0] + a)
+            else:
+                n_windows = self.X.shape[0]                           # (windows, T, K * D)
+                frame_ok = ~np.isnan(self.X).all(axis=2)
+                keep.append(np.where(frame_ok.mean(axis=1) >= float(min_observed))[0])
             self._valid = np.concatenate(keep) if keep else np.zeros(0, dtype=int)
-            logging.info(f'[SupervisedDataset] {self.group_name}: {len(self._valid)} of {X.shape[0]} windows have '
-                         f'>= {float(min_observed):.0%} frames observed')
+            logging.info(f'[SupervisedDataset] {self.group_name or self.file_path}: {len(self._valid)} of {n_windows} windows '
+                         f'have >= {float(min_observed):.0%} frames observed')
 
         self.kwargs = dict(min_coordinates_dataset=self.min_dataset, max_coordinates_dataset=self.max_dataset, max_dist_bw_keypoints=max_dist_bw_keypoints)
         self.kwargs.update(kwargs)
