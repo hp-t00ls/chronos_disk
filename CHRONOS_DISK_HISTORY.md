@@ -410,7 +410,8 @@ fine-tuned on bogna in full at lr 1e-3. Bogna paper test, 5 hole draws, hole see
 | rat_FM → LoRA r8 α16 (attention, out_proj) | 0.915 / 0.906 / 0.922 | 0.914 |
 | rat_FM → LoRA r4, blocks 2–3, outer layers frozen | 1.052 / 1.048 / 1.048 | 1.049 |
 
-Full fine-tuning ties training from scratch on bogna (−1 %); LoRA is worse the fewer parameters it trains.
+Full fine-tuning ties training from scratch on bogna (−1 %); LoRA is worse the fewer parameters it trains
+(`results/archive/table4_bogna.tsv`).
 Other LoRA arms (normalised units, seed 42): r4 on all blocks + head 0.033, r4 block 3 FFN only 0.039, r4 blocks 2–3
 FFN 0.036, against full fine-tuning 0.030. Full fine-tuning lr (normalised): 1e-3 0.030, 1e-4 linear 0.032,
 1e-5 linear 0.035.
@@ -481,7 +482,8 @@ Each dataset trained alone, 1000 epochs, seeds 42–44, own test set, normalised
 | rat7M (sequential split) | 0.0393 | 0.0374 | −5 % |
 | rodent3D | 0.0199 | 0.0180 | −10 % |
 
-chronos_disk beats the original DISK model on every dataset, by 5–18 %, with seed spreads below 5 %.
+chronos_disk beats the original DISK model on every dataset, by 5–18 %, with seed spreads below 5 %
+(`results/archive/disk_vs_chronos_single_dataset.tsv`).
 
 ---
 

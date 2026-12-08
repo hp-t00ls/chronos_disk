@@ -76,7 +76,7 @@ flowchart LR
 | `chronos2_exp/` | Stock Chronos-2 on DISK data (baseline, adapter). | standalone |
 | `results/plot_*.py`, `results/*.png/svg/tsv` | Slide figures, each with the script that makes it and the table it plots. | read h5 files and test outputs |
 | `results/measure_no_context_holes_training.py` | Share of scored hole values with no other keypoint visible, training vs test (whole-frame gaps question). | reads h5 files |
-| `results/archive/` | Summary tables of every test run so far (`<test>/mean_metrics_*`, `correlation_metrics_*`, `length_hole_metrics_*`; index `all_tests.tsv`, one row per test × method) and the config + losses of deleted training runs (`train/<run>/`). | read only |
+| `results/archive/` | Summary tables of every test run so far (`<test>/mean_metrics_*`, `correlation_metrics_*`, `length_hole_metrics_*`; index `all_tests.tsv`, one row per test × method; summary tables `table4_bogna.tsv`, `disk_vs_chronos_single_dataset.tsv`) and the config + losses of deleted training runs (`train/<run>/`). | read only |
 
 ### 2.4 How one training sample is built (the order matters)
 
