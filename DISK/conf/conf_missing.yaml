@@ -305,13 +305,13 @@ feed_data:
     rotation: 0
     # probability of reflecting a training window left to right (y -> -y).
     mirror: 0
-    # multiply each training window by a factor log-uniform in [1 / (1 + scale_jitter), 1 + scale_jitter],
-    # after NormalizeCube.
-    scale_jitter: 0
-    # Gaussian noise added to the coordinates given to the model in training windows (the target stays clean)
     jitter:
-      sigma: 0   # standard deviation, in NormalizeCube units (the cube is 2 wide). 0 = off
-      proba: 1   # share of the training windows that get it (1 = every window)
+      # Gaussian noise added to the coordinates given to the model (the target stays clean)
+      sigma: 0   # standard deviation, in cube units (the cube is 2 wide). 0 = off
+      proba: 1   # share of the training windows that get the noise (1 = every window)
+      # every training window multiplied by a factor log-uniform in [1 / (1 + scale), 1 + scale], after the cube.
+      # 0 = off
+      scale: 0
     # keypoints without a hole left out of training windows, so the model sees skeletons of varying
     # composition (chronos_disk only)
     drop_keypoints:

@@ -123,7 +123,7 @@ leave a window without a scale.
 | Mirror | `mirror` (proba) | `Mirror` | reflect left↔right (y → −y); keypoints keep their rows, so the result is the mirror-image animal | no (time + space arm: 0.5) |
 | Drop keypoints | `drop_keypoints.proba_keypoint`, `.proba_window` | `DropKeypoints` | leave out keypoints without holes, so skeletons vary in composition (chronos_disk only) | no (time + space arm: 0.2 / 0.3) |
 | Jitter | `jitter.sigma`, `jitter.proba` | `Jitter` | Gaussian noise of std sigma on the **input** only (target clean), in cube units, on a share proba of the windows | no |
-| Scale jitter | `scale_jitter` | `ScaleJitter` | multiply the window by a factor log-uniform in [1/(1+s), 1+s] after NormalizeCube | no |
+| Scale jitter | `jitter.scale` | `ScaleJitter` | multiply the window by a factor log-uniform in [1/(1+s), 1+s] after NormalizeCube | no |
 | Swap | `transforms.swap` | `Swap2Kp` | swap two random keypoints for a random time (robustness to identity swaps); also applies to test windows, so it sits in `transforms` | no |
 | Location | `transforms.location` | `Location` | stores where the animal is in its arena (body centre, heading) for a location embedding; not with rotation/mirror | no |
 
@@ -171,7 +171,7 @@ median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`resu
 The defaults of `conf_missing.yaml` are not the recipe: set it with these overrides (the `.hydra/overrides.yaml` of
 `results/models/chronos_disk/train/fixed_val_chronos_disk_step30_quantile_ep40_seed42_rat_FM_40_epochs/` has the full
 command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
-`feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`,
+`feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter` (now `jitter.scale`),
 `.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
 needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4); `feed_data.time_aug.real_gaps` + `.min_real` and
 `feed_data.real_gaps_windows` are `feed_data.real_gaps.enabled` + `.min_observed_frames`, which also turns on

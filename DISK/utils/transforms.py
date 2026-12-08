@@ -370,12 +370,12 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     mirror = space_aug.get('mirror', 0)
     if mirror:
         transforms.append(Mirror(proba=mirror, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
-    scale_jitter = space_aug.get('scale_jitter', 0)
+    jitter = space_aug.get('jitter') or {}
+    scale_jitter = jitter.get('scale', 0)
     if scale_jitter:
         transforms.append(ScaleJitter(max_change=scale_jitter, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
-    jitter = space_aug.get('jitter')
-    if jitter and jitter.sigma:
+    if jitter.get('sigma', 0):
         transforms.append(Jitter(sigma=jitter.sigma, window_proba=jitter.proba,
                                  proba=1, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
     drop_keypoints = space_aug.get('drop_keypoints')
