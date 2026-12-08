@@ -47,7 +47,7 @@ def normalize_cube_mode(value):
     return value
 
 
-NC_STATISTICS = ('minmax', 'z', 'body', 'local')
+NC_STATISTICS = ('minmax', 'z', 'body', 'local_minmax')
 
 
 def window_box(x, statistic):
@@ -202,16 +202,18 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
 
 def normalize_settings(_cfg):
     """feed_data.normalize as a dict. An older config has no normalize block: its keys sit in feed_data.transforms
-    under their older names (viewinvariant, normalize, normalizecube, normalizecube_stat, ...)."""
+    under their older names (viewinvariant, normalize, normalizecube, normalizecube_stat with 'local', ...)."""
     block = _cfg.feed_data.get('normalize')
     if block is not None:
         return dict(viewinvariant=block.viewinvariant, cube=block.cube, cube_stat=block.get('cube_stat', 'minmax'),
                     cube_local_seconds=block.get('cube_local_seconds', 1.0),
-                    cube_arcsinh=block.get('cube_arcsinh', False), ucla=block.get('ucla', False))
+                    cube_arcsinh=block.get('cube_arcsinh', False), per_axis=block.get('per_axis', False))
     t = _cfg.feed_data.transforms
-    return dict(viewinvariant=t.viewinvariant, cube=t.normalizecube, cube_stat=t.get('normalizecube_stat', 'minmax'),
+    stat = t.get('normalizecube_stat', 'minmax')
+    return dict(viewinvariant=t.viewinvariant, cube=t.normalizecube,
+                cube_stat='local_minmax' if stat == 'local' else stat,   # 'local' = local_minmax
                 cube_local_seconds=t.get('normalizecube_local_seconds', 1.0),
-                cube_arcsinh=t.get('normalizecube_arcsinh', False), ucla=t.get('normalize', False))
+                cube_arcsinh=t.get('normalizecube_arcsinh', False), per_axis=t.get('normalize', False))
 
 
 def active_space_aug(_cfg):
@@ -338,7 +340,7 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         transforms.append(RandomRotation(proba=rotation, divider=divider, verbose=0, outputdir=outputdir,
                                          seed=_cfg.feed_data.transforms.add_missing.get('seed', None)))
 
-    if norm['ucla']:
+    if norm['per_axis']:
         transforms.append(Normalize(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     nc_mode = normalize_cube_mode(norm['cube'])
     if nc_mode == 'global':
@@ -347,8 +349,8 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         statistic = norm['cube_stat']
         if statistic not in NC_STATISTICS:
             raise ValueError(f"feed_data.normalize.cube_stat must be one of {NC_STATISTICS}, got {statistic!r}")
-        if statistic == 'local' and nc_mode != 'window':
-            raise ValueError("feed_data.normalize.cube_stat=local is per window: it needs feed_data.normalize.cube=window")
+        if statistic == 'local_minmax' and nc_mode != 'window':
+            raise ValueError("feed_data.normalize.cube_stat=local_minmax is per window: it needs feed_data.normalize.cube=window")
         amplitude = dataset_cube_amplitude(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider,
                                            statistic) if nc_mode == 'dataset' else None
         nc_transform = NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir,
@@ -1018,7 +1020,7 @@ class NormalizeCube(Transform):
     number (dataset_cube_amplitude), so windows keep their relative size; the centring is unchanged.
     """
     def __init__(self, amplitude=None, statistic='minmax', local_seconds=1.0, **kwargs):
-        # statistic='local' (local_window_box): the centre follows the animal frame by frame (the box of the
+        # statistic='local_minmax' (local_window_box): the centre follows the animal frame by frame (the box of the
         # local_seconds around each frame), one scale per window; needs the window's frame rate (kwargs['frame_rate'])
         # and stores the per-frame centre and the scale as kwargs['nc_offset'] (T, D) and kwargs['nc_amplitude'].
         self.amplitude = amplitude
@@ -1035,10 +1037,10 @@ class NormalizeCube(Transform):
 
     def scale(self, x, **kwargs):
         """The divisor __call__ will use for window x (NaN = missing): 0 or NaN when what is visible has no extent."""
-        if self.statistic == 'local':
+        if self.statistic == 'local_minmax':
             frame_rate = float(kwargs.get('frame_rate') or 0)
             if frame_rate <= 0:
-                raise ValueError('normalizecube_stat=local needs the window frame rate (dataset FREQ)')
+                raise ValueError('cube_stat=local_minmax needs the window frame rate (dataset FREQ)')
             return local_window_box(np.asarray(x, dtype=float), int(round(self.local_seconds * frame_rate)))[1]
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
@@ -1048,10 +1050,10 @@ class NormalizeCube(Transform):
     def __call__(self, x, *args, x_supp=(), **kwargs):
         """Compute the transform"""
         # x of shape (time points, keypoints,  3)
-        if self.statistic == 'local':
+        if self.statistic == 'local_minmax':
             frame_rate = float(kwargs.get('frame_rate') or 0)
             if frame_rate <= 0:
-                raise ValueError('normalizecube_stat=local needs the window frame rate (dataset FREQ)')
+                raise ValueError('cube_stat=local_minmax needs the window frame rate (dataset FREQ)')
             offset, amplitude = local_window_box(x, int(round(self.local_seconds * frame_rate)))
             kwargs['nc_offset'], kwargs['nc_amplitude'] = offset, amplitude
             kwargs['min_sample'], kwargs['max_sample'] = window_box(x, 'minmax')   # informational only
@@ -1076,7 +1078,7 @@ class NormalizeCube(Transform):
         return x_prime, tuple(x_supp_prime), kwargs
 
     def untransform(self, x, *args, **kwargs):
-        if self.statistic == 'local':
+        if self.statistic == 'local_minmax':
             offset, amplitude = (np.asarray(v.detach().cpu().numpy() if torch.is_tensor(v) else v, dtype=np.float64)
                                  for v in (kwargs['nc_offset'], kwargs['nc_amplitude']))
             if len(x.shape) == 3:      # (T, K, D), offset (T, D), amplitude scalar

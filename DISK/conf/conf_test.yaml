@@ -61,9 +61,9 @@ feed_data:
     #   plain  front/back sign of the body axis arbitrary (the original DISK alignment)
     #   smart  sign taken from the pose, using which keypoints the dataset's own straight walks show to be in front
     viewinvariant: plain
-    # true: each axis mapped to [-1, 1] on its own (Predict-Cluster's normalize_ucla_data); distorts the
-    # animal's proportions. Runs before the cube.
-    ucla: false
+    # true: each axis mapped to [-1, 1] on its own, per window (the original DISK `normalize`, Predict-Cluster's
+    # normalize_ucla_data); distorts the animal's proportions. Runs before the cube.
+    per_axis: false
     # Scale the window into a cube (a square in 2D): same divisor on every axis, so the shape is kept.
     #   none     no scaling
     #   window   each window centred and divided by its own extent (see cube_stat)
@@ -76,10 +76,11 @@ feed_data:
     #   z       mean of the observed points, their RMS distance to it
     #   body    same centre, RMS distance of the keypoints to their own frame's centroid (the animal's size,
     #           not how far it travels)
-    #   local   (window only) the centre follows the animal: the box of cube_local_seconds around each frame;
-    #           one scale per window, the median of those boxes' extents
+    #   local_minmax  (window only) minmax on a moving window: the centre is the middle of the box of the
+    #                 cube_local_seconds around each frame; one scale per window, the median of those boxes'
+    #                 largest extents
     cube_stat: minmax
-    # cube_stat=local: the box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
+    # cube_stat=local_minmax: the moving box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
     # = 1 s), so every window is normalised with full neighbourhoods.
     cube_local_seconds: 1.0
     # true: arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
