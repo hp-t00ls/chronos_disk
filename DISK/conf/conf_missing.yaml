@@ -24,9 +24,8 @@ hydra:
 # TOCHANGE: name of the dataset, should match the folder name in `datasets`
 dataset:
   name:  # one dataset folder name; empty when dataset.group is used
-  alias: prout_FM
-  group:
-    - rodent3D_60_stride30_30Hz
+  alias: # a descriptive label for the run, used in the output dir and logs; empty = dataset.name
+  group: # a list of dataset folder names, for a multi-dataset run; empty when dataset.name is used
 
   # path from datasets folder, can be left blank if not using st_gcn as network
   skeleton_file: #INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py #example: INH_FL2_keypoints_1_60_wresiduals_stride0.5/skeleton.py
@@ -222,7 +221,19 @@ training: # a priori not to be changed
 
 
 feed_data:
+  # true: the model gets a mask channel next to the coordinates (1 = hidden: an artificial hole or a real gap),
+  # so it can tell a hidden value (filled with a placeholder) from a real one. Chronos-2 also feeds its observed mask.
   mask: true
+  # Real gaps in the TRAINING windows (validation and test keep the gap-free windows): train on the recordings WITH
+  # their real missing values (dataset_w-all-nans.h5) rather than with those frames removed. Real gaps stay masked
+  # in the input and get no loss (no ground truth), as Chronos-2 handles NaNs, and the artificial holes are drawn on
+  # these windows too. Applies to the time_aug crops when time_aug is enabled, else to the fixed windows.
+  real_gaps:
+    enabled: false
+    # Share of a window's frames that must have at least one observed keypoint (a window with fewer, mostly empty,
+    # is left out; crops are redrawn). For time_aug crops it also lets a crop run past the end of a recording as
+    # long as this share of its frames lies inside it.
+    min_observed_frames: 0.5
   transforms:
     add_missing:
       pad: [1, 0]
@@ -249,8 +260,6 @@ feed_data:
       # dropout, as MICE's span masking), of a length uniform in whole_frame_length frames. 0 = off.
       whole_frame_proba: 0
       whole_frame_length: [4, 12]
-      # holes_on_real_gaps: add holes even to windows that already have real missing values (time_aug.real_gaps)
-      holes_on_real_gaps: false
     # give the model where the animal is in its arena at each frame (body centre across the range it
     # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
     # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
@@ -324,21 +333,9 @@ feed_data:
     min_length: 60
     max_length: 300
     min_rate: 10
-    # real_gaps: cut the crops from the recordings WITH their real missing values (dataset_w-all-nans.h5) instead
-    # of the ones with those frames removed: real gaps stay masked in the input and get no loss (no ground truth),
-    # as Chronos-2 handles NaNs; recordings are no longer split at every gap. Needs add_missing.holes_on_real_gaps.
-    real_gaps: false
-    # min_real: null = a crop lies inside one unbroken stretch. A fraction (e.g. 0.75) = it may overhang a
-    # stretch's ends if at least that share of its frames is real; the outside part is dropped (shorter crop),
-    # so frames near the ends of recordings are drawn about as often as the others.
-    min_real: null
-    # missing_weighted: true = no observed-share threshold on a crop's real missing values; instead a drawn crop is
-    # kept with probability = its share of observed keypoint-values (1 - missing share), else redrawn, so crops are
-    # drawn in proportion to how complete they are (a fully missing crop never). min_real still sets the overhang.
+    # missing_weighted (with real_gaps): true = no observed-share threshold on a crop's real missing values; instead a drawn crop
+    # is kept with probability = its share of observed keypoint-values (1 - missing share), else redrawn, so crops
+    # are drawn in proportion to how complete they are (a fully missing crop never). min_observed_frames still sets
+    # the overhang.
     missing_weighted: false
-  # real_gaps_windows: without time_aug, train on the fixed windows of dataset_w-all-nans.h5 (real missing values kept,
-  # masked in the input, no loss on them) that have at least this share of frames with an observed keypoint (e.g.
-  # 0.75); validation and test keep the gap-free windows. null = the gap-free windows (w-0-nans).
-  # Needs feed_data.transforms.add_missing.holes_on_real_gaps=true.
-  real_gaps_windows: null
   verbose: 0

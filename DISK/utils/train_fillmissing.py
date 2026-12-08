@@ -282,7 +282,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
                     without clamping and scaling
     rmse : [optional, only if ground truth data_full is not None] rmse per sample
     """
-    # feed_data.time_aug.real_gaps: (N_tokens, T) 1 where the ground truth exists; the model never sees it
+    # feed_data.real_gaps: (N_tokens, T) 1 where the ground truth exists; the model never sees it
     target_mask = kwargs.pop('target_mask', None)
 
     uncertainty_estimate = None
@@ -679,7 +679,7 @@ def compute_loss(model, data_loader, n_dim, criterion_seq, cfg, device, max_step
             extra_kwargs['location'] = data_dict['location'].to(device)
         if 'frame_rate' in data_dict:
             extra_kwargs['frame_rate'] = data_dict['frame_rate'].to(device)
-        if 'target_mask' in data_dict:   # feed_data.time_aug.real_gaps: no loss where the ground truth is missing
+        if 'target_mask' in data_dict:   # feed_data.real_gaps: no loss where the ground truth is missing
             extra_kwargs['target_mask'] = data_dict['target_mask'].to(device)
         if 'batch_kp_names' in data_dict:
             extra_kwargs['batch_kp_names'] = data_dict['batch_kp_names']

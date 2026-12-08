@@ -68,7 +68,7 @@ flowchart LR
 | `DISK/utils/train_fillmissing.py` | `construct_NN_model`, `apply_model` (one forward pass, masks, target mask), losses (`_loss`, `_pinball_loss` = quantile loss, `_gaussian_nll` = mu_sigma loss, `_rmse`, per-keypoint), `feed_forward(_list)` (the input is fed as is, no time shift), `compute_loss` (validation). | ← training loops, `test_fillmissing` |
 | `DISK/models/transformer.py` | Models. chronos_disk = `AlternSTTransformer` made of `AlternSTBlock` (`TimeSelfAttention` with RoPE → `GroupSelfAttention` → FFN); input = coordinates + mask channel; optional rate-aware time (`network.rate_aware_time`), patching, LoRA targets. Also the original DISK model (`TransformerModel`). | ← `construct_NN_model`; → `transformer_utils.py` (`ChronosRMSNorm`, `ChronosRoPE`, `ChronosMHA`, `ChronosFeedForward`) |
 | `DISK/utils/utils.py` | Checkpoints (`save_checkpoint`, `load_checkpoint`), constants (`read_constant_file`, `read_constants_from_h5`), training plots. | ← everywhere |
-| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (holes, location, swap), `feed_data.normalize`, `feed_data.space_aug`, `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
+| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (holes, location, swap), `feed_data.normalize`, `feed_data.real_gaps`, `feed_data.space_aug`, `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
 | `DISK/conf/network/chronos_disk.yaml` | Model config: sizes, RoPE, `rate_aware_time`, `group_attn_mode`, LoRA (`lora.rank`, default null = full fine-tuning), `patch_size`. | idem |
 | `DISK/conf/conf_test.yaml` | Test config (`evaluate.*`). | `test_fillmissing.py` |
 | `DISK/create_dataset.py`, `create_proba_missing_files.py` | Build the h5 datasets (`dataset_w-0-nans.h5` / `w-1-nans` / `w-all-nans`) and the hole statistics (proba missing per keypoint, gap-length distribution). | offline, `conf_create_dataset.yaml`, `conf_proba_missing_files.yaml` |
@@ -147,12 +147,12 @@ Uniform random start under-draws the ends of each stretch (a frame near an edge 
 | Mechanism | Config keys | Where | What it does | In the recipe |
 |---|---|---|---|---|
 | **Artificial holes** | `add_missing.*` (`pad`, `indep_keypoints`, `files`, `seed`) | `AddMissing_LengthProba` | holes drawn from the dataset's real missingness statistics (per-keypoint probability, gap-length distribution); the loss is computed on them | **yes** |
-| Hole padding | `add_missing.pad` ([before, after]) | `AddMissing_LengthProba` | frames kept free of artificial holes: training [1, 0], paper test [1, 1]. With `holes_on_real_gaps` the pad is counted from each keypoint's own observed frames (its first pad[0] / last pad[1] observed frames are never holes), so a keypoint coming back after a real gap keeps a visible frame and no hole is ever blind | **yes** |
+| Hole padding | `add_missing.pad` ([before, after]) | `AddMissing_LengthProba` | frames kept free of artificial holes: training [1, 0], paper test [1, 1]. With real gaps the pad is counted from each keypoint's own observed frames (its first pad[0] / last pad[1] observed frames are never holes), so a keypoint coming back after a real gap keeps a visible frame and no hole is ever blind | **yes** |
 | Hole copies | `training.sampling.train_hole_copies`, `val_hole_copies` | `HoleCopiesDataset` | the same window read several times with different holes | **yes** |
 | Whole-frame gaps | `add_missing.whole_frame_proba`, `whole_frame_length` | `AddMissing_LengthProba` | one gap with every keypoint missing (MICE-style span masking), length uniform in `whole_frame_length` frames | under test (steps 31–32) |
-| **Real gaps, time-aug crops** | `time_aug.real_gaps`, `time_aug.min_real` | `load_datasets` (reads `dataset_w-all-nans.h5`), `TimeAugDataset` | crops come from recordings **with** their real NaNs: masked in the input, **no loss** (as Chronos-2); a crop may overhang a recording end as long as `min_real` of its frames are inside (Chronos-2's padding of short contexts); a crop is redrawn if < `min_real` of its frames have an observed keypoint | **yes** (pretraining, `min_real=0.5`) |
-| Real gaps, fixed windows | `feed_data.real_gaps_windows` | `SupervisedDataset(min_observed=…)` | fixed windows of w-all-nans with at least that share of observed frames (val/test stay gap-free) | **yes** (fine-tuning, 0.5) |
-| Holes on real gaps | `add_missing.holes_on_real_gaps` | `AddMissing_LengthProba.__call__` | holes are added even where real gaps exist; a draw is accepted only if (1) a hole lands on an observed value, (2) something stays visible, (3) what stays visible gives `NormalizeCube` a positive scale (`_has_scale`); after 20 failed draws one observed value is hidden | **yes** (with real gaps) |
+| **Real gaps, time-aug crops** | `feed_data.real_gaps.enabled`, `.min_observed_frames` (with `time_aug.enabled`) | `load_datasets` (reads `dataset_w-all-nans.h5`), `TimeAugDataset` | crops come from recordings **with** their real NaNs: masked in the input, **no loss** (as Chronos-2); a crop may overhang a recording end as long as `min_observed_frames` of its frames are inside (Chronos-2's padding of short contexts); a crop is redrawn if < `min_observed_frames` of its frames have an observed keypoint | **yes** (pretraining, 0.5) |
+| Real gaps, fixed windows | `feed_data.real_gaps.enabled`, `.min_observed_frames` (without `time_aug`) | `SupervisedDataset(min_observed=…)` | fixed windows of w-all-nans with at least that share of observed frames (val/test stay gap-free) | **yes** (fine-tuning, 0.5) |
+| Holes on real gaps | on with `feed_data.real_gaps.enabled` (training) or `evaluate.real_gaps` (test) | `AddMissing_LengthProba.__call__` | holes are added even where real gaps exist; a draw is accepted only if (1) a hole lands on an observed value, (2) something stays visible, (3) what stays visible gives `NormalizeCube` a positive scale (`_has_scale`); after 20 failed draws one observed value is hidden | **yes** (with real gaps) |
 
 Why real gaps matter (bogna training recordings): gap-free training keeps 62 % of the frames, in 9 831 stretches of
 median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`results/stretches_gapfree_vs_gaps_bogna.tsv`,
@@ -173,7 +173,9 @@ The defaults of `conf_missing.yaml` are not the recipe: set it with these overri
 command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
 `feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`,
 `.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
-needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4)):
+needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4); `feed_data.time_aug.real_gaps` + `.min_real` and
+`feed_data.real_gaps_windows` are `feed_data.real_gaps.enabled` + `.min_observed_frames`, which also turns on
+`holes_on_real_gaps` (§4.3)):
 
 ```
 network=chronos_disk dataset.group=[PAIRS_60_stride30_30Hz,rat7M_60_stride30_30Hz_like_in_paper,rodent3D_60_stride30_30Hz,s_DANNCE_RAT_60_stride30_50Hz]
@@ -183,16 +185,15 @@ training.sampling.val_windows=85048 training.sampling.train_hole_copies=true tra
 feed_data.normalize.viewinvariant=none feed_data.normalize.cube.scope=window feed_data.normalize.cube.mode=local
 feed_data.normalize.cube.local_seconds=1 feed_data.space_aug.enabled=true feed_data.space_aug.rotation=1
 feed_data.time_aug.enabled=true feed_data.time_aug.min_length=60 feed_data.time_aug.max_length=240 feed_data.time_aug.min_rate=15
-feed_data.time_aug.real_gaps=true feed_data.time_aug.min_real=0.5 feed_data.transforms.add_missing.holes_on_real_gaps=true
+feed_data.real_gaps.enabled=true feed_data.real_gaps.min_observed_frames=0.5
 ```
 
 - **Pretraining on rat_FM:** quantile loss on 9 levels (0.1–0.9, pinball), `viewinvariant=none`, local cube (1 s),
-  `rotation=1`, time-aug crops 60–240 frames down to 15 Hz, real gaps (`time_aug.real_gaps=true`, `min_real=0.5`,
-  `holes_on_real_gaps=true`), `training.sampling` with `train_alpha=0`, `epoch_steps=2658`, `val_windows=85048`,
+  `rotation=1`, time-aug crops 60–240 frames down to 15 Hz, real gaps (`real_gaps.enabled=true`, `min_observed_frames=0.5`), `training.sampling` with `train_alpha=0`, `epoch_steps=2658`, `val_windows=85048`,
   hole copies, `fixed_val`, seed 42. Comparisons: 40–50 epochs without early stopping (short runs, only gaps > 5 %
   count); full run: early stopping (patience 30 epochs, min_delta 3e-5).
 - **Fine-tuning on bogna:** full fine-tuning (`network.lora.rank=null`), lr 1e-4 with linear decay (Chronos-2 `fit()`
-  schedule), on real-gap windows (`real_gaps_windows=0.5`), no early stopping, 100 epochs.
+  schedule), on real-gap windows (`real_gaps.enabled=true`, `min_observed_frames=0.5`), no early stopping, 100 epochs.
 - **Output head:** quantiles + pinball loss (Chronos-2). Also in the code: `training.mu_sigma=true` (with
   `loss.type=l1`), original DISK's Gaussian head: `out_proj` gives (μ, σ) per coordinate (σ through squareplus),
   Gaussian NLL weighted by σ^β (`beta_mu_sigma`); not a Chronos-2 method, not in the recipe.

@@ -307,7 +307,9 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                 whole_frame_proba=_cfg.feed_data.transforms.add_missing.get('whole_frame_proba', 0),
                 whole_frame_length=_cfg.feed_data.transforms.add_missing.get('whole_frame_length', (4, 12)),
                 whole_frame_train_only=_cfg.feed_data.transforms.add_missing.get('whole_frame_train_only', True),
-                holes_on_real_gaps=_cfg.feed_data.transforms.add_missing.get('holes_on_real_gaps', False),
+                # windows with real gaps in use: training (feed_data.real_gaps) or the realistic test (evaluate.real_gaps)
+                holes_on_real_gaps=bool((_cfg.feed_data.get('real_gaps') or {}).get('enabled', False))
+                                   or bool((_cfg.get('evaluate') or {}).get('real_gaps', False)),
                 verbose=0, proba=1, outputdir=outputdir
             )
             transforms.append(addmissing_transform)
@@ -1277,8 +1279,8 @@ class AddMissing_LengthProba(Transform):
         self.whole_frame_proba = float(whole_frame_proba)
         self.whole_frame_length = tuple(int(v) for v in whole_frame_length)
         self.whole_frame_train_only = bool(whole_frame_train_only)
-        # holes_on_real_gaps: add the holes even when the window already has real missing values (time_aug
-        # real_gaps); False keeps the old rule (a window with any NaN gets no holes). A hole falling on a real gap
+        # holes_on_real_gaps: add the holes even when the window already has real missing values (feed_data.real_gaps,
+        # evaluate.real_gaps); False keeps the original rule (a window with any NaN gets no holes). A hole falling on a real gap
         # adds nothing (no ground truth there: the loss skips it, ParentDataset's target_mask).
         self.holes_on_real_gaps = bool(holes_on_real_gaps)   # False: also val/test windows (evaluate.whole_frame_proba)
         # seed=None (default): draw from the process-global RNG -- every epoch/worker/n_cpus

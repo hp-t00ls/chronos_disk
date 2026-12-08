@@ -416,16 +416,16 @@ def load_datasets(dataset_name, dataset_constants, suffix='', dataset_type='supe
 
         if dataset_type == 'supervised':
             if time_aug:
-                # time_aug real_gaps: the full recordings WITH their real missing values (w-all-nans): they stay
+                # feed_data.real_gaps with time_aug: the full recordings WITH their real missing values (w-all-nans): they stay
                 # NaN (masked input, no loss) instead of being cut out, so a recording is not split at every gap
                 train_path = os.path.join(data_path, 'dataset_w-all-nans.h5') if time_aug.get('real_gaps') else None
                 if train_path is not None and not os.path.exists(train_path):
-                    raise FileNotFoundError(f'feed_data.time_aug.real_gaps needs {train_path}')
+                    raise FileNotFoundError(f'feed_data.real_gaps needs {train_path}')
                 train_ds_list, train_skipped = get_h5_datasets(
                     'fulllength_train', functools.partial(TimeAugDataset, **time_aug), path=train_path)
             elif real_gaps_windows is not None:
-                # feed_data.real_gaps_windows: the fixed training windows of dataset_w-all-nans.h5 (real missing
-                # values kept: masked in the input, no loss), those with >= real_gaps_windows of frames observed;
+                # feed_data.real_gaps.min_observed_frames, fixed windows: the fixed training windows of dataset_w-all-nans.h5 (real missing
+                # values kept: masked in the input, no loss), those with >= min_observed_frames of frames observed;
                 # validation and test keep the gap-free windows
                 train_ds_list, train_skipped = get_h5_datasets(
                     'train', functools.partial(SupervisedDataset, min_observed=real_gaps_windows),
@@ -770,7 +770,7 @@ class ParentDataset(data.Dataset):
             output['scale_factor'] = torch.tensor([self.kwargs['scale_factor']], dtype=torch.float)
 
         if x_supp is not None and len(x_supp) > 0:
-            # target_mask: 1 where the ground truth exists. Real missing values (feed_data.time_aug.real_gaps) are
+            # target_mask: 1 where the ground truth exists. Real missing values (feed_data.real_gaps) are
             # NaN in the target too: they stay masked in the input (mask_holes) but get no loss; NaN -> 0 here.
             # Training splits only: validation and test targets are unchanged.
             if str(self.split).endswith('train'):
@@ -831,7 +831,7 @@ class LazySampleStats:
         return len(self.dataset)
 
 class SupervisedDataset(ParentDataset):
-    """The fixed windows of an h5 split (60 frames, stride 30). min_observed (feed_data.real_gaps_windows):
+    """The fixed windows of an h5 split (60 frames, stride 30). min_observed (feed_data.real_gaps.min_observed_frames, fixed windows):
     keep only windows with at least that share of observed frames, from the w-all-nans file."""
     def __init__(self, file: str, dataset_constants: object, transform: list = None, skeleton_file: str = None, outputdir: str = '', verbose: int = 0,
                  min_observed=None, **kwargs):
@@ -888,7 +888,7 @@ class SupervisedDataset(ParentDataset):
             self.min_per_sample = LazySampleStats(self, 'min')
             self.max_per_sample = LazySampleStats(self, 'max')
 
-        # min_observed (feed_data.real_gaps_windows): windows with real missing values are kept, but only those where at
+        # min_observed (feed_data.real_gaps.min_observed_frames, fixed windows): windows with real missing values are kept, but only those where at
         # least this share of the frames has an observed keypoint (a window inside a long fully-missing stretch has
         # nothing to impute). None = every window.
         self._valid = None
@@ -972,7 +972,7 @@ class TimeAugDataset(ParentDataset):
         self.max_divisor = max(1, int(self.freq / float(min_rate) + 1e-9))
         self.seed = seed
         self._copy = 0
-        # min_real (feed_data.time_aug.min_real): None = a crop lies inside one unbroken stretch (every frame real).
+        # min_real (feed_data.real_gaps.min_observed_frames): None = a crop lies inside one unbroken stretch (every frame real).
         # A fraction f = the crop may overhang the stretch's ends as long as >= f of its frames are real; the part
         # outside is dropped (the crop is then shorter), as Chronos-2 shortens a context cut near a series' start.
         # real_gaps is read by load_datasets (which file the recordings come from), not here.
@@ -1443,7 +1443,7 @@ def chronos_collate_fn(samples, max_divider=None):
     batch_max_divider = max_divider if max_divider is not None else max(s['X'].shape[-1] for s in samples)
     x_supp_rows, orig_mask_rows, channel_mask_rows = [], [], []
     location_rows = []
-    target_mask_rows = []  # one per keypoint-row: 1 where the ground truth exists (time_aug real_gaps)
+    target_mask_rows = []  # one per keypoint-row: 1 where the ground truth exists (feed_data.real_gaps)
     frame_rate_rows = []   # one per keypoint-row: the window's frames per second (network.rate_aware_time)
     batch_kp_names = []
     batch_dataset_names = []  # one entry per keypoint-row, mirrors batch_kp_names

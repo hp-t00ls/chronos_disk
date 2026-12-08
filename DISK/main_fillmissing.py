@@ -348,12 +348,16 @@ def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode
         skeleton_file_path = None
 
     # feed_data.time_aug: training windows cut afresh from the full recordings (TimeAugDataset)
+    # feed_data.real_gaps: on the time_aug crops when time_aug is enabled, else on the fixed windows
     time_aug_cfg = _cfg.feed_data.get('time_aug', None)
+    real_gaps_cfg = _cfg.feed_data.get('real_gaps', None) or {}
+    real_gaps_on = bool(real_gaps_cfg.get('enabled', False))
+    min_observed_frames = real_gaps_cfg.get('min_observed_frames', None) if real_gaps_on else None
     time_aug = None
     if time_aug_cfg is not None and time_aug_cfg.get('enabled', False):
         time_aug = dict(min_length=time_aug_cfg.min_length, max_length=time_aug_cfg.max_length,
                         min_rate=time_aug_cfg.min_rate, seed=_cfg.feed_data.transforms.add_missing.get('seed', None),
-                        real_gaps=bool(time_aug_cfg.get('real_gaps', False)), min_real=time_aug_cfg.get('min_real', None),
+                        real_gaps=real_gaps_on, min_real=min_observed_frames,
                         missing_weighted=bool(time_aug_cfg.get('missing_weighted', False)))
 
     group_dividers = []
@@ -445,7 +449,7 @@ def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode
             verbose=_cfg.feed_data.verbose,
             file_format=actual_format,
             time_aug=time_aug,
-            real_gaps_windows=_cfg.feed_data.get('real_gaps_windows', None),
+            real_gaps_windows=min_observed_frames if time_aug is None else None,
         )
         # Only append valid datasets (filters out missing splits)
         if tr_ds is not None:
@@ -1322,7 +1326,7 @@ def my_app(_cfg: DictConfig) -> None:
                 extra_kwargs['location'] = data_dict['location'].to(device)
             if 'frame_rate' in data_dict:
                 extra_kwargs['frame_rate'] = data_dict['frame_rate'].to(device)
-            if 'target_mask' in data_dict:   # feed_data.time_aug.real_gaps: no loss where the ground truth is missing
+            if 'target_mask' in data_dict:   # feed_data.real_gaps: no loss where the ground truth is missing
                 extra_kwargs['target_mask'] = data_dict['target_mask'].to(device)
             # ADD THIS LINE:
             if 'batch_kp_names' in data_dict:

@@ -22,7 +22,7 @@ dataset:
   skeleton_file: #DF3D_keypoints_60_stride5/skeleton.py # Mocap_keypoints_60_stride30_new/skeleton.py #TM_pulledxp_freq300_300stride25_new/skeleton.py
 
 feed_data:
-  mask: true
+  mask: true  # the mask channel, as the checkpoint was trained (see conf_missing.yaml)
   transforms:
     add_missing:
       pad:
@@ -129,8 +129,8 @@ evaluate:
   # Multiply every hole length by this (the spacing between holes unchanged): longer dropouts. 1 = as the dataset.
   gap_scale: 1
   # real_gaps: test windows from the recordings WITH their real missing values (dataset_w-all-nans.h5); real gaps
-  # are masked in the input and never scored, only holes on observed values are. Needs
-  # ++feed_data.transforms.add_missing.holes_on_real_gaps=true (otherwise windows with a gap get no holes).
+  # are masked in the input and never scored, only holes on observed values are (the holes are drawn on windows
+  # with real gaps too).
   real_gaps: false
   # frame rate given to the model instead of the data's own (network.rate_aware_time / rate_embedding models; null =
   # the data's). For rate_embedding: label bogna's 60 Hz windows as 30 or 50 Hz to see how much the model relies on it.
