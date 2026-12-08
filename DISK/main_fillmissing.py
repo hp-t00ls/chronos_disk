@@ -520,7 +520,7 @@ def build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, va
     # balanced pass) leaves the epoch -- hence early-stopping patience in steps -- and the val set alone.
     epoch_steps = sampling_cfg.get('epoch_steps', None) if sampling_on else None
     val_windows = sampling_cfg.get('val_windows', None) if sampling_on else None
-    # train_hole_copies / val_hole_copies; runs from before the split have one hole_copies for both
+    # train_hole_copies / val_hole_copies; an older config's single hole_copies key sets both
     legacy_hole_copies = bool(sampling_cfg.get('hole_copies', False))
     train_hole_copies = bool(sampling_cfg.get('train_hole_copies', legacy_hole_copies)) if sampling_on else False
     val_hole_copies = bool(sampling_cfg.get('val_hole_copies', legacy_hole_copies)) if sampling_on else False

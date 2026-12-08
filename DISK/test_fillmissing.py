@@ -50,7 +50,7 @@ def window_rmse(output, full_data, mask_holes):
     per-hole rows of the results keep their own pooling (one hole at a time) -- same squared error
     per keypoint, finer breakdown."""
     # A window with nothing scored (evaluate.real_gaps: a window inside a stretch where every keypoint is missing)
-    # gets NaN instead of stopping the test; otherwise every window has holes, as before.
+    # gets NaN instead of stopping the test; otherwise every window has holes.
     scored = mask_holes.reshape(mask_holes.shape[0], -1).sum(axis=1) > 0
     out = np.full(full_data.shape[0], np.nan)
     if scored.any():

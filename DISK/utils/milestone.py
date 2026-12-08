@@ -57,7 +57,7 @@ def _val_sampling(cfg):
             (sampling.get('val_fraction', None) is None and sampling.get('val_windows', None) is None):
         return None
     # The val budget depends on train_alpha (the balanced pass), its split on val_alpha (null =
-    # train_alpha). Runs from before the split into train_alpha/val_alpha have a single 'alpha'.
+    # train_alpha). An older config has a single 'alpha' for both.
     train_alpha = sampling.get('train_alpha', sampling.get('alpha', None))
     val_alpha = sampling.get('val_alpha', None)
     val_alpha = train_alpha if val_alpha is None else val_alpha

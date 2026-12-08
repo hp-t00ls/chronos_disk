@@ -193,10 +193,9 @@ def resolve_group_attn_mode(network_cfg) -> str:
     """network.group_attn_mode: how the group-attention sublayer delimits its groups (see
     conf/network/chronos_disk.yaml for what each value does).
 
-    Configs saved before this key existed carry the boolean network.use_group_attn instead, so when
-    group_attn_mode is absent False maps to 'fixed_k' and anything else to 'multivariate' --
-    silently defaulting those runs to 'multivariate' would flip every run trained with False into
-    the other mode."""
+    An older config carries the boolean network.use_group_attn instead: when group_attn_mode is absent,
+    False maps to 'fixed_k' and anything else to 'multivariate', so such a model is rebuilt in the mode it
+    was trained with."""
     mode = network_cfg.get('group_attn_mode', None)
     if mode is None:
         return 'multivariate' if network_cfg.get('use_group_attn', True) else 'fixed_k'
@@ -270,7 +269,7 @@ class AlternSTBlock(nn.Module):
         BK, T_, D = x.shape
 
         # 1. TIME ATTENTION. position_scale (BK,): network.rate_aware_time, RoPE positions in units of
-        # 1 / network.time_ref_rate seconds instead of frames; None = frame indices (every run before)
+        # 1 / network.time_ref_rate seconds instead of frames; None = frame indices
         position_ids = torch.arange(T, dtype=torch.long, device=x.device).unsqueeze(0).expand(BK, T)
         if position_scale is not None:
             position_ids = position_ids.to(position_scale.dtype) * position_scale[:, None]
@@ -596,7 +595,7 @@ class AlternSTTransformer(nn.Module):
 
 
     def _init_weights(self, mode: str = 'xavier', factor: float = 0.05) -> None:
-        """network.init. xavier: every weight matrix Xavier-uniform (every run before this option).
+        """network.init. xavier: every weight matrix Xavier-uniform (the original DISK init).
         chronos2: Chronos2Model._init_weights (Mesh TensorFlow / T5), layer type by layer type, with
         network.init_factor (Chronos-2's initializer_factor, 0.05): norm weights = factor; attention
         q ~ N(0, factor / sqrt(d_model * head_dim)) -- the 1/sqrt(head_dim) the scores are NOT scaled by

@@ -290,8 +290,7 @@ def apply_model(model, input_tensor_with_holes, mask_holes, n_dim, cfg,
 
     # training.bf16: the model's forward runs under bf16 autocast (weights stay fp32; on a transformer
     # without an attention mask, SDPA can then pick FlashAttention). Its outputs are cast back to fp32
-    # here, so the loss, RMSE and every caller downstream see fp32 as before. Missing from the configs
-    # of models trained before the flag existed -> fp32.
+    # here, so the loss, RMSE and every caller downstream see fp32. Absent from a config -> fp32.
     bf16 = cfg.training.get('bf16', False)
     def forward(*args, **model_kwargs):
         with torch.autocast(input_tensor_with_holes.device.type, dtype=torch.bfloat16, enabled=bf16):

@@ -772,7 +772,7 @@ class ParentDataset(data.Dataset):
         if x_supp is not None and len(x_supp) > 0:
             # target_mask: 1 where the ground truth exists. Real missing values (feed_data.time_aug.real_gaps) are
             # NaN in the target too: they stay masked in the input (mask_holes) but get no loss; NaN -> 0 here.
-            # Training splits only: validation and test keep their targets exactly as before.
+            # Training splits only: validation and test targets are unchanged.
             if str(self.split).endswith('train'):
                 target_missing = np.isnan(x_supp[0]).any(axis=-1)
                 output['target_mask'] = torch.from_numpy(~target_missing).type(torch.int)
@@ -890,7 +890,7 @@ class SupervisedDataset(ParentDataset):
 
         # min_observed (feed_data.real_gaps_windows): windows with real missing values are kept, but only those where at
         # least this share of the frames has an observed keypoint (a window inside a long fully-missing stretch has
-        # nothing to impute). None = every window, as before.
+        # nothing to impute). None = every window.
         self._valid = None
         if min_observed is not None and getattr(self, 'is_lazy', False):
             keep = []

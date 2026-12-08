@@ -12,10 +12,10 @@ layer_norm_eps: 1e-6
 use_rope: True
 # RMSNorm over each head's queries and keys before the scores (QK-norm). The scores are not scaled by
 # 1/sqrt(head_dim), as in Chronos-2/T5, so without it the query/key weights can grow until the softmax
-# saturates: long runs with normalizecube_stat=body diverged that way in the first block's time attention.
-# false = Chronos-2's attention (and every checkpoint trained before this option).
+# saturates (seen with normalizecube_stat=body, in the first block's time attention).
+# false = Chronos-2's attention.
 qk_norm: false
-# Weight initialisation. xavier: every weight matrix Xavier-uniform (every run before this option).
+# Weight initialisation. xavier: every weight matrix Xavier-uniform (the original DISK init).
 # chronos2: Chronos-2's own (T5 / Mesh TensorFlow) init, scaled by init_factor (Chronos-2's
 # initializer_factor): its attention scores are not scaled by 1/sqrt(head_dim), and this init is what
 # compensates (queries start ~1/sqrt(head_dim) smaller); with xavier the initial scores are ~1600x larger.
@@ -56,9 +56,8 @@ tf32: true
 #                  still built (same param count), but with a single key per group the q/k projections
 #                  get a negligible gradient (~1e-8 of the value/output ones', measured); only those
 #                  two learn.
-# Runs saved before this key existed carry the boolean use_group_attn instead (false -> fixed_k, else
-# multivariate), and runs saved with the earlier spelling group_id_mask read as multivariate; see
-# resolve_group_attn_mode in models/transformer.py.
+# An older config's boolean use_group_attn is read as fixed_k (false) or multivariate, and the spelling
+# group_id_mask as multivariate; see resolve_group_attn_mode in models/transformer.py.
 group_attn_mode: 'multivariate'  # 'multivariate', 'fixed_k', or 'univariate'
 # How 'multivariate' / 'univariate' group attention is computed -- the same output either way:
 # false (default): the groups of each size gathered into one attention, so only the sum(K^2)

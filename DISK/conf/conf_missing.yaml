@@ -44,9 +44,9 @@ training: # a priori not to be changed
   # from experience, learning rate of 0.0001 is better for GRU and 0.001 for transformer
   learning_rate: 0.001
   # Gradient clipping: the gradient's L2 norm over the trained parameters is scaled down to at most this
-  # before every optimizer step. 25 is what every run used before this option existed (practically no
-  # clipping); Chronos-2 fits with Hugging Face Trainer's default, 1.0. Each epoch logs the norm's
-  # median and max before clipping and how often it was clipped.
+  # before every optimizer step. 25 is the original DISK value; it caps most steps of early pretraining.
+  # Chronos-2 fits with Hugging Face Trainer's default, 1.0 (its loss is a mean, on another scale).
+  # Each epoch logs the norm's median and max before clipping and how often it was clipped.
   max_grad_norm: 25
   seed: 42
   # true: the model's forward runs in bf16 mixed precision (torch.autocast; weights, loss and metrics
@@ -91,7 +91,7 @@ training: # a priori not to be changed
   # estimate scaled linearly from one stale measurement gets less accurate the further N drifts
   # from the row count that was actually measured. Re-measuring periodically recalibrates
   # against that drift instead of compounding it for the whole run. 0 or null falls back to a
-  # single measurement on step 1, same as before.
+  # single measurement on step 1.
   # Only actually takes effect on a multi-skeleton run (dataset.group with more than one
   # dataset, or dataset.alias set -- see is_multi_skeleton in main_fillmissing.py): that's the
   # only case where N can differ between batches at all. A single-dataset run's N is exactly
@@ -149,7 +149,7 @@ training: # a priori not to be changed
     # val_hole_copies: a dataset whose val share asks for more windows than it has (a small one,
     # up-weighted by val_alpha) reads its windows again up to exactly its target, each copy with its
     # own fixed holes, so it reaches its share of the eval RMSE instead of stopping at its size.
-    # (Runs from before this split have a single hole_copies, meaning both.)
+    # (An older config's single hole_copies key sets both.)
     train_hole_copies: false
     val_hole_copies: false
     # Cap on the repeats balancing creates in training: at most this % of a dataset's draws per epoch
@@ -163,13 +163,13 @@ training: # a priori not to be changed
   # true: every eval scores the val windows with the SAME holes (the val set stays at epoch 0), so
   # eval-RMSE differences between epochs and between runs reflect the models only -- needed for
   # checkpoint selection and run comparisons to be reliable. false: val holes are redrawn every
-  # epoch like train holes (the behaviour of runs trained before this flag existed). Holes are
+  # epoch like train holes. Holes are
   # only reproducible with feed_data.transforms.add_missing.seed set.
   fixed_val: true
 
   # min_delta-based early stopping (the standard Keras/Lightning EarlyStopping recipe).
-  # Disabled by default -- when enabled=false, training behaves exactly as before (fixed
-  # training.epochs, best checkpoint = raw lowest ave_rmse_eval). When enabled=true, the raw
+  # Disabled by default: enabled=false trains the fixed training.epochs, best checkpoint = raw lowest
+  # ave_rmse_eval. When enabled=true, the raw
   # per-epoch ave_rmse_eval -- RMSE, not the training loss -- is compared directly against the
   # best value seen so far: an improvement of at least min_delta counts as "new best" (resets
   # patience and wins the checkpoint slot), anything smaller doesn't. RMSE, not loss, because
@@ -240,8 +240,7 @@ feed_data:
        # - ${dataset.name}/proba_missing_set_keypoints.csv
        # - ${dataset.name}/proba_missing_length_set_keypoints.csv
       n_distinct_missing: null  # if int, n_distinct keypoints being missing in the sample, if None, will be inferred from the files above
-      # null (default): holes are drawn from the uncontrolled global RNG, as before this option
-      # existed. Set to an int to make the holes (and, if training.seed is also set, the batch
+      # null (default): holes are drawn from the uncontrolled global RNG. Set to an int to make the holes (and, if training.seed is also set, the batch
       # order) a function of (this seed, epoch-within-this-run, sample index) instead of
       # n_cpus/batch_size/what-ran-before -- e.g. to compare a from-scratch run against a
       # fine-tune resumed from a checkpoint on the same dataset epoch-for-epoch.
@@ -260,8 +259,8 @@ feed_data:
     # the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
     # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
-    # on real data. false: before them (all runs up to step26), which lets the centring and rotation
-    # read the values the model has to impute. A checkpoint can be tested either way.
+    # on real data. false: before them, which lets the centring and rotation read the values the model
+    # has to impute. A checkpoint can be tested either way.
     viewinvariant_on_observed: true
     # probability of rotating a training window by a uniform random angle about the vertical axis
     # (BehaVERT-style augmentation; val/test untouched). 0 = off. Needs viewinvariant: none.
@@ -334,7 +333,7 @@ feed_data:
     missing_weighted: false
   # real_gaps_windows: without time_aug, train on the fixed windows of dataset_w-all-nans.h5 (real missing values kept,
   # masked in the input, no loss on them) that have at least this share of frames with an observed keypoint (e.g.
-  # 0.75); validation and test keep the gap-free windows. null = the gap-free windows (w-0-nans), as before.
+  # 0.75); validation and test keep the gap-free windows. null = the gap-free windows (w-0-nans).
   # Needs feed_data.transforms.add_missing.holes_on_real_gaps=true.
   real_gaps_windows: null
   verbose: 0

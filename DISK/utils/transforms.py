@@ -221,7 +221,7 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
             vi_kwargs['frontness'] = dataset_frontness(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider)
         vi_transform = vi_class(proba=1, divider=divider, verbose=0, outputdir=outputdir, **vi_kwargs)
     # viewinvariant_on_observed: true -> ViewInvariant runs after the holes are drawn, so its centring and
-    # rotation see only the coordinates the model is given; false -> before (every run up to step26), when
+    # rotation see only the coordinates the model is given; false -> before, when
     # the middle frame's barycentre, body axis and front/back sign also read the values about to be hidden.
     vi_on_observed = _cfg.feed_data.transforms.get('viewinvariant_on_observed', False)
     if vi_mode != 'none' and not vi_on_observed:
@@ -280,7 +280,7 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         else:
             n_distinct_missing = None
 
-        # None (default) reproduces today's behaviour: an uncontrolled draw every call. Set to
+        # None (default): an uncontrolled draw every call. Set to
         # make holes a function of (seed, epoch, sample index) -- see AddMissing_LengthProba.
         add_missing_seed = _cfg.feed_data.transforms.add_missing.get('seed', None)
 
@@ -1320,8 +1320,8 @@ class AddMissing_LengthProba(Transform):
         # real_gaps); False keeps the old rule (a window with any NaN gets no holes). A hole falling on a real gap
         # adds nothing (no ground truth there: the loss skips it, ParentDataset's target_mask).
         self.holes_on_real_gaps = bool(holes_on_real_gaps)   # False: also val/test windows (evaluate.whole_frame_proba)
-        # seed=None (default): draw from the process-global RNG, same as before this option
-        # existed -- every epoch/worker/n_cpus combination gets a different, uncontrolled draw.
+        # seed=None (default): draw from the process-global RNG -- every epoch/worker/n_cpus
+        # combination gets a different, uncontrolled draw.
         # seed=<int>: holes become a pure function of (seed, epoch, sample index), so they no
         # longer depend on worker count, batch size, or how many DataLoader iterators were
         # created before this one. See __call__ for how epoch/index reach here.
@@ -1359,7 +1359,7 @@ class AddMissing_LengthProba(Transform):
         # pad counted from each keypoint's own observed frames, not from the window edges: its first pad[0] and last
         # pad[1] observed frames are never holes. A keypoint coming back after a real gap keeps a visible frame, so no
         # hole is ever blind (a keypoint with data in the window always keeps one frame). Without real gaps the first
-        # observed frame is frame 0, which the window pad already protects: same holes as before.
+        # observed frame is frame 0, which the window pad already protects.
         protected = np.zeros_like(observed)
         for k in range(observed.shape[1]):
             frames = np.flatnonzero(observed[:, k])
@@ -1405,12 +1405,12 @@ class AddMissing_LengthProba(Transform):
         # right after a checkpoint load -- see ParentDataset.set_epoch), and 'index' arrives via
         # kwargs (ParentDataset.__getitem__). That makes the draw depend only on what sample is
         # being asked for and how far into this run's training it is, not on n_cpus, batch_size,
-        # or how many other DataLoader iterators happened to run first. seed=None keeps today's
-        # behaviour: a fresh, uncontrolled draw every call.
+        # or how many other DataLoader iterators happened to run first. seed=None: a fresh,
+        # uncontrolled draw every call.
         epoch = kwargs.get('epoch', 0)
         index = kwargs.get('index', 0)
         # copy > 0: a window read again with its own holes (HoleCopiesDataset,
-        # training.sampling.train_hole_copies / val_hole_copies); copy 0 keeps the key every run has always used.
+        # training.sampling.train_hole_copies / val_hole_copies); copy 0 uses the plain (seed, epoch, index) key.
         copy = kwargs.get('copy', 0)
         rng = np.random.default_rng([int(self.seed), int(epoch), int(index)] + ([2, int(copy)] if copy else [])
                                     + ([3, int(hole_attempt)] if hole_attempt else [])) \

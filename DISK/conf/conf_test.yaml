@@ -56,8 +56,8 @@ feed_data:
     # the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
     # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
-    # on real data. false: before them (all runs up to step26), which lets the centring and rotation
-    # read the values the model has to impute. A checkpoint can be tested either way.
+    # on real data. false: before them, which lets the centring and rotation read the values the model
+    # has to impute. A checkpoint can be tested either way.
     viewinvariant_on_observed: true
     # training-only augmentation (never applied to test windows); here so auto_test can forward it
     rotation: 0
