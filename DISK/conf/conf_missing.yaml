@@ -332,5 +332,8 @@ feed_data:
     enabled: false
     min_length: 60
     max_length: 300
+    # The frame rate is divided by an integer d drawn uniformly in 1 .. floor(native rate / min_rate): every d-th
+    # recorded frame is kept. Uniform over d, not over Hz: a 50 Hz dataset with min_rate 15 gets 50, 25 or 16.7 Hz
+    # (a third each), a 30 Hz one 30 or 15 Hz. A crop that does not fit at its rate is redrawn at the native rate.
     min_rate: 10
   verbose: 0
