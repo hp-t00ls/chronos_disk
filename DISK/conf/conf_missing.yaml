@@ -337,8 +337,11 @@ feed_data:
     #   divisor      the native rate divided by an integer d uniform in 1 .. floor(native / min_rate), every d-th
     #                recorded frame kept, nothing interpolated (Chronos-2 only crops recorded values). Uniform over
     #                d, not over Hz: a 50 Hz dataset with min_rate 15 gets 50, 25 or 16.7 Hz, a third each.
-    #   interpolate  any rate, log-uniform in [min_rate, native]; frames between recorded ones are linearly
-    #                interpolated, NaN if a neighbouring recorded value is missing. Not a Chronos-2 method.
+    #   interpolate  any rate, log-uniform in [min_rate, native * max_upsample]; frames between recorded ones are
+    #                linearly interpolated, NaN if a neighbouring recorded value is missing. Not a Chronos-2 method.
     # A crop that does not fit at its rate is redrawn at the native rate.
     rate_draw: divisor
+    # rate_draw=interpolate: highest rate as a multiple of each dataset's own (1 = no upsampling). Relative, so each
+    # interpolated frame stays close to a recorded one: 1.2 gives up to 60 Hz from 50 Hz but only 36 Hz from 30 Hz.
+    max_upsample: 1
   verbose: 0

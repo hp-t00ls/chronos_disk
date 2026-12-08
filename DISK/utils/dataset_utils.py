@@ -968,9 +968,10 @@ class TimeAugDataset(ParentDataset):
       - a frame rate (rate_draw):
           divisor      an integer divisor uniform in 1 .. FREQ // min_rate, every k-th recorded frame, never an
                        interpolated one (50 Hz -> 50, 25, 16.7, 12.5, 10 Hz; 30 Hz -> 30, 15, 10 Hz for min_rate 10);
-          interpolate  a rate log-uniform in [min_rate, FREQ]; the crop's frames fall between recorded ones and
-                       are linearly interpolated from the two around them, NaN if either is missing (not a
-                       Chronos-2 method: Chronos-2 only crops recorded values),
+          interpolate  a rate log-uniform in [min_rate, FREQ * max_upsample]; the crop's frames fall between
+                       recorded ones and are linearly interpolated from the two around them, NaN if either is
+                       missing (not a Chronos-2 method: Chronos-2 only crops recorded values). max_upsample > 1
+                       also gives rates above the recording's (e.g. 1.2: up to 60 Hz from 50 Hz, 36 Hz from 30 Hz),
       - a length, log-uniform in [min_length, max_length] frames (short windows, the tests' format,
         stay common),
       - a start, uniform over every position where the recorded frames the crop covers ((length - 1) * step
@@ -984,7 +985,7 @@ class TimeAugDataset(ParentDataset):
     def __init__(self, file: str, dataset_constants: object, min_length: int = 60, max_length: int = 300,
                  min_rate: float = 10., seed=None, transform: list = None, skeleton_file: str = None,
                  outputdir: str = '', verbose: int = 0, real_gaps: bool = False, min_real=None,
-                 missing_weighted: bool = False, rate_draw: str = 'divisor', **kwargs):
+                 missing_weighted: bool = False, rate_draw: str = 'divisor', max_upsample: float = 1., **kwargs):
         super().__init__(file=file, dataset_constants=dataset_constants, transform=transform,
                          outputdir=outputdir, skeleton_file=skeleton_file, verbose=verbose, **kwargs)
         if not self.is_lazy or 'fulllength' not in self.group_name:
@@ -994,8 +995,12 @@ class TimeAugDataset(ParentDataset):
         self.max_divisor = max(1, int(self.freq / float(min_rate) + 1e-9))
         if rate_draw not in ('divisor', 'interpolate'):
             raise ValueError(f"feed_data.time_aug.rate_draw must be 'divisor' or 'interpolate', got {rate_draw!r}")
+        if float(max_upsample) < 1 or (float(max_upsample) > 1 and rate_draw != 'interpolate'):
+            raise ValueError(f'feed_data.time_aug.max_upsample must be >= 1, and > 1 only with rate_draw=interpolate '
+                             f'(got {max_upsample} with {rate_draw})')
         self.rate_draw = rate_draw
         self.min_rate = min(float(min_rate), self.freq)
+        self.max_rate = self.freq * float(max_upsample)
         self.seed = seed
         self._copy = 0
         # min_real (feed_data.real_gaps.min_observed_frames): None = a crop lies inside one unbroken stretch (every frame real).
@@ -1056,7 +1061,7 @@ class TimeAugDataset(ParentDataset):
         if self.rate_draw == 'divisor':
             step = int(rng.integers(1, self.max_divisor + 1))
         else:
-            step = self.freq / float(np.exp(rng.uniform(np.log(self.min_rate), np.log(self.freq))))
+            step = self.freq / float(np.exp(rng.uniform(np.log(self.min_rate), np.log(self.max_rate))))
         length = int(round(np.exp(rng.uniform(np.log(self.min_length), np.log(self.max_length)))))
         for step, length in ((step, length), (1, length), (1, self.min_length)):
             def extent(n):   # recorded frames n crop frames cover from an integer start
