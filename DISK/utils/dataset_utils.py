@@ -705,7 +705,7 @@ class ParentDataset(data.Dataset):
                             'frame_rate': sample.get('frame_rate', self.frame_rate),  # normalizecube_stat=local
                             'copy': kwargs.get('copy', 0),  # HoleCopiesDataset: which hole draw of this window
                             'split': self.split,
-                            'keypoints': self.keypoint_names,  # of this skeleton, for ViewInvariant_oriented
+                            'keypoints': self.keypoint_names,  # of this skeleton, for ViewInvariant_smart
                             'verbose_sample': verbose_sample,
                             'fillvalue_coordinates': 0,
                             'skeleton_graph': self.skeleton_graph})

@@ -105,7 +105,7 @@ flowchart LR
 | min-max window cube | `normalizecube_stat=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
 | body / z scale, dataset cube | `normalizecube_stat=body` / `z`, `normalizecube=dataset` | scale from the body length / z-score; one cube per dataset | no |
 | arcsinh | `normalizecube_arcsinh` | compress large values after the cube | no |
-| ViewInvariant | `viewinvariant=plain/fixed/oriented/none` (default `plain`), `viewinvariant_on_observed` | rotate the body axis onto +x (SVD), sign variants | no (`none`; random rotation instead) |
+| ViewInvariant | `viewinvariant=plain/smart/none` (default `plain`), `viewinvariant_on_observed` | centre on the middle frame and rotate its body axis (SVD) onto +x; `plain`: front/back sign arbitrary (original DISK); `smart`: sign from the pose, using which keypoints each dataset's straight walks show to be in front | no (`none`; random rotation instead) |
 
 `NormalizeCube.scale(x)` returns the divisor it will use; `AddMissing_LengthProba` uses it (§4.3) so holes never
 leave a window without a scale.

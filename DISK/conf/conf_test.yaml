@@ -49,11 +49,9 @@ feed_data:
       # already guarantees identical holes across those models without needing this.
       seed: null
     # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
-    # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
-    # from the window's direction of motion when it is straight enough (a minority of windows).
-    # oriented: ViewInvariant_oriented, the sign taken on every window from its pose, using which
-    # keypoints the dataset's own straight walks show to be in front. Evaluate a checkpoint with
-    # the mode it was trained with (auto_test forwards it).
+    # original DISK normalisation; true = plain, false = none). smart: ViewInvariant_smart, the sign
+    # taken on every window from its pose, using which keypoints the dataset's own straight walks show
+    # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
     # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
     # on real data. false: before them, which lets the centring and rotation read the values the model

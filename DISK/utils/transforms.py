@@ -18,11 +18,11 @@ import logging
 from DISK.utils.coordinates_utils import create_skeleton_plot, compute_svd
 
 
-VIEW_INVARIANT_MODES = ('none', 'plain', 'fixed', 'oriented')
+VIEW_INVARIANT_MODES = ('none', 'plain', 'smart')
 
 
 def view_invariant_mode(value):
-    """feed_data.transforms.viewinvariant -> 'none' | 'plain' | 'fixed'.
+    """feed_data.transforms.viewinvariant -> 'none' | 'plain' | 'smart'.
     Booleans are the original form of the flag: true = 'plain', false = 'none'."""
     if isinstance(value, bool) or value is None:
         return 'plain' if value else 'none'
@@ -165,8 +165,8 @@ def dataset_arena(basedir, dataset_name, divider, percentiles=(0.5, 99.5), max_w
 @functools.lru_cache(maxsize=None)
 def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_windows=20000):
     """{keypoint name: how far in front of the body's centre it sits, in the dataset's units}, measured
-    once per dataset for ViewInvariant_oriented. On the training windows whose path is straight
-    enough (ViewInvariant_fixed's criterion), each keypoint's offset from the barycenter at the
+    once per dataset for ViewInvariant_smart. On the training windows whose path is straight
+    enough (net displacement >= min_straightness x path length), each keypoint's offset from the barycenter at the
     middle frame is projected on the direction of travel, and averaged: positive for the head end,
     negative for the tail end, without naming any keypoint. Configs with more than max_windows windows
     are read with an even stride (deterministic)."""
@@ -174,7 +174,7 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
     import json
     path = os.path.join(basedir, 'datasets', dataset_name, 'dataset_w-0-nans.h5')
     if not os.path.exists(path):
-        raise FileNotFoundError(f"viewinvariant=oriented needs {path} to measure which keypoints are in front")
+        raise FileNotFoundError(f"viewinvariant=smart needs {path} to measure which keypoints are in front")
     total, count = {}, {}
     with h5py.File(path, 'r') as f:
         for config in f['train'].values():
@@ -195,7 +195,7 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
                 total[name] = total.get(name, 0.) + np.nansum(ahead[:, k])
                 count[name] = count.get(name, 0) + np.isfinite(ahead[:, k]).sum()
     frontness = {name: float(total[name] / count[name]) if count[name] else 0. for name in total}
-    logging.info(f'[ViewInvariant_oriented] {dataset_name}: front to rear '
+    logging.info(f'[ViewInvariant_smart] {dataset_name}: front to rear '
                  + ', '.join(f'{k} {v:.3g}' for k, v in sorted(frontness.items(), key=lambda kv: -kv[1])))
     return frontness
 
@@ -215,9 +215,9 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
                                       outputdir=outputdir, seed=seed))
     vi_mode = view_invariant_mode(_cfg.feed_data.transforms.viewinvariant)
     if vi_mode != 'none':
-        vi_class = {'plain': ViewInvariant, 'fixed': ViewInvariant_fixed, 'oriented': ViewInvariant_oriented}[vi_mode]
+        vi_class = {'plain': ViewInvariant, 'smart': ViewInvariant_smart}[vi_mode]
         vi_kwargs = {}
-        if vi_mode == 'oriented':
+        if vi_mode == 'smart':
             vi_kwargs['frontness'] = dataset_frontness(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider)
         vi_transform = vi_class(proba=1, divider=divider, verbose=0, outputdir=outputdir, **vi_kwargs)
     # viewinvariant_on_observed: true -> ViewInvariant runs after the holes are drawn, so its centring and
@@ -649,71 +649,14 @@ class ViewInvariant(Transform):
             raise ValueError
 
 
-class ViewInvariant_fixed(ViewInvariant):
-    """
-    Same SVD-based view-invariant rotation as ViewInvariant, but resolves the SVD sign
-    ambiguity using the animal's own direction of motion instead of hardcoded keypoint
-    identities (front/back keypoint indices).
-
-    THE AMBIGUITY: SVD/PCA returns a principal AXIS (a line), not a directed vector -- the sign
-    of each singular vector is arbitrary (numerically, A[:, k] and -A[:, k] are equally valid
-    solutions). ViewInvariant.compute_transform() picks one of these axes as "facing forward"
-    but has no way to know which end is the actual front of the animal, so the resulting
-    canonical orientation can flip 180 degrees essentially at random from sample to sample.
-
-    THE FIX: animals overwhelmingly move in the direction they're facing, so the barycenter's
-    net displacement over the sample window is a keypoint-name-agnostic "facing forward" prior.
-    The chosen axis is flipped (angle += pi) whenever it points opposite to that net motion --
-    but only when the trajectory is "straight enough" to be a reliable signal, measured as
-    straightness = ||net displacement|| / (total path length walked), a scale-independent ratio
-    in [0, 1] (1 = perfectly straight line, 0 = doubled back to the start) so no per-dataset
-    distance threshold tuning is needed. Below min_straightness, the sample is considered too
-    close to stationary/wandering and the SVD's natural sign is left as-is -- there's no
-    reliable name-agnostic signal in that case either way.
-    """
-    def __init__(self, min_straightness=0.5, **kwargs):
-        super().__init__(**kwargs)
-        self.min_straightness = min_straightness
-
-    def __str__(self):
-        return 'ViewInvariant_fixed'
-
-    def compute_transform(self, x):
-        barycenter, A, index_vect, angle = super().compute_transform(x)
-
-        # Net displacement of the whole-body barycenter over the sample, in the XY plane only --
-        # the plane this transform actually rotates in (see the class docstring above).
-        per_frame_barycenter = np.nanmean(x[:, :, :2], axis=1)  # (T, 2)
-        valid = ~np.any(np.isnan(per_frame_barycenter), axis=1)
-        valid_frames = per_frame_barycenter[valid]
-
-        if len(valid_frames) >= 2:
-            steps = np.diff(valid_frames, axis=0)
-            path_length = np.sum(np.linalg.norm(steps, axis=1))
-            net_displacement = valid_frames[-1] - valid_frames[0]
-            net_distance = np.linalg.norm(net_displacement)
-            straightness = net_distance / path_length if path_length > 1e-9 else 0.0
-
-            if straightness >= self.min_straightness:
-                vectx = A[:2, index_vect]
-                if np.dot(vectx, net_displacement) < 0:
-                    # the chosen axis points opposite to the direction of travel -- flip it.
-                    # Equivalent to recomputing angle with -vectx instead of vectx: since
-                    # angle = -arctan2(vectx[1], vectx[0]), negating vectx shifts angle by pi
-                    # (mod 2*pi), and sin/cos downstream are periodic so no wrapping is needed.
-                    angle = angle + np.pi
-
-        return barycenter, A, index_vect, angle
-
-
-class ViewInvariant_oriented(ViewInvariant):
+class ViewInvariant_smart(ViewInvariant):
     """Same SVD-based rotation as ViewInvariant, with the sign of the body axis decided on every
     window, from the pose: the axis is flipped when it points away from the window's own
     rear-to-front vector, sum over keypoints of frontness[k] * (keypoint k - barycenter) at the
     frame the SVD is taken on. frontness (dataset_frontness) says how far in front of the body's
     centre each keypoint sits on average; it is measured once per dataset from the direction of
-    travel, which ViewInvariant_fixed applies window by window and so only where the animal walks
-    straight (16 to 57% of the windows of the rat datasets)."""
+    travel on the windows where the animal walks straight (16 to 57% of the windows of the rat
+    datasets), so no keypoint is named."""
     def __init__(self, frontness, **kwargs):
         super().__init__(**kwargs)
         self.frontness = frontness  # {keypoint name: value}: a dataset can hold several skeletons
@@ -721,7 +664,7 @@ class ViewInvariant_oriented(ViewInvariant):
         self.window_frontness = None
 
     def __str__(self):
-        return 'ViewInvariant_oriented'
+        return 'ViewInvariant_smart'
 
     def __call__(self, x, *args, x_supp=(), **kwargs):
         names = tuple(kwargs['keypoints'])  # of this window's skeleton, from ParentDataset.__getitem__
@@ -736,7 +679,8 @@ class ViewInvariant_oriented(ViewInvariant):
         offset = x[self.svd_frame(x), :, :2] - barycenter[:2]                # (keypoints, 2), NaN = missing
         front = np.nansum(self.window_frontness[:, None] * offset, axis=0)
         if np.dot(A[:2, index_vect], front) < 0:
-            angle = angle + np.pi  # see ViewInvariant_fixed
+            # flip the axis: angle = -arctan2(axis), so negating the axis shifts the angle by pi
+            angle = angle + np.pi
         return barycenter, A, index_vect, angle
 
 

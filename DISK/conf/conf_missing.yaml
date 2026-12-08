@@ -252,11 +252,9 @@ feed_data:
       # holes_on_real_gaps: add holes even to windows that already have real missing values (time_aug.real_gaps)
       holes_on_real_gaps: false
     # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
-    # original behaviour; true = plain, false = none). fixed: ViewInvariant_fixed, the sign taken
-    # from the window's direction of motion when it is straight enough (a minority of windows).
-    # oriented: ViewInvariant_oriented, the sign taken on every window from its pose, using which
-    # keypoints the dataset's own straight walks show to be in front. Evaluate a checkpoint with
-    # the mode it was trained with (auto_test forwards it).
+    # original DISK normalisation; true = plain, false = none). smart: ViewInvariant_smart, the sign
+    # taken on every window from its pose, using which keypoints the dataset's own straight walks show
+    # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
     # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
     # on real data. false: before them, which lets the centring and rotation read the values the model
