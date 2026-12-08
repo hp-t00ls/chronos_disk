@@ -8,7 +8,7 @@
 ### Any key can also be changed on the command line, e.g. dataset.name=my_dataset training.n_cpus=4
 ###
 ### Keys not set here keep their value from conf_missing.yaml (and the model's from
-### network/chronos_disk.yaml): every augmentation stays off.
+### network/chronos_disk.yaml), where space and time augmentation are off.
 ###
 ### Frame rate and window length are not set here: they are the dataset's own, chosen when it was
 ### created (create_dataset.py) and read from datasets/<dataset.name>/constants.py (FREQ, SEQ_LENGTH).
@@ -65,7 +65,3 @@ feed_data:
     cube:
       scope: window
       mode: minmax
-  space_aug:
-    enabled: false
-  time_aug:
-    enabled: false
