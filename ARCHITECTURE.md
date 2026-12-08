@@ -218,7 +218,7 @@ RMSE, zero-shot bogna paper / realistic = mean of hole seeds 42–44 × 5 draws.
 Its own 80 % interval holds 79–86 % of in-domain hole values and 71–73 % on bogna (domain shift).
 
 **Augmentation arms, 50-epoch pretraining + 100-epoch bogna fine-tuning** (`results/temp_tsv/combo_aug_v2.tsv`;
-baseline = no augmentation, min-max cube; original DISK paper model: 1.557 zero-shot, 0.856 fine-tuned):
+baseline = no augmentation, min-max cube; the paper's chronos_disk model: 1.557 zero-shot, 0.856 fine-tuned):
 
 | Arm | zero-shot bogna paper | realistic (seeds 42, 43) | FL2 | CLB | dannce_mouse | fine-tuned paper | fine-tuned realistic (seed 42) |
 |---|---|---|---|---|---|---|---|
@@ -243,7 +243,7 @@ not change any test by more than 5 %.
 5. Optional: TSMixup A/B.
 6. Real gaps: does the small-skeleton gain survive fine-tuning (e.g. rat7M pair fine-tuned on FL2)?
 7. Quantile head: 9 vs 21 levels, calibration after bogna fine-tuning, a second seed.
-8. Fine-tuned bogna (0.832, time + space) is still close to the original DISK model (0.856).
+8. Fine-tuned bogna (0.832, time + space) is still close to the paper's chronos_disk model (0.856; from scratch on bogna 0.864).
 
 ---
 

@@ -25,6 +25,7 @@ fine-tuning.
 | 7. Real gaps | 12-03 → 12-04 | When does pretraining with real missing values transfer better? Below the pretraining context |
 | 8. Output head | 12-04 → 12-06 | Gaussian NLL head (original DISK) vs quantile head: same accuracy, better uncertainty |
 | 9. Augmentation, normalisation, time | 10 → 12-08 | Steps 16–32: space and time augmentation, local cube, rate-aware time dropped, fine-tuning lr, augmentation arms, whole-frame gaps |
+| 10. Archive | 09 → 12 | Paper model and Table 4, LoRA, train_alpha, hole copies, ViewInvariant, location, steps 17–26, time-only blocks, chronos_disk vs DISK per dataset |
 
 ---
 
@@ -301,7 +302,7 @@ paper test, mean of hole seeds 42–44 unless noted. Launch scripts: `results/la
 
 | Step | Recipe | bogna zero-shot | FL2 | CLB | dannce_mouse | bogna fine-tuned |
 |---|---|---|---|---|---|---|
-| paper | original DISK model | 1.557 | | | | 0.856 |
+| paper | the paper's chronos_disk (`rat_FM_alpha0_hc_quantile9`, Phase 10) | 1.557 | | | | 0.856 |
 | 16 | space augmentation | 1.429 | 0.668 | 1.805 | 1.604 | 0.832 |
 | 22 | + random rotation, mild time aug, min-max | 1.452 | 0.712 | 1.680 | 1.543 | 0.825 |
 | 24 | + whole-frame gaps (one gap with every keypoint missing, MICE-style span masking) | | | | | |
@@ -344,7 +345,7 @@ Rotation + mirror + drop-keypoints + jitter (steps 16–22, input shift): about 
 
 Full fine-tuning at lr 1e-3 (`lambdalr`) broke for models without rate-aware time (steps 27, 29b); lr 1e-4 with linear
 decay (Chronos-2 `fit()`, step 29c) trains to the end (best epoch 944) but reaches 0.915 on the paper test, above the
-original DISK's 0.856.
+the paper model's 0.856.
 
 ### Augmentation arms (2026-12-04 → 12-05)
 
@@ -359,7 +360,7 @@ ViewInvariant. `results/temp_tsv/combo_aug_v2.tsv`, `combo_aug_v2_vs_paper.tsv`.
 | time | 1.122 (−13.5 %) | 1.292 (−18.9 %) | 0.548 (−8.6 %) | 1.450 (−11.1 %) | 1.344 (−9.2 %) | 0.837 (−6.4 %) | 0.946 (−10.8 %) |
 | space | 1.152 (−11.1 %) | 1.406 (−11.8 %) | 0.560 (−6.7 %) | 1.512 (−7.2 %) | 1.467 (−0.9 %) | 0.883 (−1.3 %) | 1.023 (−3.6 %) |
 
-Time (crops + local cube) carries most of the gain; space adds little on top. Against the paper DISK model:
+Time (crops + local cube) carries most of the gain; space adds little on top. Against the paper's chronos_disk model:
 zero-shot −28 %, fine-tuned −2.8 % (time + space).
 
 ### Whole-frame gaps again (steps 31–32, 2026-12-07 → )
@@ -381,6 +382,106 @@ Step 31 = step 30's 9-level recipe + `whole_frame_proba=0.02` (gaps 4–12 frame
 
 No change beyond 5 %; the no-context values are still worse than linear. Step 32 (running on 2026-12-08): gaps of
 4–40 frames (`whole_frame_length=[4,40]`), tested against steps 30 and 31 in the same calls.
+
+---
+
+## Phase 10 — Experiments recovered from the archive (written 2026-12-08)
+
+Runs deleted in the 2026-12-08 cleanup, numbers read from `results/archive/` (`all_tests.tsv`, and
+`archive/train/<run>/.hydra/overrides.yaml` for the recipes). "Normalised" = RMSE in NormalizeCube units (not
+comparable across normalisations); "mm-scale" = original coordinates, as the paper bogna test (linear interpolation
+5.195). All trained with the one-frame input shift (metrics-affecting change 6).
+
+### The paper model and Table 4
+
+The "paper" reference used everywhere (1.557 zero-shot, 0.856 fine-tuned) is **the paper's chronos_disk**,
+`rat_FM_alpha0_hc_quantile9` (rat_FM, `train_alpha=0`, hole copies, 9 quantiles, early stopping, 500 epochs max),
+fine-tuned on bogna in full at lr 1e-3. Bogna paper test, 5 hole draws, hole seeds 42–44
+(`test_table4_5gap_draws_*`):
+
+| Model | Seeds 42 / 43 / 44 | Mean |
+|---|---|---|
+| linear interpolation | | 5.195 |
+| rat_FM zero-shot | | 1.557 |
+| bogna from scratch | 0.868 / 0.872 / 0.853 | 0.864 |
+| rat_FM → full fine-tuning (lr 1e-3) | 0.856 / 0.845 / 0.863 | 0.855 |
+| rat_FM → LoRA r16 α32 (attention, FFN, out_proj) | 0.888 / 0.873 / 0.873 | 0.878 |
+| same, linear LR decay | – / – / 0.862 | |
+| rat_FM → LoRA r8 α16 (attention, out_proj) | 0.915 / 0.906 / 0.922 | 0.914 |
+| rat_FM → LoRA r4, blocks 2–3, outer layers frozen | 1.052 / 1.048 / 1.048 | 1.049 |
+
+Full fine-tuning ties training from scratch on bogna (−1 %); LoRA is worse the fewer parameters it trains.
+Other LoRA arms (normalised units, seed 42): r4 on all blocks + head 0.033, r4 block 3 FFN only 0.039, r4 blocks 2–3
+FFN 0.036, against full fine-tuning 0.030. Full fine-tuning lr (normalised): 1e-3 0.030, 1e-4 linear 0.032,
+1e-5 linear 0.035.
+
+### Sampling: train_alpha and hole copies
+
+`training.sampling.train_alpha` (share of draws per dataset ∝ size^α), bogna paper test, mm-scale, 5 hole draws ×
+3 hole seeds:
+
+| α | zero-shot | fine-tuned |
+|---|---|---|
+| 0 (each dataset equally) | 1.557 | 0.856 |
+| 0.3 | 1.660 | 0.854 |
+| 1 (proportional to size) | 1.784 | 0.864 |
+
+α = 0 transfers best zero-shot (−13 % vs α = 1); fine-tuning erases the gap. Hole copies (normalised, α = 0, pretraining test →
+bogna fine-tuned): `holecopies_frac0.3` 0.019 → 0.032 (`rat_FM_alpha0_fft_lr1e-3_to_bogna_early_stop`),
+`val_holecopies_only_frac0.3` 0.018 → 0.031, `no_train_hc` 0.020 → 0.031: no difference beyond 5 %. **Group attention** (same budget): multivariate 0.019 → 0.032, univariate
+(no group attention) 0.075 → 0.227: the keypoints must see each other.
+
+### ViewInvariant and normalisation comparisons (50 000 steps, rat_FM → bogna 10 000 steps)
+
+Fine-tuned bogna, normalised units, seed 42. ViewInvariant (window cube): fixed 0.041, plain 0.040, none 0.043,
+none + random rotation 0.042. With a dataset-level cube (`normalizecube=dataset`, "ncds"), mm-scale: plain 1.207,
+none 1.227, none + rotation 1.246. All within 5 %: ViewInvariant was dropped for random rotation (simpler, same
+result).
+
+### Location embedding with zero fallback
+
+`location=true` (arena position and heading as an embedding), plain ViewInvariant, dataset cube, 3 seeds, mm-scale:
+zero-shot bogna 4.06–5.14 (linear 5.18), FL2 3.41–4.48 (linear 1.84), CLB 4.77–6.33, dannce_mouse 5.52–6.95: it does
+not transfer (each arena differs). Fine-tuned bogna 1.11–1.20. Dropped.
+
+### Steps 17–23 and 26 (rat_FM, 500 epochs max, bogna paper test mean of seeds 42–44, mm-scale)
+
+| Step | Recipe | bogna zero-shot | FL2 | CLB | dannce_mouse |
+|---|---|---|---|---|---|
+| 17 | oriented ViewInvariant, body-length cube, time aug 60–150 frames down to 10 Hz | 1.698 | 0.732 | 2.123 | 1.584 |
+| 18 | 17 + linear LR decay | (no test kept) | | | |
+| 19 | 18 + qk_norm | 2.071 | 0.780 | 2.200 | |
+| 21 | oriented ViewInvariant, min-max cube, mild time aug 60–90 frames, 15 Hz | 2.050 | 0.724 | 2.227 | 1.544 |
+| 23r | no ViewInvariant + rotation, body cube + arcsinh, time aug 60–240 | 1.850 (epoch 279) | | | |
+| 26 | oriented ViewInvariant, min-max cube, mirror 0.5, drop keypoints 0.2, jitter 0.01 (no time aug) | 1.463 | 0.666 | 1.773 | 1.622 |
+
+Step 26 fine-tuned on bogna (lr 1e-3): 0.815. Step 26 on longer windows (seed 42): 90 frames 2.78, 180 frames 5.38,
+240 frames 11.61 (linear 5.68 / 6.02 / 5.90): min-max breaks on long windows, which led to the local cube (step 25).
+Body-length cube and qk_norm both hurt; linear decay alone was not tested separately.
+
+Early checkpoints (seed 42, zero-shot bogna): the zero-shot error keeps falling late in pretraining — step 22
+1.748 / 1.540 / 1.425 at epochs 13 / 37 / 89, step 25 1.521 / 1.405 / 1.343 at 15 / 39 / 79, step 27
+1.572 / 1.379 / 1.360 at 16 / 42 / 86, step 29 1.525 / 1.394 / 1.372 at 15 / 36 / 70.
+
+### Time-only blocks (bogna, real gaps, 50 000 steps)
+
+`network.time_only_blocks` (first blocks without group attention). In-domain bogna paper / realistic, zero-shot FL2 /
+CLB: 4 alternating blocks 1.170 / 2.242 / 0.669 / 1.329; 2 time-only + 4 alternating 1.183 / 2.251 / 0.672 / 1.358;
+2 time-only + 3 alternating 1.270 / 2.336 / 0.731 / 1.482. No gain: dropped.
+
+### chronos_disk vs DISK on single datasets (`disk_vs_safari`, kept runs)
+
+Each dataset trained alone, 1000 epochs, seeds 42–44, own test set, normalised RMSE (mean of the 3 seeds):
+
+| Dataset | DISK (transformer) | chronos_disk | chronos_disk vs DISK |
+|---|---|---|---|
+| CLB | 0.0265 | 0.0224 | −15 % |
+| FL2 | 0.0268 | 0.0225 | −16 % |
+| rat7M | 0.0794 | 0.0650 | −18 % |
+| rat7M (sequential split) | 0.0393 | 0.0374 | −5 % |
+| rodent3D | 0.0199 | 0.0180 | −10 % |
+
+chronos_disk beats the original DISK model on every dataset, by 5–18 %, with seed spreads below 5 %.
 
 ---
 
@@ -431,10 +532,9 @@ These make numbers from older runs **not directly comparable** with recent ones:
    Training keeps pad [1, 0]; the paper test keeps [1, 1].
 
 ## Open items visible in the tree
-- Uncommitted: `.hydra_proba_temp/*`, `conf_missing.yaml`, `conf_test.yaml`, `results/big_picture/__marimo__/...`, untracked `.run_lock`, `model_params.json`.
 - The LR schedule does not decay in practice (`model_scheduler.steps_epoch` counted in epochs); changing it changes every future run.
 - Older runs' `training_perfs.json` are still flat (read everywhere, but a transfer or resume among them has no `pre_training` / continued record).
-- LoRA below rank 8 (r = 4 running) and above it (r = 16–32, `ffn` targets) or a full fine-tune from rat_FM: not yet compared.
-- Many near-duplicate files still tracked (`transforms copy.py`, `transforms_fixed_VI*.py`, `rotated_dataset_*.py`).
-- HF Trainer path has disclosed gaps: no checkpoint resume, no `auto_test` subprocess.
-- `HierarchicalDISK` (W0/W1) still contains the debug identity return from Phase 0.
+- HF Trainer: on branch `chronos_disk_trainer` its loop replaces main_fillmissing.py's; not ported yet there:
+  `training.load` (resume, transfer, fine-tuning), `auto_test`, end-of-run plots, `do_sanity_check`, `log_grad_spikes`.
+- Five figures in `results/` can no longer be regenerated (their runs were deleted on 2026-12-08):
+  `example_clean_vs_gaps` (+ `_grid`), `window730_predictions`, `window730_reference_frames` (+ `_noshift`).
