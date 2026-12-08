@@ -37,12 +37,12 @@ GLOBAL_SCALE = 300.  # normalizecube=global: every dataset divided by this, in i
 
 
 def normalize_cube_mode(value):
-    """feed_data.normalize.cube -> 'none' | 'window' | 'dataset' | 'global'.
+    """feed_data.normalize.cube.scope -> 'none' | 'window' | 'dataset' | 'global'.
     Booleans are the original form of the flag: true = 'window', false = 'none'."""
     if isinstance(value, bool) or value is None:
         return 'window' if value else 'none'
     if value not in NORMALIZE_CUBE_MODES:
-        raise ValueError(f"feed_data.normalize.cube must be one of {NORMALIZE_CUBE_MODES} "
+        raise ValueError(f"feed_data.normalize.cube.scope must be one of {NORMALIZE_CUBE_MODES} "
                          f"(or true/false), got {value!r}")
     return value
 
@@ -205,9 +205,10 @@ def normalize_settings(_cfg):
     under their older names (viewinvariant, normalize, normalizecube, normalizecube_stat, ...)."""
     block = _cfg.feed_data.get('normalize')
     if block is not None:
-        return dict(viewinvariant=block.viewinvariant, cube=block.cube, cube_stat=block.get('cube_stat', 'minmax'),
-                    cube_local_seconds=block.get('cube_local_seconds', 1.0),
-                    cube_arcsinh=block.get('cube_arcsinh', False), per_axis=block.get('per_axis', False))
+        cube = block.cube
+        return dict(viewinvariant=block.viewinvariant, cube=cube.scope, cube_stat=cube.get('mode', 'minmax'),
+                    cube_local_seconds=cube.get('local_seconds', 1.0),
+                    cube_arcsinh=cube.get('arcsinh', False), per_axis=block.get('per_axis', False))
     t = _cfg.feed_data.transforms
     return dict(viewinvariant=t.viewinvariant, cube=t.normalizecube, cube_stat=t.get('normalizecube_stat', 'minmax'),
                 cube_local_seconds=t.get('normalizecube_local_seconds', 1.0),
@@ -346,9 +347,9 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     elif nc_mode != 'none':
         statistic = norm['cube_stat']
         if statistic not in NC_STATISTICS:
-            raise ValueError(f"feed_data.normalize.cube_stat must be one of {NC_STATISTICS}, got {statistic!r}")
+            raise ValueError(f"feed_data.normalize.cube.mode must be one of {NC_STATISTICS}, got {statistic!r}")
         if statistic == 'local' and nc_mode != 'window':
-            raise ValueError("feed_data.normalize.cube_stat=local is per window: it needs feed_data.normalize.cube=window")
+            raise ValueError("feed_data.normalize.cube.mode=local is per window: it needs feed_data.normalize.cube.scope=window")
         amplitude = dataset_cube_amplitude(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider,
                                            statistic) if nc_mode == 'dataset' else None
         nc_transform = NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir,
@@ -822,7 +823,7 @@ class TimeStretch(Transform):
 
 
 class Arcsinh(Transform):
-    """feed_data.normalize.cube_arcsinh: x -> arcsinh(x) right after NormalizeCube, as Chronos-2's
+    """feed_data.normalize.cube.arcsinh: x -> arcsinh(x) right after NormalizeCube, as Chronos-2's
     InstanceNorm(use_arcsinh=True) does after its standardisation. About linear within +-1 (arcsinh(1) = 0.88),
     logarithmic beyond (2 -> 1.44, 8 -> 2.78, 12 -> 3.18): windows where the animal travels far stay moderate but
     distinct, and the map is exactly invertible (sinh). NaN holes stay NaN. Every window, train and test."""
@@ -1038,7 +1039,7 @@ class NormalizeCube(Transform):
         if self.statistic == 'local':
             frame_rate = float(kwargs.get('frame_rate') or 0)
             if frame_rate <= 0:
-                raise ValueError('cube_stat=local needs the window frame rate (dataset FREQ)')
+                raise ValueError('cube.mode=local needs the window frame rate (dataset FREQ)')
             return local_window_box(np.asarray(x, dtype=float), int(round(self.local_seconds * frame_rate)))[1]
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
@@ -1051,7 +1052,7 @@ class NormalizeCube(Transform):
         if self.statistic == 'local':
             frame_rate = float(kwargs.get('frame_rate') or 0)
             if frame_rate <= 0:
-                raise ValueError('cube_stat=local needs the window frame rate (dataset FREQ)')
+                raise ValueError('cube.mode=local needs the window frame rate (dataset FREQ)')
             offset, amplitude = local_window_box(x, int(round(self.local_seconds * frame_rate)))
             kwargs['nc_offset'], kwargs['nc_amplitude'] = offset, amplitude
             kwargs['min_sample'], kwargs['max_sample'] = window_box(x, 'minmax')   # informational only

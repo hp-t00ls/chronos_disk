@@ -101,10 +101,10 @@ flowchart LR
 
 | Option | Config | What it does | In the recipe |
 |---|---|---|---|
-| **local cube** | `cube=window`, `cube_stat=local`, `cube_local_seconds=1` | `local_window_box`: centre follows the 1 s box around each frame (edge blocks shifted inward), **one scale per window** = median of the 1 s box extents. Equals min-max on ≤ 1 s windows; keeps the animal's normalised size flat (±3–4 %) from 60 to 240 frames and across rates | **yes** |
-| min-max window cube | `cube_stat=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
-| body / z scale, dataset cube | `cube_stat=body` / `z`, `cube=dataset` | scale from the body length / z-score; one cube per dataset | no |
-| arcsinh | `cube_arcsinh` | compress large values after the cube | no |
+| **local cube** | `cube.scope=window`, `cube.mode=local`, `cube.local_seconds=1` | `local_window_box`: centre follows the 1 s box around each frame (edge blocks shifted inward), **one scale per window** = median of the 1 s box extents. Equals min-max on ≤ 1 s windows; keeps the animal's normalised size flat (±3–4 %) from 60 to 240 frames and across rates | **yes** |
+| min-max window cube | `cube.mode=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
+| body / z scale, dataset cube | `cube.mode=body` / `z`, `cube.scope=dataset` | scale from the body length / z-score; one cube per dataset | no |
+| arcsinh | `cube.arcsinh` | compress large values after the cube | no |
 | per-axis min-max | `per_axis` | each axis to [−1, 1] on its own (the original DISK `normalize`); distorts proportions | no |
 | ViewInvariant | `viewinvariant=plain/smart/none` (default `plain`); runs after the holes, on the observed values only | centre on the middle frame and rotate its body axis (SVD) onto +x; `plain`: front/back sign arbitrary (original DISK); `smart`: sign from the pose, using which keypoints each dataset's straight walks show to be in front | no (`none`; random rotation instead) |
 
@@ -171,7 +171,7 @@ median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`resu
 The defaults of `conf_missing.yaml` are not the recipe: set it with these overrides (the `.hydra/overrides.yaml` of
 `results/models/chronos_disk/train/fixed_val_chronos_disk_step30_quantile_ep40_seed42_rat_FM_40_epochs/` has the full
 command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
-`feed_data.normalize.viewinvariant`, `.cube*` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`,
+`feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`,
 `.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
 needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4)):
 
@@ -180,8 +180,8 @@ network=chronos_disk dataset.group=[PAIRS_60_stride30_30Hz,rat7M_60_stride30_30H
 training.loss.type=quantile training.loss.quantile_levels=[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9]
 training.sampling.enabled=true training.sampling.train_alpha=0 training.sampling.val_alpha=0 training.sampling.epoch_steps=2658
 training.sampling.val_windows=85048 training.sampling.train_hole_copies=true training.sampling.val_hole_copies=true training.fixed_val=true
-feed_data.normalize.viewinvariant=none feed_data.normalize.cube=window feed_data.normalize.cube_stat=local
-feed_data.normalize.cube_local_seconds=1 feed_data.space_aug.enabled=true feed_data.space_aug.rotation=1
+feed_data.normalize.viewinvariant=none feed_data.normalize.cube.scope=window feed_data.normalize.cube.mode=local
+feed_data.normalize.cube.local_seconds=1 feed_data.space_aug.enabled=true feed_data.space_aug.rotation=1
 feed_data.time_aug.enabled=true feed_data.time_aug.min_length=60 feed_data.time_aug.max_length=240 feed_data.time_aug.min_rate=15
 feed_data.time_aug.real_gaps=true feed_data.time_aug.min_real=0.5 feed_data.transforms.add_missing.holes_on_real_gaps=true
 ```

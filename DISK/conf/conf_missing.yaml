@@ -268,26 +268,26 @@ feed_data:
     # normalize_ucla_data); distorts the animal's proportions. Runs before the cube.
     per_axis: false
     # Scale the window into a cube (a square in 2D): same divisor on every axis, so the shape is kept.
-    #   none     no scaling
-    #   window   each window centred and divided by its own extent (see cube_stat)
-    #   dataset  same centring, divided by one amplitude per dataset (median over its training windows),
-    #            so windows keep their relative size
-    #   global   no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm)
-    cube: window
-    # How cube measures the centre and the extent (window and dataset):
-    #   minmax  centre of the bounding box, largest extent
-    #   z       mean of the observed points, their RMS distance to it
-    #   body    same centre, RMS distance of the keypoints to their own frame's centroid (the animal's size,
-    #           not how far it travels)
-    #   local   (window only) minmax on a moving window: the centre is the middle of the box of the
-    #           cube_local_seconds around each frame; one scale per window, the median of those boxes'
-    #           largest extents
-    cube_stat: minmax
-    # cube_stat=local: the moving box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
-    # = 1 s), so every window is normalised with full neighbourhoods.
-    cube_local_seconds: 1.0
-    # true: arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
-    cube_arcsinh: false
+    cube:
+      # none     no scaling
+      # window   each window centred and divided by its own extent (see mode)
+      # dataset  same centring, divided by one amplitude per dataset (median over its training windows),
+      #          so windows keep their relative size
+      # global   no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm)
+      scope: window
+      # How the centre and the extent are measured (window and dataset scopes):
+      # minmax  centre of the bounding box, largest extent
+      # z       mean of the observed points, their RMS distance to it
+      # body    same centre, RMS distance of the keypoints to their own frame's centroid (the animal's size,
+      #         not how far it travels)
+      # local   (window only) minmax on a moving window: the centre is the middle of the box of the
+      #         local_seconds around each frame; one scale per window, the median of those boxes' largest extents
+      mode: minmax
+      # mode=local: the moving box length in seconds. Keep it <= the shortest window anywhere (60 frames at
+      # 60 Hz = 1 s), so every window is normalised with full neighbourhoods.
+      local_seconds: 1.0
+      # true: arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
+      arcsinh: false
   # Space augmentation of the TRAINING windows (val/test untouched). enabled: false = none of them; each is off at 0.
   space_aug:
     enabled: false
