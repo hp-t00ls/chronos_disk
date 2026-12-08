@@ -348,17 +348,17 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     if scale_jitter:
         transforms.append(ScaleJitter(max_change=scale_jitter, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
-    jitter = _cfg.feed_data.transforms.get('jitter', 0)
-    if jitter:
-        transforms.append(Jitter(sigma=jitter, window_proba=_cfg.feed_data.transforms.get('jitter_proba', 1),
+    jitter_sigma, jitter_proba = _cfg.feed_data.transforms.get('jitter', [0, 1])
+    if jitter_sigma:
+        transforms.append(Jitter(sigma=jitter_sigma, window_proba=jitter_proba,
                                  proba=1, divider=divider, verbose=0, outputdir=outputdir, seed=seed))
-    drop_keypoints = _cfg.feed_data.transforms.get('drop_keypoints', 0)
+    drop_keypoints, drop_window_proba = _cfg.feed_data.transforms.get('drop_keypoints', [0, 1])
     if drop_keypoints:
         if 'chronos_disk' not in _cfg.network.type:
             raise ValueError("feed_data.transforms.drop_keypoints needs network=chronos_disk: "
                              "the other networks take a fixed number of keypoints")
         transforms.append(DropKeypoints(proba=drop_keypoints,
-                                        window_proba=_cfg.feed_data.transforms.get('drop_keypoints_proba', 1),
+                                        window_proba=drop_window_proba,
                                         divider=divider, verbose=0, outputdir=outputdir, seed=seed))
 
     return transforms, proba_n_missing

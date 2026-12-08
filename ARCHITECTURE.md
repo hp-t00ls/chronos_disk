@@ -120,8 +120,8 @@ leave a window without a scale.
 |---|---|---|---|---|
 | Random rotation | `rotation` (proba) | `RandomRotation` | rotate the window by a uniform angle about the vertical axis (needs `viewinvariant=none`) | **yes** (1) |
 | Mirror | `mirror` (proba) | `Mirror` | reflect left↔right (y → −y); keypoints keep their rows, so the result is the mirror-image animal | no (time + space arm: 0.5) |
-| Drop keypoints | `drop_keypoints`, `drop_keypoints_proba` | `DropKeypoints` | leave out keypoints without holes, so skeletons vary in composition (chronos_disk only) | no (time + space arm: 0.2 / 0.3) |
-| Jitter | `jitter`, `jitter_proba` | `Jitter` | Gaussian noise on the **input** only (target clean), in cube units | no |
+| Drop keypoints | `drop_keypoints: [proba_keypoint, proba_window]` | `DropKeypoints` | leave out keypoints without holes, so skeletons vary in composition (chronos_disk only) | no (time + space arm: 0.2 / 0.3) |
+| Jitter | `jitter: [sigma, proba]` | `Jitter` | Gaussian noise of std sigma on the **input** only (target clean), in cube units, on a share proba of the windows | no |
 | Scale jitter | `scale_jitter` | `ScaleJitter` | multiply the window by a factor log-uniform in [1/(1+s), 1+s] after NormalizeCube | no |
 | Swap | `swap` | `Swap2Kp` | swap two random keypoints for a random time (robustness to identity swaps) | no |
 | Location | `location` | `Location` | stores where the animal is in its arena (body centre, heading) for a location embedding; not with rotation/mirror | no |

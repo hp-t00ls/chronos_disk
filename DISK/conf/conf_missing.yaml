@@ -259,17 +259,14 @@ feed_data:
     # probability of rotating a training window by a uniform random angle about the vertical axis
     # (BehaVERT-style augmentation; val/test untouched). 0 = off. Needs viewinvariant: none.
     rotation: 0
-    # standard deviation of the Gaussian noise added to the coordinates given to the model in training
-    # windows (the target stays clean), in NormalizeCube units (the cube is 2 wide). 0 = off.
-    jitter: 0
-    # probability that a training window gets the jitter above (1 = every window).
-    jitter_proba: 1
-    # probability of leaving each keypoint without a hole out of a training window, so the model sees
-    # skeletons of varying composition (chronos_disk only). 0 = off.
-    drop_keypoints: 0
-    # probability that a training window gets the keypoint drop above (1 = every window; the others
-    # keep the full skeleton).
-    drop_keypoints_proba: 1
+    # [sigma, proba]: Gaussian noise of standard deviation sigma added to the coordinates given to the model
+    # (the target stays clean), in NormalizeCube units (the cube is 2 wide), on a share proba of the training
+    # windows (1 = every window). sigma 0 = off.
+    jitter: [0, 1]
+    # [proba_keypoint, proba_window]: each keypoint without a hole is left out of a training window with
+    # probability proba_keypoint, on a share proba_window of the windows (1 = every window; the others keep
+    # the full skeleton), so the model sees skeletons of varying composition (chronos_disk only). 0 = off.
+    drop_keypoints: [0, 1]
     # slow training windows down, as a higher frame rate would: a segment covering a fraction of the
     # window, uniform in [time_stretch, 1], is stretched to its length (0.5 = up to twice slower). 0 = off.
     time_stretch: 0
