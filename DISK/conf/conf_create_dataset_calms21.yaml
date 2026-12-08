@@ -1,0 +1,29 @@
+################################################################################
+### Template: build a DISK dataset in npz format from the CalMS21 json files.
+###
+### Run from the repo root:
+###   python DISK/create_dataset.py --config-name conf_create_dataset_calms21
+###
+### Writes datasets/<dataset_name>/: train/val/test windows (w-0-nans: frames with a missing keypoint removed;
+### w-all-nans: real missing values kept, for real_gaps), the full recordings, constants.py and the
+### proba_missing*.csv hole statistics. Only what differs from conf_create_dataset.yaml is set here.
+################################################################################
+
+defaults:
+  - conf_create_dataset
+  - _self_
+
+dataset_name: CalMS21_npz   # TOCHANGE: output folder in datasets/
+format: npz
+
+original_freq: 30     # CalMS21 is recorded at 30 Hz
+subsampling_freq: 30  # no subsampling
+length: 60            # window length, in frames
+stride: 30            # frames between two window starts
+
+file_type: calms21_json
+drop_keypoints: []
+data_salad: null
+input_files:          # TOCHANGE: your CalMS21 json files (each holds several sequences, both mice)
+  - /path/to/calms21_task1_train.json
+  - /path/to/calms21_task1_test.json

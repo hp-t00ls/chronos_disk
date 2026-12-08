@@ -5,8 +5,9 @@
 ### Run from the repo root:
 ###   python DISK/test_fillmissing.py --config-name conf_test_calms21
 ###
-### Keys not set here keep their value from conf_test.yaml. Results (RMSE, MPJPE, PCK in
-### mean_metrics_<n>_repeats.tsv, plots) are written to hydra.run.dir.
+### Only what differs from conf_test.yaml is set here (its normalisation is the training template's).
+### Results (RMSE, MPJPE, PCK in mean_metrics_<n>_repeats.tsv, plots) go to hydra.run.dir.
+### evaluate.real_gaps=true tests on windows with their real missing values instead (a dataset with some).
 ################################################################################
 
 defaults:
@@ -18,29 +19,14 @@ hydra:
     dir: results/models/chronos_disk/test/test_chronos_disk_${dataset.name}
 
 dataset:
-  name: CalMS21   # TOCHANGE: the dataset's folder name in datasets/
-  stride: 30      # the dataset's window stride (STRIDE in datasets/<dataset.name>/constants.py)
+  name: CalMS21_npz   # TOCHANGE: the dataset's folder name in datasets/
 
 feed_data:
   transforms:
     add_missing:
-      seed: 42    # the same artificial holes at every test, so models and runs compare on equal holes
-  # Must match the normalisation the model was trained with (conf_missing_calms21.yaml)
-  normalize:
-    viewinvariant: plain
-    per_axis: false
-    cube:
-      scope: window
-      mode: minmax
+      seed: 42        # the same artificial holes at every test, so models compare on equal holes
 
 evaluate:
-  # TOCHANGE: the training run's folder (hydra.run.dir of the training)
-  checkpoints:
-    - results/models/chronos_disk/train/chronos_disk_CalMS21_300_epochs
-  n_cpus: 8
-  n_repeat: 5                  # draws of artificial holes; the metrics are averaged over them
-  n_plots: 5                   # example reconstructions saved per repeat
+  checkpoints:        # TOCHANGE: the training run's folder
+    - results/models/chronos_disk/train/chronos_disk_CalMS21_npz_300_epochs
   original_coordinates: true   # errors in the data's units (pixels for CalMS21)
-  # true: test windows WITH their real missing values (test_dataset_w-all-nans.npz), scored only on the
-  # artificial holes over observed values. Has no effect on a dataset without missing values.
-  real_gaps: false

@@ -1,24 +1,17 @@
 ################################################################################
 ### Template: train chronos_disk on ONE dataset in npz format (here CalMS21), the way the
-### original DISK trains (fixed windows, view-invariant + cube normalisation, L1 loss, early
-### stopping), plus real gaps in the training windows.
+### original DISK trains, plus real gaps in the training windows.
 ###
 ### Run from the repo root:
 ###   python DISK/main_fillmissing.py --config-name conf_missing_calms21
 ### Any key can also be changed on the command line, e.g. dataset.name=my_dataset training.n_cpus=4
 ###
-### Keys not set here keep their value from conf_missing.yaml (and the model's from
-### network/chronos_disk.yaml), where space and time augmentation are off.
+### Only what differs from conf_missing.yaml is set here; every other key keeps its value there
+### (model: network/chronos_disk.yaml): L1 loss, learning rate 1e-3, batch 32, early stopping,
+### view-invariant + min-max cube normalisation, no augmentation, test at the end of training.
 ###
-### Frame rate and window length are not set here: they are the dataset's own, chosen when it was
-### created (create_dataset.py) and read from datasets/<dataset.name>/constants.py (FREQ, SEQ_LENGTH).
-###
-### Files needed in datasets/<dataset.name>/:
-###   train/val/test_dataset_w-0-nans.npz   windows without missing values (validation and test)
-###   train_dataset_w-all-nans.npz          training windows with their real missing values (real_gaps)
-###   proba_missing.csv,                    where and how long values go missing, to draw the artificial
-###   proba_missing_length.csv              holes the model learns to fill (create_proba_missing_files.py)
-###   constants.py
+### Frame rate and window length are the dataset's own, chosen when it was created
+### (conf_create_dataset_calms21.yaml) and read from datasets/<dataset.name>/constants.py.
 ################################################################################
 
 defaults:
@@ -31,35 +24,15 @@ hydra:
     dir: results/models/${network.type}/train/${network.type}_${dataset.name}_${training.epochs}_epochs
 
 dataset:
-  name: CalMS21   # TOCHANGE: the dataset's folder name in datasets/
+  name: CalMS21_npz   # TOCHANGE: the dataset's folder name in datasets/
 
 training:
-  epochs: 300            # at most; early stopping normally ends the run sooner
-  batch_size: 32
-  learning_rate: 0.001
-  n_cpus: 8              # TOCHANGE: data-loading workers (0 = no multiprocessing)
-  loss:
-    type: l1             # original DISK loss ('quantile': Chronos-2's, also gives an uncertainty)
   sampling:
-    enabled: false       # one shuffled pass over every training window per epoch
-  early_stopping:
-    enabled: true
-    patience: 30         # stop after 30 epochs without a better validation RMSE
-  auto_test: true        # test the best model on the test windows once training ends
+    enabled: false    # one shuffled pass over every training window per epoch
 
 feed_data:
-  # Training windows keep their real missing values (from train_dataset_w-all-nans.npz): hidden from the model
-  # and left out of the loss, the artificial holes are drawn on the observed values. A window needs an observed
-  # keypoint on at least min_observed_frames of its frames. Validation and test windows stay gap-free.
-  # A dataset without missing values (CalMS21 has none) trains exactly as with real_gaps disabled.
+  # Training windows keep their real missing values (train_dataset_w-all-nans.npz): hidden from the model and
+  # left out of the loss; the artificial holes are drawn on the observed values. Validation and test windows
+  # stay gap-free. A dataset without missing values (CalMS21 has none) trains as with real_gaps disabled.
   real_gaps:
     enabled: true
-    min_observed_frames: 0.5
-  # Original DISK normalisation: each window centred and rotated so the body axis points along x, then scaled
-  # into a cube by its largest extent.
-  normalize:
-    viewinvariant: plain
-    per_axis: false
-    cube:
-      scope: window
-      mode: minmax
