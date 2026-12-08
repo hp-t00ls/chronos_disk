@@ -702,7 +702,7 @@ class ParentDataset(data.Dataset):
                             'max_sample': self.max_per_sample[index],
                             'index': index,
                             'epoch': self.epoch.value,
-                            'frame_rate': sample.get('frame_rate', self.frame_rate),  # cube_stat=local_minmax
+                            'frame_rate': sample.get('frame_rate', self.frame_rate),  # cube_stat=local
                             'copy': kwargs.get('copy', 0),  # HoleCopiesDataset: which hole draw of this window
                             'split': self.split,
                             'keypoints': self.keypoint_names,  # of this skeleton, for ViewInvariant_smart

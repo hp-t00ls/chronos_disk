@@ -76,11 +76,11 @@ feed_data:
     #   z       mean of the observed points, their RMS distance to it
     #   body    same centre, RMS distance of the keypoints to their own frame's centroid (the animal's size,
     #           not how far it travels)
-    #   local_minmax  (window only) minmax on a moving window: the centre is the middle of the box of the
-    #                 cube_local_seconds around each frame; one scale per window, the median of those boxes'
-    #                 largest extents
+    #   local   (window only) minmax on a moving window: the centre is the middle of the box of the
+    #           cube_local_seconds around each frame; one scale per window, the median of those boxes'
+    #           largest extents
     cube_stat: minmax
-    # cube_stat=local_minmax: the moving box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
+    # cube_stat=local: the moving box length in seconds. Keep it <= the shortest window anywhere (60 frames at 60 Hz
     # = 1 s), so every window is normalised with full neighbourhoods.
     cube_local_seconds: 1.0
     # true: arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
