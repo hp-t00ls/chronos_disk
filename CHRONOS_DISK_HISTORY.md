@@ -328,6 +328,10 @@ input shift (metrics-affecting change 6 below).
   rotation (`rotation=1`, needs `viewinvariant=none`) gave the same results, simpler: replaced it.
   On 2026-12-08 (`efcfd08`) `fixed` (sign from the window's own motion, only on straight windows) was removed, and
   `oriented` was renamed `smart` (same computation); `plain` and `smart` remain. `fixed` is still in `2803bdf`.
+  `viewinvariant_on_observed` (added 2026-11-30, `cccba1d`) chose whether ViewInvariant ran before the holes (the
+  original DISK order: the centring and rotation also read the values about to be hidden) or after them. It was
+  removed on 2026-12-08: ViewInvariant always runs after the holes, on the observed values only. Every earlier run
+  with ViewInvariant used the original order; they are tested with the frozen code. The option is still in `2d68261`.
 
 ### Time
 

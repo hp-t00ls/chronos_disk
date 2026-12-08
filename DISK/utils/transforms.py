@@ -203,8 +203,8 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
-    """The ordered transform pipeline of feed_data.transforms: TimeStretch -> ViewInvariant -> holes
-    (AddMissing_LengthProba, when add_missing) -> Location -> RandomRotation -> Normalize -> NormalizeCube /
+    """The ordered transform pipeline of feed_data.transforms: TimeStretch -> holes
+    (AddMissing_LengthProba, when add_missing) -> ViewInvariant -> Location -> RandomRotation -> Normalize -> NormalizeCube /
     GlobalScale -> Arcsinh -> Swap2Kp -> Mirror -> ScaleJitter -> Jitter -> DropKeypoints, each included only
     when its option is on. Returns the list and the hole transform's probability tables."""
     transforms = []
@@ -214,18 +214,6 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         transforms.append(TimeStretch(min_fraction=time_stretch, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
     vi_mode = view_invariant_mode(_cfg.feed_data.transforms.viewinvariant)
-    if vi_mode != 'none':
-        vi_class = {'plain': ViewInvariant, 'smart': ViewInvariant_smart}[vi_mode]
-        vi_kwargs = {}
-        if vi_mode == 'smart':
-            vi_kwargs['frontness'] = dataset_frontness(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider)
-        vi_transform = vi_class(proba=1, divider=divider, verbose=0, outputdir=outputdir, **vi_kwargs)
-    # viewinvariant_on_observed: true -> ViewInvariant runs after the holes are drawn, so its centring and
-    # rotation see only the coordinates the model is given; false -> before, when
-    # the middle frame's barycentre, body axis and front/back sign also read the values about to be hidden.
-    vi_on_observed = _cfg.feed_data.transforms.get('viewinvariant_on_observed', False)
-    if vi_mode != 'none' and not vi_on_observed:
-        transforms.append(vi_transform)
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
         d_name = dataset_name if dataset_name else _cfg.dataset.name
@@ -303,8 +291,13 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
             if subset_keypoints:   # test option evaluate.keep_keypoints: a smaller skeleton, before normalisation
                 transforms.append(SubsetKeypoints(subset_keypoints, seed=add_missing_seed, proba=1, divider=divider,
                                                   verbose=0, outputdir=outputdir))
-    if vi_mode != 'none' and vi_on_observed:
-        transforms.append(vi_transform)
+    if vi_mode != 'none':
+        # after the holes: the centring and rotation see only the coordinates the model is given
+        vi_class = {'plain': ViewInvariant, 'smart': ViewInvariant_smart}[vi_mode]
+        vi_kwargs = {}
+        if vi_mode == 'smart':
+            vi_kwargs['frontness'] = dataset_frontness(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider)
+        transforms.append(vi_class(proba=1, divider=divider, verbose=0, outputdir=outputdir, **vi_kwargs))
 
     if _cfg.feed_data.transforms.get('location', False):
         # right after the holes are drawn: it reads the coordinates ViewInvariant left, before any other change
@@ -442,7 +435,7 @@ class ViewInvariant(Transform):
     def svd_frame(self, x):
         """The frame the SVD is taken on: the frame nearest reference_frame with at least 3 observed
         keypoints (all of them for a smaller skeleton), or failing that, nearest with the most.
-        With the holes already drawn (viewinvariant_on_observed) the reference frame can be partly or
+        With the holes already drawn the reference frame can be partly or
         entirely missing; on a hole-free window it is always the reference frame."""
         n_observed = np.sum(~np.any(np.isnan(x), axis=2), axis=1)                 # (time,)
         enough = n_observed >= min(3, x.shape[1])

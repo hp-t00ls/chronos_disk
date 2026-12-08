@@ -53,10 +53,6 @@ feed_data:
     # taken on every window from its pose, using which keypoints the dataset's own straight walks show
     # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
-    # true: ViewInvariant is computed after the holes are drawn, from the observed coordinates only, as
-    # on real data. false: before them, which lets the centring and rotation read the values the model
-    # has to impute. A checkpoint can be tested either way.
-    viewinvariant_on_observed: true
     # training-only augmentation (never applied to test windows); here so auto_test can forward it
     rotation: 0
     # give the model where the animal is in its arena at each frame (body centre across the range it

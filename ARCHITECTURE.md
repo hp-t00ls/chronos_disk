@@ -84,8 +84,8 @@ flowchart LR
    `SupervisedDataset` returns a fixed window; `TimeAugDataset.draw_crop` draws length, rate and start (§4.2).
 2. **Read coordinates** `(T, K, 3)` from h5 (NaN where really missing if the w-all-nans file is used).
 3. **`transform_x`** runs the pipeline of `init_transforms`, in this order:
-   `TimeStretch` → `ViewInvariant` (if not on observed) → **`AddMissing_LengthProba`** (holes) → `ViewInvariant`
-   (if on observed) → `Location` → `RandomRotation` → `Normalize` → **`NormalizeCube`** / `GlobalScale` →
+   `TimeStretch` → **`AddMissing_LengthProba`** (holes) → `ViewInvariant` (on the observed values only) →
+   `Location` → `RandomRotation` → `Normalize` → **`NormalizeCube`** / `GlobalScale` →
    `Arcsinh` → `Swap2Kp` → `Mirror` → `ScaleJitter` → `Jitter` → `DropKeypoints`.
    Each transform gets `(x, x_supp, **kwargs)`: `x` = model input (with holes), `x_supp` = ground truth.
 4. **`ParentDataset`** fills holes with the placeholder, builds `mask_holes` (1 = hidden from the model),
@@ -105,7 +105,7 @@ flowchart LR
 | min-max window cube | `normalizecube_stat=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
 | body / z scale, dataset cube | `normalizecube_stat=body` / `z`, `normalizecube=dataset` | scale from the body length / z-score; one cube per dataset | no |
 | arcsinh | `normalizecube_arcsinh` | compress large values after the cube | no |
-| ViewInvariant | `viewinvariant=plain/smart/none` (default `plain`), `viewinvariant_on_observed` | centre on the middle frame and rotate its body axis (SVD) onto +x; `plain`: front/back sign arbitrary (original DISK); `smart`: sign from the pose, using which keypoints each dataset's straight walks show to be in front | no (`none`; random rotation instead) |
+| ViewInvariant | `viewinvariant=plain/smart/none` (default `plain`); runs after the holes, on the observed values only | centre on the middle frame and rotate its body axis (SVD) onto +x; `plain`: front/back sign arbitrary (original DISK); `smart`: sign from the pose, using which keypoints each dataset's straight walks show to be in front | no (`none`; random rotation instead) |
 
 `NormalizeCube.scale(x)` returns the divisor it will use; `AddMissing_LengthProba` uses it (§4.3) so holes never
 leave a window without a scale.
