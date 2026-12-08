@@ -148,7 +148,7 @@ Uniform random start under-draws the ends of each stretch (a frame near an edge 
 | **Artificial holes** | `add_missing.*` (`pad`, `indep_keypoints`, `files`, `seed`) | `AddMissing_LengthProba` | holes drawn from the dataset's real missingness statistics (per-keypoint probability, gap-length distribution); the loss is computed on them | **yes** |
 | Hole padding | `add_missing.pad` ([before, after]) | `AddMissing_LengthProba` | frames kept free of artificial holes: training [1, 0], paper test [1, 1]. With real gaps the pad is counted from each keypoint's own observed frames (its first pad[0] / last pad[1] observed frames are never holes), so a keypoint coming back after a real gap keeps a visible frame and no hole is ever blind | **yes** |
 | Hole copies | `training.sampling.train_hole_copies`, `val_hole_copies` | `HoleCopiesDataset` | the same window read several times with different holes | **yes** |
-| Whole-frame gaps | `add_missing.whole_frame_proba`, `whole_frame_length` | `AddMissing_LengthProba` | one gap with every keypoint missing (MICE-style span masking), length uniform in `whole_frame_length` frames | under test (steps 31–32) |
+| Whole-frame gaps | `add_missing.whole_frame_proba`, `whole_frame_length` | `AddMissing_LengthProba` | one gap with every keypoint missing (MICE-style span masking), length uniform in `whole_frame_length` frames | **yes** (0.02, 4–40 frames) |
 | **Real gaps, time-aug crops** | `feed_data.real_gaps.enabled`, `.min_observed_frames` (with `time_aug.enabled`) | `load_datasets` (reads `dataset_w-all-nans.h5`), `TimeAugDataset` | crops come from recordings **with** their real NaNs: masked in the input, **no loss** (as Chronos-2); a crop may overhang a recording end as long as `min_observed_frames` of its frames are inside (Chronos-2's padding of short contexts); a crop is redrawn if < `min_observed_frames` of its frames have an observed keypoint | **yes** (pretraining, 0.5) |
 | Real gaps, fixed windows | `feed_data.real_gaps.enabled`, `.min_observed_frames` (without `time_aug`) | `SupervisedDataset(min_observed=…)` | fixed windows of w-all-nans with at least that share of observed frames (val/test stay gap-free) | **yes** (fine-tuning, 0.5) |
 | Holes on real gaps | on with `feed_data.real_gaps.enabled` (training) or `evaluate.real_gaps` (test) | `AddMissing_LengthProba.__call__` | holes are added even where real gaps exist; a draw is accepted only if (1) a hole lands on an observed value, (2) something stays visible, (3) what stays visible gives `NormalizeCube` a positive scale (`_has_scale`); after 20 failed draws one observed value is hidden | **yes** (with real gaps) |
@@ -168,7 +168,7 @@ median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`resu
 ## 5. Current recipe
 
 The defaults of `conf_missing.yaml` are not the recipe: set it with these overrides (the `.hydra/overrides.yaml` of
-`results/models/chronos_disk/train/fixed_val_chronos_disk_step30_quantile_ep40_seed42_rat_FM_40_epochs/` has the full
+`results/models/chronos_disk/train/fixed_val_chronos_disk_step32_wholeframe002_len4-40_ep40_seed42_rat_FM_40_epochs/` has the full
 command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
 `feed_data.normalize.viewinvariant`, `.cube.scope` / `.mode` / `.local_seconds` / `.arcsinh` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter` (now `jitter.scale`),
 `.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
@@ -185,10 +185,11 @@ feed_data.normalize.viewinvariant=none feed_data.normalize.cube.scope=window fee
 feed_data.normalize.cube.local_seconds=1 feed_data.space_aug.enabled=true feed_data.space_aug.rotation=1
 feed_data.time_aug.enabled=true feed_data.time_aug.min_length=60 feed_data.time_aug.max_length=240 feed_data.time_aug.min_rate=15
 feed_data.real_gaps.enabled=true feed_data.real_gaps.min_observed_frames=0.5
+feed_data.transforms.add_missing.whole_frame_proba=0.02 feed_data.transforms.add_missing.whole_frame_length=[4,40]
 ```
 
 - **Pretraining on rat_FM:** quantile loss on 9 levels (0.1–0.9, pinball), `viewinvariant=none`, local cube (1 s),
-  `rotation=1`, time-aug crops 60–240 frames down to 15 Hz, real gaps (`real_gaps.enabled=true`, `min_observed_frames=0.5`), `training.sampling` with `train_alpha=0`, `epoch_steps=2658`, `val_windows=85048`,
+  `rotation=1`, time-aug crops 60–240 frames down to 15 Hz, real gaps (`real_gaps.enabled=true`, `min_observed_frames=0.5`), whole-frame gaps (2 % of windows, 4–40 frames), `training.sampling` with `train_alpha=0`, `epoch_steps=2658`, `val_windows=85048`,
   hole copies, `fixed_val`, seed 42. Comparisons: 40–50 epochs without early stopping (short runs, only gaps > 5 %
   count); full run: early stopping (patience 30 epochs, min_delta 3e-5).
 - **Fine-tuning on bogna:** full fine-tuning (`network.lora.rank=null`), lr 1e-4 with linear decay (Chronos-2 `fit()`
@@ -208,18 +209,22 @@ feed_data.real_gaps.enabled=true feed_data.real_gaps.min_observed_frames=0.5
 RMSE, zero-shot bogna paper / realistic = mean of hole seeds 42–44 × 5 draws. Every past step:
 `CHRONOS_DISK_HISTORY.md` (Phases 7–9).
 
-**Current recipe, 40-epoch pretraining (step 30, 9-level quantile head)**, `results/temp_tsv/step30c_heads.tsv`:
+**Current recipe, 40-epoch pretraining (step 32)**, `results/temp_tsv/step32_wholeframe_long.tsv`:
 
 | Test | chronos_disk | linear interpolation |
 |---|---|---|
-| bogna paper | 1.174 | 5.195 |
-| bogna realistic | 1.563 | 5.904 |
-| rat7M | 5.601 | 15.381 |
-| rodent3D | 1.819 | 8.991 |
-| s_DANNCE_RAT | 2.361 | 9.161 |
-| PAIRS | 1.441 | 4.533 |
+| bogna paper | 1.134 | 5.195 |
+| bogna realistic | 1.505 | 5.904 |
+| rat7M | 5.610 | 15.381 |
+| rodent3D | 1.815 | 8.991 |
+| s_DANNCE_RAT | 2.337 | 9.161 |
+| PAIRS | 1.359 | 4.533 |
 
-Its own 80 % interval holds 79–86 % of in-domain hole values and 71–73 % on bogna (domain shift).
+Hole values with no other keypoint visible (realistic bogna, seed 42, n = 390): 21.5 mm vs 19.7 mm for linear
+interpolation, and 11.4 vs 2.9 mm on runs ≤ 10 frames (`results/temp_tsv/step32_no_context_holes.tsv`): the model
+barely uses the keypoint's own trajectory when the whole skeleton is hidden.
+
+Calibration, measured on step 30's model (same recipe without whole-frame gaps): its own 80 % interval holds 79–86 % of in-domain hole values and 71–73 % on bogna (domain shift).
 
 **Augmentation arms, 50-epoch pretraining + 100-epoch bogna fine-tuning** (`results/temp_tsv/combo_aug_v2.tsv`;
 baseline = no augmentation, min-max cube; the paper's chronos_disk model: 1.557 zero-shot, 0.856 fine-tuned):
@@ -231,16 +236,16 @@ baseline = no augmentation, min-max cube; the paper's chronos_disk model: 1.557 
 | time | 1.122 | 1.292 | 0.548 | 1.450 | 1.344 | 0.837 | 0.946 |
 | space | 1.152 | 1.406 | 0.560 | 1.512 | 1.467 | 0.883 | 1.023 |
 
-**Running:** step 32 (`results/launch_step32_wholeframe_long.sh`, deleted once it finishes), whole-frame gaps of 4–40 frames in pretraining, for
-holes with no other keypoint visible (where the model is worse than linear interpolation); step 31 (4–12 frames) did
-not change any test by more than 5 %.
+**Running:** step 33 (`results/launch_step33_interpolate_rate.sh`), crops at any frame rate
+(`time_aug.rate_draw=interpolate`, rates in [15 Hz, native] and in [15 Hz, 1.2 × native]) against step 32.
 
 ---
 
 ## 7. Open items
 
 1. Space augmentation in the recipe or not (time + space vs time: < 1 % apart except realistic zero-shot −3 %).
-2. Step 32: do longer whole-frame gaps fix the holes with no visible context?
+2. Holes with no visible context: still worse than linear interpolation after whole-frame gaps (−16 %, step 32); try a
+   higher `whole_frame_proba`, or another way to make time attention carry the keypoint's own trajectory.
 3. Second seed of the final configuration.
 4. Known limitation: a keypoint missing for the whole window gets the same prediction as any other fully missing
    keypoint (no keypoint identity in chronos_disk, as in Chronos-2).
@@ -248,6 +253,7 @@ not change any test by more than 5 %.
 6. Real gaps: does the small-skeleton gain survive fine-tuning (e.g. rat7M pair fine-tuned on FL2)?
 7. Quantile head: 9 vs 21 levels, calibration after bogna fine-tuning, a second seed.
 8. Fine-tuned bogna (0.832, time + space) is still close to the paper's chronos_disk model (0.856; from scratch on bogna 0.864).
+9. Step 33: do interpolated rates (and moderate upsampling) help zero-shot transfer?
 
 ---
 

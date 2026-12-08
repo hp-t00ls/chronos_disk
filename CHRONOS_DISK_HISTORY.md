@@ -388,8 +388,33 @@ Step 31 = step 30's 9-level recipe + `whole_frame_proba=0.02` (gaps 4–12 frame
 | PAIRS | 1.441 | 1.419 | 4.533 | −1.5 % |
 | realistic values with 0 other keypoint visible (n = 390) | 25.60 | 23.98 | 19.67 | −6.3 % |
 
-No change beyond 5 %; the no-context values are still worse than linear. Step 32 (running on 2026-12-08): gaps of
-4–40 frames (`whole_frame_length=[4,40]`), tested against steps 30 and 31 in the same calls.
+No change beyond 5 %; the no-context values are still worse than linear.
+
+Step 32 = step 31 with gaps of 4–40 frames (`whole_frame_length=[4,40]`), tested against steps 30 and 31 in the same
+calls (`results/temp_tsv/step32_wholeframe_long.tsv`, `step32_no_context_holes.tsv`):
+
+| Test | step 30 | step 31 | step 32 | linear | step 32 vs 30 |
+|---|---|---|---|---|---|
+| bogna paper | 1.174 | 1.180 | 1.134 | 5.195 | −3.4 % |
+| bogna realistic | 1.563 | 1.575 | 1.505 | 5.904 | −3.7 % |
+| rat7M | 5.601 | 5.624 | 5.610 | 15.381 | +0.2 % |
+| rodent3D | 1.819 | 1.897 | 1.815 | 8.991 | −0.2 % |
+| s_DANNCE_RAT | 2.361 | 2.349 | 2.337 | 9.161 | −1.0 % |
+| PAIRS | 1.441 | 1.419 | 1.359 | 4.533 | −5.7 % |
+| realistic values with 0 other keypoint visible (n = 390) | 25.60 | 23.98 | 21.49 | 19.67 | −16 % |
+| of which runs ≤ 10 frames (n = 64) | 15.71 | 15.94 | 11.43 | 2.86 | −27 % |
+
+Every test equal or better, the no-context values −16 % but still worse than linear (four times worse on short runs:
+the model barely uses the keypoint's own trajectory when the whole skeleton is hidden). Decision (2026-12-08):
+whole-frame gaps of 4–40 frames (proba 0.02) join the recipe; step 32 is the new reference.
+
+### Interpolated frame rates (step 33, 2026-12-08 → )
+
+Time-aug crops so far took every d-th recorded frame (rates 50, 25, 16.7 Hz from 50 Hz; 30, 15 Hz from 30 Hz).
+`time_aug.rate_draw=interpolate` draws any rate log-uniform in [min_rate, native × `max_upsample`] and linearly
+interpolates the crop's frames (NaN next to a real gap); not a Chronos-2 method. Step 33 = step 32's recipe with
+interpolated rates up to the native rate, and up to 1.2 × native (60 Hz from 50 Hz, 36 Hz from 30 Hz), tested against
+step 32 (`results/launch_step33_interpolate_rate.sh`).
 
 ---
 
