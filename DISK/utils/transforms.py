@@ -22,12 +22,12 @@ VIEW_INVARIANT_MODES = ('none', 'plain', 'smart')
 
 
 def view_invariant_mode(value):
-    """feed_data.transforms.viewinvariant -> 'none' | 'plain' | 'smart'.
+    """feed_data.normalize.viewinvariant -> 'none' | 'plain' | 'smart'.
     Booleans are the original form of the flag: true = 'plain', false = 'none'."""
     if isinstance(value, bool) or value is None:
         return 'plain' if value else 'none'
     if value not in VIEW_INVARIANT_MODES:
-        raise ValueError(f"feed_data.transforms.viewinvariant must be one of {VIEW_INVARIANT_MODES} "
+        raise ValueError(f"feed_data.normalize.viewinvariant must be one of {VIEW_INVARIANT_MODES} "
                          f"(or true/false), got {value!r}")
     return value
 
@@ -37,12 +37,12 @@ GLOBAL_SCALE = 300.  # normalizecube=global: every dataset divided by this, in i
 
 
 def normalize_cube_mode(value):
-    """feed_data.transforms.normalizecube -> 'none' | 'window' | 'dataset' | 'global'.
+    """feed_data.normalize.cube -> 'none' | 'window' | 'dataset' | 'global'.
     Booleans are the original form of the flag: true = 'window', false = 'none'."""
     if isinstance(value, bool) or value is None:
         return 'window' if value else 'none'
     if value not in NORMALIZE_CUBE_MODES:
-        raise ValueError(f"feed_data.transforms.normalizecube must be one of {NORMALIZE_CUBE_MODES} "
+        raise ValueError(f"feed_data.normalize.cube must be one of {NORMALIZE_CUBE_MODES} "
                          f"(or true/false), got {value!r}")
     return value
 
@@ -200,6 +200,27 @@ def dataset_frontness(basedir, dataset_name, divider, min_straightness=0.5, max_
     return frontness
 
 
+def normalize_settings(_cfg):
+    """feed_data.normalize as a dict. An older config has no normalize block: its keys sit in feed_data.transforms
+    under their older names (viewinvariant, normalize, normalizecube, normalizecube_stat, ...)."""
+    block = _cfg.feed_data.get('normalize')
+    if block is not None:
+        return dict(viewinvariant=block.viewinvariant, cube=block.cube, cube_stat=block.get('cube_stat', 'minmax'),
+                    cube_local_seconds=block.get('cube_local_seconds', 1.0),
+                    cube_arcsinh=block.get('cube_arcsinh', False), ucla=block.get('ucla', False))
+    t = _cfg.feed_data.transforms
+    return dict(viewinvariant=t.viewinvariant, cube=t.normalizecube, cube_stat=t.get('normalizecube_stat', 'minmax'),
+                cube_local_seconds=t.get('normalizecube_local_seconds', 1.0),
+                cube_arcsinh=t.get('normalizecube_arcsinh', False), ucla=t.get('normalize', False))
+
+
+def active_space_aug(_cfg):
+    """feed_data.space_aug when its enabled is true, else {} (no space augmentation; also for a config without
+    the block, e.g. the test config)."""
+    block = _cfg.feed_data.get('space_aug')
+    return block if block is not None and block.get('enabled', False) else {}
+
+
 def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputdir, 
                     dataset_name=None, add_missing=True,
                     init_proba_df=None, length_proba_df=None): 
@@ -209,12 +230,13 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
     when its option is on. Returns the list and the hole transform's probability tables."""
     transforms = []
     seed = _cfg.feed_data.transforms.add_missing.get('seed', None) if 'add_missing' in _cfg.feed_data.transforms else None
-    space_aug = _cfg.feed_data.get('space_aug') or {}   # absent (test config) = no space augmentation
+    space_aug = active_space_aug(_cfg)
+    norm = normalize_settings(_cfg)
     time_stretch = (_cfg.feed_data.get('time_aug') or {}).get('time_stretch', 0)
     if time_stretch:
         transforms.append(TimeStretch(min_fraction=time_stretch, proba=1, divider=divider, verbose=0,
                                       outputdir=outputdir, seed=seed))
-    vi_mode = view_invariant_mode(_cfg.feed_data.transforms.viewinvariant)
+    vi_mode = view_invariant_mode(norm['viewinvariant'])
 
     if 'add_missing' in _cfg.feed_data.transforms.keys():
         d_name = dataset_name if dataset_name else _cfg.dataset.name
@@ -316,26 +338,26 @@ def init_transforms(_cfg, keypoints, divider, length_input_seq, basedir, outputd
         transforms.append(RandomRotation(proba=rotation, divider=divider, verbose=0, outputdir=outputdir,
                                          seed=_cfg.feed_data.transforms.add_missing.get('seed', None)))
 
-    if _cfg.feed_data.transforms.normalize:
+    if norm['ucla']:
         transforms.append(Normalize(proba=1, divider=divider, verbose=0, outputdir=outputdir))
-    nc_mode = normalize_cube_mode(_cfg.feed_data.transforms.normalizecube)
+    nc_mode = normalize_cube_mode(norm['cube'])
     if nc_mode == 'global':
         transforms.append(GlobalScale(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     elif nc_mode != 'none':
-        statistic = _cfg.feed_data.transforms.get('normalizecube_stat', 'minmax')
+        statistic = norm['cube_stat']
         if statistic not in NC_STATISTICS:
-            raise ValueError(f"feed_data.transforms.normalizecube_stat must be one of {NC_STATISTICS}, got {statistic!r}")
+            raise ValueError(f"feed_data.normalize.cube_stat must be one of {NC_STATISTICS}, got {statistic!r}")
         if statistic == 'local' and nc_mode != 'window':
-            raise ValueError("normalizecube_stat=local is per window: it needs feed_data.transforms.normalizecube=window")
+            raise ValueError("feed_data.normalize.cube_stat=local is per window: it needs feed_data.normalize.cube=window")
         amplitude = dataset_cube_amplitude(basedir, dataset_name if dataset_name else _cfg.dataset.name, divider,
                                            statistic) if nc_mode == 'dataset' else None
         nc_transform = NormalizeCube(proba=1, divider=divider, verbose=0, outputdir=outputdir,
                                      amplitude=amplitude, statistic=statistic,
-                                     local_seconds=_cfg.feed_data.transforms.get('normalizecube_local_seconds', 1.0))
+                                     local_seconds=norm['cube_local_seconds'])
         transforms.append(nc_transform)
         if add_missing and amplitude is None:   # per-window scale: holes must leave it one (AddMissing._has_scale)
             addmissing_transform.scale_of = nc_transform.scale
-        if _cfg.feed_data.transforms.get('normalizecube_arcsinh', False):
+        if norm['cube_arcsinh']:
             transforms.append(Arcsinh(proba=1, divider=divider, verbose=0, outputdir=outputdir))
     if 'swap' in _cfg.feed_data.transforms.keys() and _cfg.feed_data.transforms.swap > 0:
         swap_seed = _cfg.feed_data.transforms.add_missing.get('seed', None)
@@ -800,7 +822,7 @@ class TimeStretch(Transform):
 
 
 class Arcsinh(Transform):
-    """feed_data.transforms.normalizecube_arcsinh: x -> arcsinh(x) right after NormalizeCube, as Chronos-2's
+    """feed_data.normalize.cube_arcsinh: x -> arcsinh(x) right after NormalizeCube, as Chronos-2's
     InstanceNorm(use_arcsinh=True) does after its standardisation. About linear within +-1 (arcsinh(1) = 0.88),
     logarithmic beyond (2 -> 1.44, 8 -> 2.78, 12 -> 3.18): windows where the animal travels far stay moderate but
     distinct, and the map is exactly invertible (sinh). NaN holes stay NaN. Every window, train and test."""

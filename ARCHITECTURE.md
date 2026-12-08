@@ -68,7 +68,7 @@ flowchart LR
 | `DISK/utils/train_fillmissing.py` | `construct_NN_model`, `apply_model` (one forward pass, masks, target mask), losses (`_loss`, `_pinball_loss` = quantile loss, `_gaussian_nll` = mu_sigma loss, `_rmse`, per-keypoint), `feed_forward(_list)` (the input is fed as is, no time shift), `compute_loss` (validation). | ← training loops, `test_fillmissing` |
 | `DISK/models/transformer.py` | Models. chronos_disk = `AlternSTTransformer` made of `AlternSTBlock` (`TimeSelfAttention` with RoPE → `GroupSelfAttention` → FFN); input = coordinates + mask channel; optional rate-aware time (`network.rate_aware_time`), patching, LoRA targets. Also the original DISK model (`TransformerModel`). | ← `construct_NN_model`; → `transformer_utils.py` (`ChronosRMSNorm`, `ChronosRoPE`, `ChronosMHA`, `ChronosFeedForward`) |
 | `DISK/utils/utils.py` | Checkpoints (`save_checkpoint`, `load_checkpoint`), constants (`read_constant_file`, `read_constants_from_h5`), training plots. | ← everywhere |
-| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (holes, normalisation, location, swap), `feed_data.space_aug`, `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
+| `DISK/conf/conf_missing.yaml` | Training config: `dataset`, `training` (loss, sampling, early stopping, scheduler, seeds), `feed_data.transforms` (holes, location, swap), `feed_data.normalize`, `feed_data.space_aug`, `feed_data.time_aug`, `feed_data.real_gaps_windows`. Its defaults are **not** the current recipe: the launch scripts set it (§5). | read by `main_fillmissing*.py` |
 | `DISK/conf/network/chronos_disk.yaml` | Model config: sizes, RoPE, `rate_aware_time`, `group_attn_mode`, LoRA (`lora.rank`, default null = full fine-tuning), `patch_size`. | idem |
 | `DISK/conf/conf_test.yaml` | Test config (`evaluate.*`). | `test_fillmissing.py` |
 | `DISK/create_dataset.py`, `create_proba_missing_files.py` | Build the h5 datasets (`dataset_w-0-nans.h5` / `w-1-nans` / `w-all-nans`) and the hole statistics (proba missing per keypoint, gap-length distribution). | offline, `conf_create_dataset.yaml`, `conf_proba_missing_files.yaml` |
@@ -97,14 +97,14 @@ flowchart LR
 
 ---
 
-## 3. Normalisation
+## 3. Normalisation: `feed_data.normalize`
 
 | Option | Config | What it does | In the recipe |
 |---|---|---|---|
-| **local cube** | `normalizecube=window`, `normalizecube_stat=local`, `normalizecube_local_seconds=1` | `local_window_box`: centre follows the 1 s box around each frame (edge blocks shifted inward), **one scale per window** = median of the 1 s box extents. Equals min-max on ≤ 1 s windows; keeps the animal's normalised size flat (±3–4 %) from 60 to 240 frames and across rates | **yes** |
-| min-max window cube | `normalizecube_stat=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
-| body / z scale, dataset cube | `normalizecube_stat=body` / `z`, `normalizecube=dataset` | scale from the body length / z-score; one cube per dataset | no |
-| arcsinh | `normalizecube_arcsinh` | compress large values after the cube | no |
+| **local cube** | `cube=window`, `cube_stat=local`, `cube_local_seconds=1` | `local_window_box`: centre follows the 1 s box around each frame (edge blocks shifted inward), **one scale per window** = median of the 1 s box extents. Equals min-max on ≤ 1 s windows; keeps the animal's normalised size flat (±3–4 %) from 60 to 240 frames and across rates | **yes** |
+| min-max window cube | `cube_stat=minmax` (config default) | centre on the window's bounding box, divide by its largest extent; the animal shrinks with window length (−43 % at 240 frames) | no |
+| body / z scale, dataset cube | `cube_stat=body` / `z`, `cube=dataset` | scale from the body length / z-score; one cube per dataset | no |
+| arcsinh | `cube_arcsinh` | compress large values after the cube | no |
 | ViewInvariant | `viewinvariant=plain/smart/none` (default `plain`); runs after the holes, on the observed values only | centre on the middle frame and rotate its body axis (SVD) onto +x; `plain`: front/back sign arbitrary (original DISK); `smart`: sign from the pose, using which keypoints each dataset's straight walks show to be in front | no (`none`; random rotation instead) |
 
 `NormalizeCube.scale(x)` returns the divisor it will use; `AddMissing_LengthProba` uses it (§4.3) so holes never
@@ -114,7 +114,7 @@ leave a window without a scale.
 
 ## 4. Data augmentation — every option in the code
 
-### 4.1 Space augmentation (per window, training only): `feed_data.space_aug`
+### 4.1 Space augmentation (per window, training only): `feed_data.space_aug`, on only with `enabled: true`
 
 | Augmentation | Config keys | Class (`transforms.py`) | What it does | In the recipe |
 |---|---|---|---|---|
@@ -169,17 +169,18 @@ median 0.48 s; with real gaps all frames, in 316 recordings of 35–148 s (`resu
 
 The defaults of `conf_missing.yaml` are not the recipe: set it with these overrides (the `.hydra/overrides.yaml` of
 `results/models/chronos_disk/train/fixed_val_chronos_disk_step30_quantile_ep40_seed42_rat_FM_40_epochs/` has the full
-command, with the older key names: `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`, `.time_stretch`,
-`.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are now under `feed_data.space_aug` /
-`feed_data.time_aug` as in §4):
+command, with the older key names: `feed_data.transforms.viewinvariant`, `.normalizecube*` are now
+`feed_data.normalize.viewinvariant`, `.cube*` (§3); `feed_data.transforms.rotation`, `.mirror`, `.scale_jitter`,
+`.jitter` + `.jitter_proba`, `.drop_keypoints` + `.drop_keypoints_proba` are under `feed_data.space_aug` (which also
+needs `enabled=true`), `.time_stretch` under `feed_data.time_aug` (§4)):
 
 ```
 network=chronos_disk dataset.group=[PAIRS_60_stride30_30Hz,rat7M_60_stride30_30Hz_like_in_paper,rodent3D_60_stride30_30Hz,s_DANNCE_RAT_60_stride30_50Hz]
 training.loss.type=quantile training.loss.quantile_levels=[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9]
 training.sampling.enabled=true training.sampling.train_alpha=0 training.sampling.val_alpha=0 training.sampling.epoch_steps=2658
 training.sampling.val_windows=85048 training.sampling.train_hole_copies=true training.sampling.val_hole_copies=true training.fixed_val=true
-feed_data.transforms.viewinvariant=none feed_data.transforms.normalizecube=window feed_data.transforms.normalizecube_stat=local
-feed_data.transforms.normalizecube_local_seconds=1 feed_data.space_aug.rotation=1
+feed_data.normalize.viewinvariant=none feed_data.normalize.cube=window feed_data.normalize.cube_stat=local
+feed_data.normalize.cube_local_seconds=1 feed_data.space_aug.enabled=true feed_data.space_aug.rotation=1
 feed_data.time_aug.enabled=true feed_data.time_aug.min_length=60 feed_data.time_aug.max_length=240 feed_data.time_aug.min_rate=15
 feed_data.time_aug.real_gaps=true feed_data.time_aug.min_real=0.5 feed_data.transforms.add_missing.holes_on_real_gaps=true
 ```

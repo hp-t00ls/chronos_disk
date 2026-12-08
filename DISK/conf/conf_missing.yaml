@@ -251,36 +251,40 @@ feed_data:
       whole_frame_length: [4, 12]
       # holes_on_real_gaps: add holes even to windows that already have real missing values (time_aug.real_gaps)
       holes_on_real_gaps: false
+    # give the model where the animal is in its arena at each frame (body centre across the range it
+    # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
+    # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
+    location: false
+    swap: 0
+  # Normalisation of every window (training and test alike: test with what the checkpoint was trained with)
+  normalize:
     # none: no rotation. plain: SVD body axis rotated onto +x, sign of the axis arbitrary (the
     # original DISK normalisation; true = plain, false = none). smart: ViewInvariant_smart, the sign
     # taken on every window from its pose, using which keypoints the dataset's own straight walks show
     # to be in front. Evaluate a checkpoint with the mode it was trained with (auto_test forwards it).
     viewinvariant: plain
-    # give the model where the animal is in its arena at each frame (body centre across the range it
-    # covers in the dataset, and the direction its body points to), as an embedding added to the tokens
-    # (chronos_disk only). Not with rotation or mirror. A checkpoint trained with it is tested with it.
-    location: false
-    normalize: false
     # window: centre each window on its bounding box and divide by its own largest extent (true =
     # window, false = none). dataset: same centring, divided by one amplitude per dataset (the median
     # of the window amplitudes over its training windows), so windows keep their relative size.
     # global: no centring, every dataset divided by one constant (transforms.GLOBAL_SCALE, 300 mm).
-    normalizecube: window
+    cube: window
     # statistics NormalizeCube uses (window and dataset modes). minmax: centre of the bounding box,
     # largest extent. z: mean of the observed points, their RMS distance to it (one scale for all axes).
     # body: same centre, scale = RMS distance of the keypoints to their own frame's centroid (the
     # animal's size, not how far it travels: unchanged by the window length or rate of time_aug).
-    normalizecube_stat: minmax
-    # normalizecube_stat=local: the centre follows the animal (box of the normalizecube_local_seconds around
+    cube_stat: minmax
+    # cube_stat=local: the centre follows the animal (box of the cube_local_seconds around
     # each frame), one scale per window (median of those boxes' extents). Keep it <= the shortest window in
     # seconds anywhere (60 frames at 60 Hz = 1 s): every window is then normalized with full neighbourhoods.
-    normalizecube_local_seconds: 1.0
-    # arcsinh after NormalizeCube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
-    # Keeps the large values of long windows moderate (with normalizecube_stat=body, up to ~8-12 otherwise).
-    normalizecube_arcsinh: false
-    swap: 0
-  # Space augmentation of the TRAINING windows (val/test untouched); each is off at 0.
+    cube_local_seconds: 1.0
+    # arcsinh after the cube (Chronos-2's use_arcsinh): ~linear within +-1, logarithmic beyond, invertible.
+    # Keeps the large values of long windows moderate (with cube_stat=body, up to ~8-12 otherwise).
+    cube_arcsinh: false
+    # per-window UCLA normalisation (Predict-Cluster's normalize_ucla_data), each axis to [-1, 1]
+    ucla: false
+  # Space augmentation of the TRAINING windows (val/test untouched). enabled: false = none of them; each is off at 0.
   space_aug:
+    enabled: false
     # probability of rotating a training window by a uniform random angle about the vertical axis
     # (BehaVERT-style). Needs viewinvariant: none.
     rotation: 0

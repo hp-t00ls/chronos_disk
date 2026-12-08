@@ -41,7 +41,7 @@ from DISK.utils.dataset_utils import load_datasets, chronos_collate_fn, close_h5
 from DISK.utils.utils import read_constant_file, plot_training, save_checkpoint, timeSince, load_checkpoint, read_constants_from_h5,\
     save_checkpoint, compute_present_timepoints_pct, load_proba_from_h5, find_checkpoint_file, \
     get_checkpoint_model_divider, read_training_losses, loss_tag, drop_unused_quantile_levels
-from DISK.utils.transforms import init_transforms
+from DISK.utils.transforms import init_transforms, active_space_aug
 from DISK.utils.train_fillmissing import construct_NN_model, feed_forward, compute_loss
 from DISK.models.transformer import resolve_group_attn_mode
 from DISK.utils.transformer_lr_scheduler import TransformerLRScheduler
@@ -905,7 +905,7 @@ def my_app(_cfg: DictConfig) -> None:
     # SANITY CHECK: Log average missingness in training data with detailed tables
     # (skipped when windows do not all have the same keypoints: several skeletons, or drop_keypoints)
     if _cfg.training.get('do_sanity_check', True) and not is_multi_skeleton \
-            and not _cfg.feed_data.space_aug.drop_keypoints.proba_keypoint:
+            and not (active_space_aug(_cfg).get('drop_keypoints') or {}).get('proba_keypoint', 0):
         logging.info("\n" + "="*70)
         logging.info("DATA SANITY CHECK: Missingness Analysis")
         logging.info("="*70)
@@ -1825,11 +1825,8 @@ def my_app(_cfg: DictConfig) -> None:
             "evaluate.n_repeat=5" 
         ]
         
-        # 6. Dynamically retrieve ALL transform parameters to match training exactly
+        # 6. The transforms (holes, location, swap) and the normalisation, to match training exactly
         if 'transforms' in _cfg.feed_data and _cfg.feed_data.transforms is not None:
-            # Convert the Hydra DictConfig to a standard Python dictionary
-            transforms_config = OmegaConf.to_container(_cfg.feed_data.transforms, resolve=True)
-            
             def flatten_for_hydra(d, parent_key='', add_plus_prefix=False):
                 """Recursively flattens a dictionary into Hydra CLI dot-notation overrides."""
                 items = []
@@ -1850,9 +1847,10 @@ def my_app(_cfg: DictConfig) -> None:
                         items.append(f"{prefix}{new_key}={v}")
                 return items
 
-            # Generate the list of overrides and append them to the command
-            transform_overrides = flatten_for_hydra(transforms_config, parent_key="feed_data.transforms")
-            cmd.extend(transform_overrides)
+            for block in ('transforms', 'normalize'):
+                if _cfg.feed_data.get(block) is not None:
+                    cmd.extend(flatten_for_hydra(OmegaConf.to_container(_cfg.feed_data[block], resolve=True),
+                                                 parent_key=f"feed_data.{block}"))
         
         logging.info(f"Running command: \n {' '.join(cmd)}")
         
