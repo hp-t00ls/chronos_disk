@@ -477,25 +477,6 @@ def load_group_datasets(_cfg, basedir, outputdir, dataset_group, group_attn_mode
             train_names, val_names, group_max_divider)
 
 
-def describe_batch(data_full, attention_mask, group_ids, dataset_names, top=6):
-    """training.log_grad_spikes: one line per window of a batch (dataset, real length, largest |coordinate|
-    of the normalised target), the `top` largest coordinates first, for finding what a gradient spike
-    came from."""
-    rows = []
-    valid = attention_mask.bool() if attention_mask is not None else torch.ones(data_full.shape[:2], dtype=torch.bool,
-                                                                                 device=data_full.device)
-    for g in torch.unique(group_ids):
-        r = (group_ids == g).nonzero().flatten()
-        v = valid[r]
-        coords = data_full[r].abs().amax(dim=-1)  # (rows, T)
-        biggest = coords[v].max().item() if v.any() else float('nan')
-        name = dataset_names[int(r[0])] if dataset_names else '?'
-        rows.append((biggest, name.split('_60_')[0], int(v[0].sum()), len(r)))
-    rows.sort(reverse=True)
-    return '; '.join(f'{n} T={t} K={k} max|x|={m:.1f}' for m, n, t, k in rows[:top]) + \
-        f' | batch: {len(rows)} windows, max|x| median {np.median([m for m, *_ in rows]):.1f}'
-
-
 def build_loaders(_cfg, outputdir, train_datasets, val_datasets, train_names, val_names,
                   combined_train_ds, combined_val_ds, collate):
     """The train and val DataLoaders, sized and sampled by training.sampling (see conf_missing.yaml);
@@ -1408,18 +1389,6 @@ def my_app(_cfg: DictConfig) -> None:
                 [p for p in model.parameters() if p.requires_grad],
                 _cfg.training.get('max_grad_norm', 25), norm_type=2
             ))
-            spike_factor = _cfg.training.get('log_grad_spikes', None)
-            if spike_factor and len(grad_norms) > 50:
-                recent = torch.stack(grad_norms[-200:]).median()
-                if grad_norms[-1] > spike_factor * recent:
-                    logging.info(f'[grad spike] epoch {ith_epoch} step {step}: norm {grad_norms[-1].item():.1f} '
-                                 f'(recent median {recent.item():.1f}) -- '
-                                 + describe_batch(data_full, extra_kwargs.get('attention_mask'),
-                                                  extra_kwargs['group_ids'], extra_kwargs.get('batch_dataset_names')))
-                elif step % 500 == 0:  # a normal batch, for comparison
-                    logging.info(f'[grad normal] epoch {ith_epoch} step {step}: norm {grad_norms[-1].item():.1f} -- '
-                                 + describe_batch(data_full, extra_kwargs.get('attention_mask'),
-                                                  extra_kwargs['group_ids'], extra_kwargs.get('batch_dataset_names')))
             optimizer.step()
             steps_this_epoch = step + 1
             # Full parameter-tensor NaN scan is expensive (one kernel launch per tensor + a
