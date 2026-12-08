@@ -32,8 +32,6 @@ hydra:
 
 dataset:
   name: CalMS21   # TOCHANGE: the dataset's folder name in datasets/
-  alias: null
-  group: null
 
 training:
   epochs: 300            # at most; early stopping normally ends the run sooner
